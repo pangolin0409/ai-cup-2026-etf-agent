@@ -1,0 +1,287 @@
+"""
+市場數據加載
+
+對應 dev_requirement.txt 第 5.2 節的 MarketDataLoader。技術指標公式沿用
+專案 CLAUDE.md 規定的「易讀」寫法：每個中間步驟都用有意義的變數名。
+
+MVP 簡化說明：
+- load_current_holdings() 讀取的是「目前持倉快照」(data/current_portfolio.json)，
+  不是「指定日期當天」的歷史持倉，因為系統目前沒有逐日持倉歷史資料庫。
+  之後若要做事後回測重播，需要另外擴充逐日持倉紀錄。
+"""
+
+import json
+from datetime import date as date_cls
+
+import pandas as pd
+import yfinance as yf
+
+from config import settings
+from utils import tpex_data, twse_data
+from utils.official_universe import load_official_stock_universe
+
+
+class MarketDataError(Exception):
+    """市場資料加載失敗時拋出。"""
+
+
+class MarketDataLoader:
+    def __init__(self) -> None:
+        self._candidate_pool_cache: list | None = None
+        self._historical_return_cache: dict | None = None
+        self._active_etf_holdings_cache: dict | None = None
+
+    # ------------------------------------------------------------------
+    # 技術指標計算
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _calculate_indicators(price_history: pd.DataFrame, date: str) -> dict:
+        """從一支股票的歷史 K 線，算出 Selector / Strategist / Allocator 需要的技術指標。
+
+        【2026-09-25 修正 lookahead bias】以前這裡用 iloc[-1]/iloc[-2] 位置索引取
+        「今天收盤價」跟「前一日收盤價」，實際上代表哪一天完全取決於「執行當下 date
+        自己的那根K棒存不存在」——如果照規則在 T-1 晚上（T 還沒開盤）寫 D-Plan，
+        yfinance 根本抓不到 T 的資料，iloc[-1] 會變成 T-1、iloc[-2] 變成 T-2，這樣
+        算出來的 order_sizing_close 就會是 T-2 的收盤價，比官方公式要求的「前日收盤
+        價」（T-1）整整晚了一天；只有在「T 已經收盤後才執行」（練習期一直是這樣跑）
+        這個特例下，原本的位置索引才會剛好算對。
+
+        現在改成明確按「日期」切，不管實際執行時間是哪一刻都算出同一個結果：
+        - order_sizing_close：嚴格早於 date 的最後一筆收盤價（=前日收盤價，算下單
+          股數、P&L、現有部位市值用，全部都不該偷看到 date 當天還沒發生的資料）
+        - close：date 當天自己的收盤價（如果已經收盤、資料存在的話），沒有的話
+          退回最近已知的收盤價——這個是給 NAV／結算用的，跟 order_sizing_close
+          是兩個不同時間點的東西，不能混用。
+
+        Args:
+            price_history: 需含 High, Low, Close 欄位的 DataFrame，依日期由舊到新排序，
+                index 是日期，可能含 date 當天的資料（如果已經收盤），也可能不含。
+            date: 這批技術指標對應的交易日（YYYY-MM-DD）。
+
+        Returns:
+            單一股票的技術指標 dict：MA20、MA60、K、D、K_90_percentile、K_10_percentile、
+            close、order_sizing_close。
+        """
+
+        target_date = date_cls.fromisoformat(date)
+        index_dates = price_history.index.date
+        strictly_before_date = price_history[index_dates < target_date]
+        up_to_and_including_date = price_history[index_dates <= target_date]
+
+        # 技術指標／下單股數全部只能用 date 之前的資料算，避免用到「還沒發生的那天」；
+        # 理論上不該發生資料完全不夠的情況（呼叫端已經抓了400天緩衝），這裡只是防呆，
+        # 不讓下面的計算對空 Series 報錯。
+        indicator_basis = strictly_before_date if not strictly_before_date.empty else price_history
+
+        close_price = indicator_basis["Close"]
+        high_price = indicator_basis["High"]
+        low_price = indicator_basis["Low"]
+
+        ma_short = close_price.rolling(window=settings.MA_SHORT_WINDOW).mean()  # 短期均線反映近期動能
+        ma_long = close_price.rolling(window=settings.MA_LONG_WINDOW).mean()  # 長期均線反映中期趨勢
+
+        # KD 指標：RSV = 相對強度值，衡量收盤價在近期高低區間的相對位置
+        lowest_low = low_price.rolling(window=settings.KD_RSV_WINDOW).min()
+        highest_high = high_price.rolling(window=settings.KD_RSV_WINDOW).max()
+        raw_stochastic_value = 100 * (close_price - lowest_low) / (highest_high - lowest_low)
+        k_line = raw_stochastic_value.ewm(com=settings.KD_SMOOTHING_COM).mean()
+        d_line = k_line.ewm(com=settings.KD_SMOOTHING_COM).mean()
+
+        k_90_percentile = k_line.rolling(window=settings.KD_PERCENTILE_LOOKBACK_DAYS).quantile(
+            settings.OVERBOUGHT_PERCENTILE
+        )
+        k_10_percentile = k_line.rolling(window=settings.KD_PERCENTILE_LOOKBACK_DAYS).quantile(
+            settings.OVERSOLD_PERCENTILE
+        )
+
+        latest = -1
+        order_sizing_close = float(close_price.iloc[latest])
+
+        settlement_basis = up_to_and_including_date["Close"] if not up_to_and_including_date.empty else close_price
+        settlement_close = float(settlement_basis.iloc[-1])
+
+        return {
+            "close": round(settlement_close, 2),
+            "order_sizing_close": round(order_sizing_close, 2),
+            "MA20": round(float(ma_short.iloc[latest]), 2),
+            "MA60": round(float(ma_long.iloc[latest]), 2),
+            "K": round(float(k_line.iloc[latest]), 2),
+            "D": round(float(d_line.iloc[latest]), 2),
+            "K_90_percentile": round(float(k_90_percentile.iloc[latest]), 2),
+            "K_10_percentile": round(float(k_10_percentile.iloc[latest]), 2),
+            "recent_3day_change_pct": MarketDataLoader._recent_trend_pct(close_price),
+        }
+
+    @staticmethod
+    def _recent_trend_pct(close_price: pd.Series, lookback_days: int = 3) -> float:
+        """近 N 天累計漲跌幅，供 Selector 的「規避條件：近期持續下跌」使用。"""
+
+        if len(close_price) <= lookback_days:
+            return 0.0
+        past_close = close_price.iloc[-(lookback_days + 1)]
+        latest_close = close_price.iloc[-1]
+        if past_close == 0:
+            return 0.0
+        return round(float((latest_close - past_close) / past_close), 4)
+
+    # ------------------------------------------------------------------
+    # 公開介面
+    # ------------------------------------------------------------------
+    def _resolve_ticker_symbol(self, code: str, official_universe: dict[str, dict]) -> str:
+        """台股 yfinance 代碼後綴：上市股 .TW、上櫃股 .TWO（例如 3293.TWO 鈊象）。
+
+        查不到市場別（理論上不該發生，candidate_pool/current_holdings 都該是
+        官方150檔名單 official_doc/stock_150_list.csv 的子集）時保守當成上市股
+        處理，不讓抓資料這一步直接掛掉——真的抓不到會在 yfinance 那層報錯，
+        會進到下面的 errors 清單，不會被靜默吃掉。
+        """
+
+        market_type = official_universe.get(code, {}).get("market_type", "上市")
+        suffix = ".TWO" if market_type == "上櫃" else ".TW"
+        return f"{code}{suffix}"
+
+    def load_market_data(self, stock_codes: list[str], date: str) -> dict:
+        """加載一批股票在指定日期（含）之前的技術面數據。
+
+        Args:
+            stock_codes: 股票代碼清單（不含 .TW/.TWO 後綴），例如 ["2330", "3293"]。
+            date: 交易日，格式 YYYY-MM-DD；抓取的歷史資料會截止到這一天。
+
+        Returns:
+            {stock_code: indicators_dict}，抓取失敗的股票會被跳過並記錄在
+            回傳值的 "_errors" 鍵底下，方便呼叫端記錄到 state['errors']。
+        """
+
+        market_data: dict = {}
+        errors: list[str] = []
+        official_universe = load_official_stock_universe()
+
+        # 需要足夠長的歷史才能算穩定的 MA60 與 120 天分位數，抓 250 個交易日的緩衝
+        history_start = (pd.Timestamp(date) - pd.Timedelta(days=400)).strftime("%Y-%m-%d")
+        history_end = (pd.Timestamp(date) + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
+
+        for code in stock_codes:
+            ticker_symbol = self._resolve_ticker_symbol(code, official_universe)
+            try:
+                # auto_adjust=False：比賽辦法要求「交易所公布的前日收盤價」，是原始
+                # 收盤價，不是 yfinance 預設會做的股利/分割回溯調整後的合成價格——
+                # 兩者在除權息附近會對不起來，2026-09-25 確認過改用原始值。
+                price_history = yf.Ticker(ticker_symbol).history(
+                    start=history_start, end=history_end, auto_adjust=False
+                )
+                # yfinance 偶爾會回傳最新一個交易日「還沒完全結算」的列（OHLC 全是 NaN）。
+                # 不濾掉的話，_calculate_indicators() 會把這個 NaN 當成當天收盤價往後傳，
+                # 一路傳到 Allocator 算股數時 int(NaN) 直接噴例外，讓整個 pipeline 掛掉。
+                price_history = price_history.dropna(subset=["Open", "High", "Low", "Close"])
+                if price_history.empty:
+                    errors.append(f"{code}: 沒有取得任何歷史資料")
+                    continue
+                market_data[code] = self._calculate_indicators(price_history, date)
+            except Exception as exc:  # noqa: BLE001 - 對外統一包裝成資料錯誤清單
+                errors.append(f"{code}: {exc}")
+
+        # 初賽官方規則：當日交易的成交價格用「當日成交均價」，不是收盤價
+        # （收盤價只用在算 NAV，見 agents/allocator.py、utils/portfolio_writer.py）。
+        # 上市股查 TWSE、上櫃股查 TPEx——兩個交易所各自的API，不能混用同一份
+        # 端點。查不到均價（API失敗、當天沒交易）就退回收盤價當備援並記錄下來，
+        # 不能讓整個 pipeline 因為這個次要資料源掛掉。
+        fetched_codes = list(market_data.keys())
+        twse_codes = [c for c in fetched_codes if official_universe.get(c, {}).get("market_type") != "上櫃"]
+        tpex_codes = [c for c in fetched_codes if official_universe.get(c, {}).get("market_type") == "上櫃"]
+        average_prices = twse_data.load_average_prices(twse_codes, date)
+        average_prices.update(tpex_data.load_average_prices(tpex_codes))
+        for code, indicators in market_data.items():
+            if code in average_prices:
+                indicators["average_price"] = average_prices[code]
+            else:
+                indicators["average_price"] = indicators["close"]
+                errors.append(f"{code}: 查不到當日成交均價，改用收盤價當備援")
+
+        if errors:
+            market_data["_errors"] = errors
+        return market_data
+
+    def load_market_condition(self, date: str) -> dict:
+        """用 0050（台灣 50 ETF）當大盤代理，算出當日漲跌幅。"""
+
+        history_start = (pd.Timestamp(date) - pd.Timedelta(days=10)).strftime("%Y-%m-%d")
+        history_end = (pd.Timestamp(date) + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
+        try:
+            index_history = yf.Ticker("0050.TW").history(
+                start=history_start, end=history_end, auto_adjust=False
+            )
+            closing_prices = index_history["Close"].dropna()
+            if len(closing_prices) < 2:
+                raise MarketDataError("大盤代理資料不足，無法計算漲跌幅")
+            change_pct = float(closing_prices.iloc[-1] / closing_prices.iloc[-2] - 1)
+            if change_pct != change_pct:  # NaN 檢查（NaN 是唯一不等於自己的浮點數）
+                raise MarketDataError("大盤漲跌幅計算結果為 NaN")
+        except Exception:  # noqa: BLE001 - 抓不到大盤資料時，用中性值讓 pipeline 能繼續跑
+            change_pct = 0.0
+
+        is_large_decline = change_pct <= settings.LARGE_MARKET_DECLINE_PCT
+        volatility_level = "HIGH" if abs(change_pct) >= 0.02 else "NORMAL"
+        return {
+            "index_change_pct": round(change_pct, 4),
+            "is_large_decline": is_large_decline,
+            "volatility_level": volatility_level,
+        }
+
+    def load_current_holdings(self) -> dict:
+        """讀取目前持倉快照（data/current_portfolio.json）。"""
+
+        with open(settings.CURRENT_PORTFOLIO_PATH, encoding="utf-8") as f:
+            portfolio = json.load(f)
+        return portfolio
+
+    def load_candidate_pool(self) -> list[dict]:
+        """讀取候選股池（含產業別），供 Selector / Risk Checker 使用。
+
+        載入時會跟主辦方公告的 150 檔名單（official_doc/stock_150_list.csv）
+        交叉比對：候選池理論上一定要是這份官方名單的子集，2026-09-21 發現
+        candidate_pool.json 混進一檔不在名單內的股票（6805）才補上這個檢查——
+        candidate_pool.json 本身沒有任何跟官方名單對帳的機制，抓到就要大聲
+        失敗，不能讓壞資料靜默流到 Selector / Compliance。
+        """
+
+        if self._candidate_pool_cache is None:
+            with open(settings.CANDIDATE_POOL_PATH, encoding="utf-8") as f:
+                candidate_pool = json.load(f)["stocks"]
+
+            official_universe = load_official_stock_universe()
+            out_of_universe = [c["code"] for c in candidate_pool if c["code"] not in official_universe]
+            if out_of_universe:
+                raise MarketDataError(
+                    f"candidate_pool.json 有股票不在官方 150 檔名單內：{out_of_universe}，"
+                    "請確認 data/candidate_pool.json 內容"
+                )
+
+            self._candidate_pool_cache = candidate_pool
+        return self._candidate_pool_cache
+
+    def load_historical_return(self) -> dict:
+        """讀取每支股票的 6 年歷史累積報酬率跟交易次數，供方案 A（報酬優先）選股/配置使用。"""
+
+        if self._historical_return_cache is None:
+            with open(settings.HISTORICAL_RETURN_PATH, encoding="utf-8") as f:
+                raw_data = json.load(f)
+            self._historical_return_cache = {
+                code: value for code, value in raw_data.items() if not code.startswith("_")
+            }
+        return self._historical_return_cache
+
+    def load_active_etf_top10_holdings(self) -> dict:
+        """讀取台灣目前市面上流通的主動型 ETF 前 10 大持股權重，供 Compliance
+        Checker 計算 Active Share（主動投資比率）使用。
+
+        Returns:
+            {etf_code: {code: weight, ...}}，只含前 10 大持股的權重（不是完整持股）。
+        """
+
+        if self._active_etf_holdings_cache is None:
+            with open(settings.ACTIVE_ETF_TOP10_HOLDINGS_PATH, encoding="utf-8") as f:
+                raw_data = json.load(f)
+            self._active_etf_holdings_cache = {
+                etf_code: etf_info["top10_holdings"] for etf_code, etf_info in raw_data["etfs"].items()
+            }
+        return self._active_etf_holdings_cache

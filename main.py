@@ -1,0 +1,231 @@
+"""
+主入口點 - 每日執行
+
+對應 dev_requirement.txt 第 6.2 節（日誌）、第 8.2 節（定時任務）。
+
+用法：
+    python main.py --date 2026-10-26
+    python main.py                      # 不給 --date 時，預設用今天日期
+"""
+
+import argparse
+import sys
+from datetime import date as date_cls
+
+from config import settings
+from orchestrator import build_orchestrator
+from utils.active_share_streak import (
+    check_active_share_streak_progress,
+    load_active_share_streak,
+    save_active_share_streak,
+    update_active_share_streak,
+)
+from utils.dplan_writer import DPlanValidationError, build_dplan, now_taipei_iso, validate_dplan, write_dplan
+from utils.logger import PipelineLogger
+from utils.market_data import MarketDataLoader
+from utils.portfolio_writer import roll_forward_portfolio
+from utils.single_stock_overage import load_overage_tracker, save_overage_tracker
+from utils.state_manager import create_initial_state
+from utils.submission_tracker import check_submission_progress
+from utils.trading_calendar import is_market_holiday, is_weekend
+from utils.warning_tracker import (
+    check_warning_progress,
+    evaluate_daily_warning,
+    load_warning_log,
+    save_warning_log,
+    update_warning_log,
+)
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="台股量化投資 AI Agent 每日決策流程")
+    parser.add_argument(
+        "--date", default=date_cls.today().isoformat(), help="交易日期，格式 YYYY-MM-DD（預設今天）"
+    )
+    parser.add_argument(
+        "--force-rollover",
+        action="store_true",
+        help="同一天已經回寫過持倉時，強制覆蓋重跑（正常情況不需要，只有測試/重跑當天才用）",
+    )
+    parser.add_argument(
+        "--allow-non-trading-day",
+        action="store_true",
+        help="允許針對週六/週日執行（正常情況不需要，只有回放歷史情境測試才用；"
+        "yfinance 查週末會悄悄回傳上一個交易日的舊資料，不會報錯，容易誤判成真的有跑到那天）",
+    )
+    return parser.parse_args()
+
+
+def _run_and_log_each_step(graph, initial_state: dict, logger: PipelineLogger) -> dict:
+    """用 LangGraph 的 stream(stream_mode="updates") 逐節點執行，
+
+    這樣才能對應 dev_requirement.txt 第 6.2 節要求的
+    log_agent_execution（每個 Agent 執行一次）與 log_feedback（每次反饋迴圈）。
+    graph.invoke() 只會回傳最終 state，看不到中間每個節點跑了幾次、
+    反饋觸發了幾次，所以改用 stream 逐步累積 state。
+    """
+
+    current_state = dict(initial_state)
+    previous_feedback_count = 0
+
+    for step in graph.stream(initial_state, stream_mode="updates"):
+        for node_name, update in step.items():
+            input_size = len(current_state.get("selected_stocks") or current_state.get("candidate_pool") or [])
+            current_state.update(update)
+            logger.log_agent_execution(node_name, input_size, update)
+
+            feedback_history = current_state.get("feedback_history", [])
+            for entry in feedback_history[previous_feedback_count:]:
+                logger.log_feedback(entry["from"], entry["to"], entry["iteration"], entry["issue"])
+            previous_feedback_count = len(feedback_history)
+
+    return current_state
+
+
+def run_pipeline(date: str, force_rollover: bool = False) -> tuple[dict, str, str, str]:
+    """執行一次完整 pipeline，回傳 (最終 state, 日誌路徑, 報告書路徑, D-Plan路徑)。
+
+    D-Plan路徑：驗證沒過（或 TEAM_ID 沒設定）時是空字串，不代表 pipeline 本身失敗。
+    """
+
+    run_started_at = now_taipei_iso()
+    logger = PipelineLogger(date)
+    logger.log_pipeline_start(date)
+
+    loader = MarketDataLoader()
+    portfolio = loader.load_current_holdings()
+    candidate_pool = loader.load_candidate_pool()
+    historical_return = loader.load_historical_return()
+    active_etf_holdings = loader.load_active_etf_top10_holdings()
+    overage_tracker = load_overage_tracker()
+
+    initial_state = create_initial_state(
+        date=date,
+        account_value=portfolio.get("account_value", settings.INITIAL_CAPITAL),
+        current_cash=portfolio.get("cash", settings.INITIAL_CAPITAL),
+        current_holdings=portfolio.get("holdings", {}),
+        candidate_pool=candidate_pool,
+        historical_return=historical_return,
+        active_etf_holdings=active_etf_holdings,
+        overage_tracker=overage_tracker,
+    )
+
+    graph = build_orchestrator()
+    final_state = _run_and_log_each_step(graph, initial_state, logger)
+
+    for error in final_state.get("errors", []):
+        logger.log_error("pipeline", error)
+
+    final_decision_status = final_state.get("final_decision", {}).get("final_decision", {}).get(
+        "status", "UNKNOWN"
+    )
+
+    settings.REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+    report_path = settings.REPORTS_DIR / f"decision_report_{date}.txt"
+    report_path.write_text(final_state.get("final_report", ""), encoding="utf-8")
+
+    # 主辦方每個交易日要收一份 D-Plan JSON（見 official_doc/D-Plan_撰寫指南.md）。
+    # 驗證沒過就不寫檔——不能讓一份會被拒收的檔案（引用斷裂、超賣等）留在
+    # reports/ 底下混淆視聽，錯誤記錄下來讓 main() 印出來，不讓整條 pipeline 掛掉
+    # （D-Plan 產出失敗不該連累已經算好的持倉回寫）。
+    dplan_path = ""
+    try:
+        dplan = build_dplan(final_state, settings.TEAM_ID, run_started_at)
+        validate_dplan(
+            dplan, final_state["current_holdings"], final_state["allocation_plan"], final_state["allocation_summary"]
+        )
+        dplan_path = str(write_dplan(dplan))
+    except DPlanValidationError as exc:
+        logger.log_error("dplan", str(exc))
+
+    # 把今天實際執行完交易後的持倉寫回 data/current_portfolio.json，
+    # 沒有這一步明天的 pipeline 會讀到今天以前的舊持倉，跑不了連續多日。
+    roll_forward_portfolio(final_state, force=force_rollover)
+
+    # 單股超限5天寬限期的追蹤狀態，統一在這裡（pipeline真正跑完一次之後）才寫回硬碟，
+    # 不在 compliance_checker.py 裡面寫——同一天可能因為重試被呼叫好幾次，只有最後
+    # 真正的執行結果才該落地。
+    save_overage_tracker(final_state.get("overage_tracker", overage_tracker))
+
+    logger.log_final_decision(final_decision_status, str(report_path))
+    log_path = logger.save_daily_log(date)
+
+    return final_state, log_path, str(report_path), dplan_path
+
+
+def main() -> int:
+    args = parse_args()
+
+    if is_weekend(args.date) and not args.allow_non_trading_day:
+        print(f"[main.py] {args.date} 是週六或週日，不是交易日，不執行。", file=sys.stderr)
+        print("如果真的要針對這天執行（例如回放歷史情境測試），加上 --allow-non-trading-day。", file=sys.stderr)
+        return 1
+
+    if is_market_holiday(args.date) and not args.allow_non_trading_day:
+        print(f"[main.py] {args.date} 是台灣證券交易所休市日（國定假日），不執行。", file=sys.stderr)
+        print(
+            "如果真的要針對這天執行（例如回放歷史情境測試），加上 --allow-non-trading-day。"
+            "休市日清單見 config/settings.py 的 TWSE_MARKET_HOLIDAYS，需要手動維護。",
+            file=sys.stderr,
+        )
+        return 1
+
+    try:
+        final_state, log_path, report_path, dplan_path = run_pipeline(
+            args.date, force_rollover=args.force_rollover
+        )
+    except Exception as exc:  # noqa: BLE001 - 入口點統一攔截，避免整個程式無說明地崩潰
+        print(f"[main.py] Pipeline 執行失敗：{exc}", file=sys.stderr)
+        return 1
+
+    status = final_state.get("final_decision", {}).get("final_decision", {}).get("status", "UNKNOWN")
+    print(f"日期：{args.date}")
+    print(f"最終決策：{status}")
+    print(f"日誌：{log_path}")
+    print(f"報告書：{report_path}")
+    print(f"D-Plan：{dplan_path or '（未產生，詳見日誌——多半是 TEAM_ID 未設定或驗證沒過）'}")
+    if final_state.get("errors"):
+        print(f"執行過程有 {len(final_state['errors'])} 筆錯誤，詳見日誌。")
+
+    submission_progress = check_submission_progress(args.date)
+    print(submission_progress["summary"])
+
+    # 累積3次警告退賽（6項條件合記一組）+ Active Share連續2天退賽（獨立門檻，
+    # 見 utils/warning_tracker.py、utils/active_share_streak.py 的模組說明）。
+    checks = final_state.get("compliance_check", {}).get("checks", {})
+
+    warning_log = load_warning_log()
+    warning_evaluation = evaluate_daily_warning(checks, submitted=bool(dplan_path), date=args.date)
+    warning_log = update_warning_log(warning_log, warning_evaluation)
+    save_warning_log(warning_log)
+    print(check_warning_progress(warning_log)["summary"])
+
+    active_share_streak = load_active_share_streak()
+    active_share_streak = update_active_share_streak(
+        active_share_streak, checks.get("active_share", {}).get("status", "PASS"), args.date
+    )
+    save_active_share_streak(active_share_streak)
+    active_share_progress = check_active_share_streak_progress(active_share_streak)
+    print(active_share_progress["summary"])
+
+    # 這四項是跨天累積的追蹤結果，MetaAgent 產生 decision_report 的當下（run_pipeline
+    # 執行期間）還不知道——dev_requirement.txt 6.3節「## 7. 警告和注意事項」原本
+    # 只收Risk Checker/Compliance Checker當天單日的警告，不會有跨天資訊。這裡另外
+    # 加一節附加在報告書最後，不然這些追蹤結果只印在終端機、跑完這次就消失了，
+    # 之後想回頭查某一天的警告紀錄會查不到。
+    cross_day_section = "\n\n## 9. 跨日合規追蹤狀態\n" + "\n".join(
+        f"- {line}"
+        for line in [
+            submission_progress["summary"],
+            check_warning_progress(warning_log)["summary"],
+            active_share_progress["summary"],
+        ]
+    )
+    with open(report_path, "a", encoding="utf-8") as f:
+        f.write(cross_day_section)
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

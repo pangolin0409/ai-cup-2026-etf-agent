@@ -1,0 +1,298 @@
+"""
+系統設定與規則常數
+
+所有魔法數字（配置上限、風險門檻、迴圈次數上限等）都集中在這裡命名，
+對應 dev_requirement.txt 第 3.3 節（配置管理）與競賽硬性規則（合規規則）。
+修改競賽規則時，只需要改這個檔案，不用動 agents 裡的邏輯程式碼。
+"""
+
+import os
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+load_dotenv(PROJECT_ROOT / ".env")
+
+
+# ---------------------------------------------------------------------------
+# API 與環境設定
+# ---------------------------------------------------------------------------
+GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY", "")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.6-flash")
+
+# Vertex AI 認證（優先於上面的 GOOGLE_API_KEY，見 utils/gemini_client.py
+# GeminiClient._get_client() 的判斷順序：GCP_PROJECT_ID + JSON_KEY_PATH
+# 兩個都有設定就走 Vertex AI service account 認證，否則退回 API key 模式）。
+GCP_PROJECT_ID = os.getenv("GCP_PROJECT_ID", "")
+_json_key_path_raw = os.getenv("JSON_KEY_PATH", "")
+# .env 裡通常是相對路徑（例如 "./xxx.json"），這裡一律轉成絕對路徑，
+# 不管程式實際執行時的工作目錄是哪裡（例如從 stock_selection/ 底下執行）
+# 都能正確找到金鑰檔。
+JSON_KEY_PATH = str((PROJECT_ROOT / _json_key_path_raw).resolve()) if _json_key_path_raw else ""
+GCP_LOCATION = os.getenv("GCP_LOCATION", "global")  # 實測 us-central1 對 gemini-3.8-flash 回傳404，global 才找得到模型
+
+# 是否允許 Strategist / Meta Agent 呼叫 Gemini 產生自然語言敘述。
+# 沒有設定 GOOGLE_API_KEY，或呼叫失敗時，一律自動退回樣板文字（deterministic fallback），
+# 確保整條 pipeline 在沒有網路 / API key 的情況下依然能跑完並產生正確的數字結果。
+ENABLE_LLM_NARRATIVE = os.getenv("ENABLE_LLM_NARRATIVE", "true").lower() == "true"
+
+
+# ---------------------------------------------------------------------------
+# 競賽配置
+# ---------------------------------------------------------------------------
+COMPETITION_START = os.getenv("COMPETITION_START", "2026-10-26")
+COMPETITION_END = os.getenv("COMPETITION_END", "2026-11-27")
+INITIAL_CAPITAL = float(os.getenv("INITIAL_CAPITAL", "1000000000"))  # 比賽實際起始資金：新台幣 10 億元
+
+# 比賽辦法第四節第(三)點：24個交易日中至少22日(含)成功繳交才列入排名，固定數字（不是用
+# 「總交易日-2」推算），即使我方休市日清單漏列了幾天導致算出的總交易日不是24，這個22的
+# 門檻也不會跟著變動——寧可用官方講死的數字，不要用可能算錯的推算值。
+MIN_REQUIRED_SUBMISSION_DAYS = 22
+
+
+# ---------------------------------------------------------------------------
+# 資料路徑
+# ---------------------------------------------------------------------------
+DATA_DIR = PROJECT_ROOT / "data"
+LOGS_DIR = PROJECT_ROOT / "logs"
+REPORTS_DIR = PROJECT_ROOT / "reports"
+PROMPTS_DIR = PROJECT_ROOT / "prompts"
+
+# TEST_MODE=true 時，main.py 每次執行都會真的把交易回寫進 data/current_portfolio.json
+# （見 utils/portfolio_writer.py），沒有版控可以復原。要測任意日期（含比現有持倉
+# 更早的日期）又不想動到真實持倉狀態時，開這個旗標，把「會被寫入/累積狀態」的
+# 四個路徑（持倉、持倉歷史快照、日誌、報告書）整組換到 data/test、logs/test、
+# reports/test 底下，彼此完全獨立，可以重複跑、跑任意日期都不影響真實資料。
+# CANDIDATE_POOL_PATH 等「唯讀參考資料」故意不跟著換——那些是 stock_selection
+# 算好的候選池，測試模式下也該讀到同一份，不需要另外複製一份。
+TEST_MODE = os.getenv("TEST_MODE", "false").lower() == "true"
+_DATA_DIR_ACTIVE = DATA_DIR / "test" if TEST_MODE else DATA_DIR
+LOGS_DIR = (PROJECT_ROOT / "logs" / "test") if TEST_MODE else LOGS_DIR
+REPORTS_DIR = (PROJECT_ROOT / "reports" / "test") if TEST_MODE else REPORTS_DIR
+
+HISTORICAL_RETURN_PATH = DATA_DIR / "historical_return.json"
+CANDIDATE_POOL_PATH = DATA_DIR / "candidate_pool.json"
+CURRENT_PORTFOLIO_PATH = _DATA_DIR_ACTIVE / "current_portfolio.json"
+PORTFOLIO_HISTORY_DIR = _DATA_DIR_ACTIVE / "portfolio_history"  # 每日持倉快照存檔，供事後查核/回測用
+ACTIVE_ETF_TOP10_HOLDINGS_PATH = DATA_DIR / "active_etf_top10_holdings.json"
+
+# 單股超限5天寬限期追蹤（比賽辦法第六節第(十三)點註3）：股價波動（不是加碼）造成單股
+# 持股比例超過10%/25%上限時，有5個交易日可以自行減碼，第6個交易日還超標才算違規。
+# 需要跨天記住「這檔股票是哪一天開始超標的」，所以獨立存一份持久化檔案，也跟著
+# TEST_MODE 換到 data/test/ 底下，避免練習期的追蹤紀錄跟真實比賽的搞混。
+SINGLE_STOCK_OVERAGE_TRACKER_PATH = _DATA_DIR_ACTIVE / "single_stock_overage_tracker.json"
+SINGLE_STOCK_OVERAGE_GRACE_TRADING_DAYS = 5
+# 違規（加碼造成、或寬限期滿5天到期）時，把目標權重砍到上限的80%，留安全邊際——
+# 不是砍到剛好貼著上限，避免隔天股價再小漲一點又立刻回到超標邊緣。
+SINGLE_STOCK_OVERAGE_TARGET_RATIO = 0.8
+
+# 累積3次警告退賽（比賽辦法第六節第(十四)點，6項條件合記一組計次）。
+WARNING_LOG_PATH = _DATA_DIR_ACTIVE / "warning_log.json"
+MAX_WARNING_STRIKES = 3
+
+# Active Share 是獨立的「連續2個交易日」退賽規則（比賽辦法第六節第(十三)點），
+# 跟上面累積3次的6項條件是分開的兩套機制，門檻更嚴，沒有容錯空間。
+ACTIVE_SHARE_STREAK_PATH = _DATA_DIR_ACTIVE / "active_share_streak.json"
+ACTIVE_SHARE_MAX_CONSECUTIVE_FAIL_DAYS = 2
+
+# stock_selection/ 是獨立的三層篩選子系統（run_layer1.py→run_layer2.py→
+# run_layer3.py，約每週跑一次），這裡是新版 Selector（agents/selector.py）
+# 讀取它輸出結果的路徑。run_layer3.py 執行完會順便把 candidate_pool.json
+# 也重新產生一份（見 stock_selection/run_layer3.py 的 _write_candidate_pool()）。
+STOCK_SELECTION_OUTPUT_DIR = PROJECT_ROOT / "stock_selection" / "output"
+LAYER2_CANDIDATES_PATH = STOCK_SELECTION_OUTPUT_DIR / "layer2_candidates.csv"
+LAYER3_FINAL_SELECTION_PATH = STOCK_SELECTION_OUTPUT_DIR / "layer3_final_selection.json"
+LAYER3_STAGE1_RESULT_PATH = STOCK_SELECTION_OUTPUT_DIR / "layer3_stage1_result.json"
+LAYER3_STAGE2_RESULT_PATH = STOCK_SELECTION_OUTPUT_DIR / "layer3_stage2_result.json"
+
+OFFICIAL_DOC_DIR = PROJECT_ROOT / "official_doc"
+OFFICIAL_STOCK_LIST_PATH = OFFICIAL_DOC_DIR / "stock_150_list.csv"  # 主辦方公告的 150 檔可交易名單
+
+
+# ---------------------------------------------------------------------------
+# 技術指標參數（對應 prompts/selector.txt、strategist.txt）
+# ---------------------------------------------------------------------------
+MA_SHORT_WINDOW = 20  # 短期均線天數
+MA_LONG_WINDOW = 60  # 長期均線天數
+KD_RSV_WINDOW = 9  # KD 指標 RSV 計算的觀察天數
+KD_SMOOTHING_COM = 2  # KD 平滑使用的 EWM com 參數（見專案 CLAUDE.md 範例）
+KD_PERCENTILE_LOOKBACK_DAYS = 120  # 計算 K 值 90/10 分位數的回溯天數
+OVERBOUGHT_PERCENTILE = 0.9  # K 值超買分位線
+OVERSOLD_PERCENTILE = 0.1  # K 值超賣分位線
+
+# 選股 / 買賣訊號條件（對應 prompts/selector.txt、strategist.txt 的核心規則）
+MA_GOLDEN_CROSS_STRONG_RATIO = 1.01  # MA20 > MA60 * 此比例 視為「強勢上漲」
+MA_GOLDEN_CROSS_NORMAL_RATIO = 1.00  # MA20 > MA60 * 此比例 視為「中等訊號」
+LARGE_MARKET_DECLINE_PCT = -0.03  # 大盤跌幅超過此值視為「大跌日」
+
+# 停損規則（strategist.txt 類型 1 - 硬停損）
+HARD_STOP_LOSS_PARTIAL_TRIGGER_PCT = -0.05  # 跌幅超過 -5% 觸發，賣 50%
+HARD_STOP_LOSS_FULL_TRIGGER_PCT = -0.07  # 跌幅超過 -7% 觸發，全賣
+
+
+# ---------------------------------------------------------------------------
+# 選股數量（Selector / Compliance 共用）
+# ---------------------------------------------------------------------------
+SELECTOR_TARGET_MIN = 20
+SELECTOR_TARGET_MAX = 30
+
+# ---------------------------------------------------------------------------
+# 現金安全水位（Allocator / Risk Checker / Compliance Checker 共用）
+# ---------------------------------------------------------------------------
+# 官方唯一硬規則：現金部位必須小於投組淨值 25%（見 CASH_RATIO_MAX），
+# 沒有官方下限。10%-15% 這個範圍不是規則，是自己抓的操作安全水位——
+# 現金太貼近 25% 上限風險高（整股交易捨入誤差會讓實際現金比例偏高，見
+# compliance_checker.py 現金反饋抓中點的說明），現金放太多又會拖累方案A
+# 「報酬最大化」的目標，所以日常操作抓在這個範圍，不是合規要求。
+CASH_SAFETY_TARGET_MIN = 0.10
+CASH_SAFETY_TARGET_MAX = 0.15
+CASH_SAFETY_TARGET_MID = (CASH_SAFETY_TARGET_MIN + CASH_SAFETY_TARGET_MAX) / 2
+CASH_SAFETY_BUFFER = CASH_SAFETY_TARGET_MID - CASH_SAFETY_TARGET_MIN  # 現金反饋的目標一律抓「門檻 + 這個緩衝」，不卡在門檻邊界上
+
+
+# ---------------------------------------------------------------------------
+# 配置計算（allocator.txt）
+# ---------------------------------------------------------------------------
+TARGET_INVESTMENT_RATIO = 1 - CASH_SAFETY_TARGET_MID  # 基礎投資率，現金抓安全水位中點
+TSMC_STOCK_CODE = "2330"
+TSMC_ALLOCATION_LIMIT = 0.25  # 2330 單支配置上限
+OTHER_STOCK_ALLOCATION_LIMIT = 0.10  # 其他單支配置上限
+SELL_HALF_POSITION_RATIO = 0.5  # 「賣 50%」的比例
+
+
+# ---------------------------------------------------------------------------
+# 風險評估（risk_checker.txt）
+# ---------------------------------------------------------------------------
+RISK_SCORE_ACCEPT_THRESHOLD = 5.0  # risk_score >= 此值 → 需要反饋調整
+RISK_SCORE_LOW_MAX = 2.0  # 0-2 分：低風險（GREEN）
+RISK_SCORE_MEDIUM_MAX = 5.0  # 2-5 分：中等風險（YELLOW）
+RISK_SCORE_HIGH_MAX = 8.0  # 5-8 分：較高風險（ORANGE），> 8 為高風險（RED）
+
+SINGLE_STOCK_WARN_RATIO = 0.15  # 單支占比 > 15%：集中風險 (+1 分)
+SINGLE_STOCK_HIGH_RATIO = 0.20  # 單支占比 > 20%：高度集中風險 (+2 分)
+
+INDUSTRY_WARN_RATIO = 0.50  # 單一產業占比 > 50%：產業風險 (+1 分)
+INDUSTRY_HIGH_RATIO = 0.60  # 單一產業占比 > 60%：產業過度集中 (+2 分)
+
+MIN_AVERAGE_HOLDING_RATIO = 0.02  # 平均持股 < 2%：手續費風險 (+0.5 分)
+
+CASH_INSUFFICIENT_RATIO = CASH_SAFETY_TARGET_MIN  # 現金低於安全水位下限：應急不足 (+1 分)
+CASH_LOW_FOR_VOLATILE_MARKET_RATIO = 0.20  # 大跌/高波動時，現金應 > 此值
+
+MAX_RISK_CHECK_RETRIES = 2  # Risk Checker 反饋 Allocator 的最大次數
+
+
+# ---------------------------------------------------------------------------
+# 合規檢查（compliance_checker.txt）
+# ---------------------------------------------------------------------------
+CASH_RATIO_MAX = 0.25  # 官方硬規則：現金部位必須 < 投組淨值 25%，沒有官方下限
+ROUNDING_TOLERANCE = 0.001  # 舍入誤差容許值（< 0.1%）
+
+# Active Share（主動投資比率）：投組前 10 大持股，跟「每一檔」目前市面上流通的
+# 主動型 ETF 前 10 大持股相比，Active Share 都不能低於這個值（競賽官方硬規則）。
+# 官方公式：Active Share = 1/2 × Σ |Wi(投資組合) − Wi(Benchmark)|，
+# 算在兩邊前10大持股的聯集上，權重用占整個投組/基金的實際比例（不重新正規化）。
+# 越低代表跟那檔 ETF 持股越像。任何一檔 ETF 算出來低於此門檻就算違規。
+# 主動型 ETF 清單與前10大持股權重見 data/active_etf_top10_holdings.json。
+ACTIVE_SHARE_MINIMUM_RATIO = 0.20
+
+# Active Share 違規時的精確反饋（2026-09-25 補上，取代原本「沒有具體調整指令」
+# 的已知缺口）：優先降低「投組前10大」裡跟最差那檔ETF重疊最深的持股權重，
+# 不是整個排除——這幾檔是把 Active Share 拉低最多的元凶（我們的權重跟ETF的
+# 權重太接近，見 agents/compliance_checker.py 的 check_active_share()）。
+ACTIVE_SHARE_TRIM_RATIO = 0.5  # 每次反饋把重疊股的配置砍掉這個比例，不是砍到0
+ACTIVE_SHARE_ADJUSTMENT_MAX_STOCKS = 5  # 一次最多調整幾檔，避免單輪反饋動太多股票難以歸因
+
+MAX_COMPLIANCE_CHECK_RETRIES = 2  # Compliance 反饋 Allocator 的最大次數
+
+
+# ---------------------------------------------------------------------------
+# 選股階段的 Active Share 預防措施（selector.txt）
+# ---------------------------------------------------------------------------
+# 這不是官方規則本身（官方規則只看 Allocator 配完權重後的前 10 大，見上面
+# ACTIVE_SHARE_MINIMUM_RATIO），是選股當下的預防性提示：一檔股票如果在很多
+# 檔主動型 ETF 的前十大都有出現，代表它是「市場共識持股」，投組一旦持有這種
+# 股票，不管哪一檔 ETF 來比對，Active Share 都容易被拖低（同時拖低對所有 ETF
+# 的分數，不是只影響一檔）。門檻用比例不用絕對檔數，這樣主動型 ETF 清單增減
+# 時不用跟著調參數。研究過候選池 40 檔的實際分布：0050 等大型權值股（如
+# 2330）落在 9 成以上，其餘多數股票落在 2 成以下，0.45 抓在這個斷點上，
+# 只標記真正「到處都是」的極端案例，不會錯殺一般個股。
+#
+# 方案 A（報酬優先策略）定案後，這個門檻從「同層級內的排序 tie-break」升級成
+# 「硬性風控」：is_crowded = true 的股票直接排除，不再進入候選，跟「超買／
+# 近期連續下跌」這兩個技術面規避條件同一等級（見 agents/selector.py
+# is_excluded_by_crowdedness()）。
+ACTIVE_ETF_CROWDEDNESS_HIGH_RATIO = 0.45
+
+
+# ---------------------------------------------------------------------------
+# 方案 A：報酬優先選股策略（selector.txt、allocator.txt）
+# ---------------------------------------------------------------------------
+# 比賽用最終 NAV（扣完手續費、證交稅後的終值）排名，不是風險調整後報酬，
+# 波動本身不扣分。競賽硬規則（20-30 檔、單股上限、現金比例、Active Share）
+# 已經強制做到分散，所以選股／配置權重都直接看「預期報酬」最大化，不用
+# 再疊加夏普值那種「報酬要穩定」的偏好，選股排序跟配置權重改用歷史報酬率
+# （data/historical_return.json）。歷史夏普值（原 historical_sharpe.json）
+# 2026-09-26 確認整條線都沒人讀取後已經清掉，不再保留。
+#
+# 报酬率一樣來自同一段 6 年回測（跟夏普值同源、同樣有過擬合風險，見
+# agents/selector.py 模組文件），樣本太小（交易次數太少）的股票用可信度打折，
+# 避免「6 年只交易幾次、剛好賭對」的極端值被誤判成優質股。
+RETURN_CREDIBILITY_TRADES_FULL = 20  # 6 年交易次數達到這個數字，可信度視為滿分 1.0
+
+
+# ---------------------------------------------------------------------------
+# 交易成本（compliance_checker.txt、allocator.txt）
+# ---------------------------------------------------------------------------
+# 主辦方公告：NAV 是收盤後扣除手續費、證交稅計算，用牌告費率（不是網路券商
+# 折扣價）。手續費買賣雙邊都收，證交稅只有賣出才收，這是台股現股交易的標準
+# 稅費結構。
+BROKERAGE_FEE_RATE = 0.001425  # 手續費 0.1425%，買賣雙邊都收
+SECURITIES_TRANSACTION_TAX_RATE = 0.003  # 證交稅 0.3%，只有賣出收
+
+# 整股交易：台股現股買賣只能用「張」（1000 股）為單位下單，不能零股交易
+# （見 prompts/compliance_checker.txt「有零股？NO → PASS」）。
+SHARES_PER_LOT = 1000
+
+
+# ---------------------------------------------------------------------------
+# API 重試策略（gemini_client.py）
+# ---------------------------------------------------------------------------
+GEMINI_TIMEOUT_RETRY_DELAYS_SECONDS = [2, 4, 8]  # 超時重試：等待 2 / 4 / 8 秒
+GEMINI_RATE_LIMIT_RETRY_DELAY_SECONDS = 10  # 速率限制重試：等待 10 秒（只重試 1 次）
+
+# LLM 輸出格式重試（不同於上面的網路層重試）：
+# LLM 回傳的 JSON 格式錯誤，或格式對但語意超出合理範圍（如 confidence=5.0），
+# 允許「請你修正後重新輸出」這種糾正式重試的次數；超過後退回確定性規則邏輯。
+# 這個計數跟 risk_attempt / compliance_attempt 那種業務反饋重試是分開的兩件事。
+MAX_LLM_FORMAT_RETRIES = 1
+
+
+# ---------------------------------------------------------------------------
+# D-Plan 每日繳交（utils/dplan_writer.py，見 official_doc/D-Plan_撰寫指南.md）
+# ---------------------------------------------------------------------------
+# 隊伍代號由主辦方配發，照抄，不自行改動。跟 GOOGLE_API_KEY 一樣放 .env，
+# 不寫死在程式碼裡；沒設定就是空字串，dplan_writer.py 會直接拒絕產出檔案，
+# 不會生出一份 team_id 是空字串的 D-Plan。
+TEAM_ID = os.getenv("TEAM_ID", "")
+
+
+# ---------------------------------------------------------------------------
+# 台灣證券交易所國定假日休市日（utils/trading_calendar.py）
+# ---------------------------------------------------------------------------
+# 不含週六日（週末另外用 is_weekend() 擋）。沒有公式可以算，每年要對照 TWSE
+# 公告的休市日曆手動維護。2026-09-25 補上前踩過真實的坑：main.py 沒加
+# --date 時預設用系統當天日期，這份清單當時只列了競賽期間（10/26起）的日期，
+# 讓中秋節（休市日、不在清單裡）被當成正常交易日執行——yfinance 對休市日
+# 會悄悄回傳前一個交易日的舊收盤價（不會報錯），系統就拿這份假資料算出一筆
+# 幻影交易，真的回寫進 data/current_portfolio.json。現在整年2026的休市日都要
+# 補齊，不能只列競賽期間，因為比賽開始前這段時間本來就會用真實日期跑練習。
+TWSE_MARKET_HOLIDAYS = {
+    "2026-09-25",  # 中秋節放假
+    "2026-09-28",  # 孔子誕辰紀念日 / 教師節放假
+    "2026-10-09",  # 國慶日補假
+    "2026-10-26",  # 臺灣光復節補假
+    "2026-12-25",  # 行憲紀念日放假
+}
+

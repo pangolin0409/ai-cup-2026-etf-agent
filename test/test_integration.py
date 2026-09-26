@@ -1,0 +1,330 @@
+"""對應 test/08_integration.txt 的測試案例（INTG-01 ~ INTG-10）。
+
+這裡不透過完整的 LangGraph（那需要真的連線抓 yfinance/TWSE 資料，太慢也不
+穩定），改成把各個機器人的真實函數依照 orchestrator.py 的順序串起來呼叫，
+驗證反饋迴圈真的會收斂、不會卡死、也不會漏掉任何一步。
+"""
+
+import sys
+
+from conftest import make_indicators, StubGeminiClient
+
+from config import settings
+from agents.allocator import (
+    build_allocation_plan,
+    apply_risk_feedback,
+    apply_cash_feedback,
+    calculate_base_allocation,
+)
+from agents.risk_checker import RiskCheckerAgent, ACCEPT as RISK_ACCEPT
+from agents.compliance_checker import ComplianceCheckerAgent, PASS, CRITICAL_FAILURE
+from agents.strategist import StrategistAgent
+from orchestrator import decide_after_risk_check, decide_after_compliance, prepare_reselection_node
+from utils.portfolio_writer import compute_next_holdings
+
+
+def _market_data(codes, price=100.0):
+    return {c: make_indicators(close=price, ma20=price, ma60=price, k=50, d=50, average_price=price) for c in codes}
+
+
+def _candidate_pool(codes, sector="測試"):
+    return [{"code": c, "sector": sector} for c in codes]
+
+
+# INTG-01: 風險太高 -> 退回重新配置 -> 再檢查一次通過
+def test_intg01_risk_feedback_loop_resolves():
+    codes = [f"c{i}" for i in range(25)]
+    market_data = _market_data(codes)
+    allocation = {c: 0.035 for c in codes}
+    allocation["c0"] = 0.22  # 單股過度集中，觸發風險
+    allocation_plan, summary = build_allocation_plan(
+        allocation, market_data, {}, 1_000_000.0, 1_000_000.0, {}
+    )
+    state = {
+        "allocation_plan": allocation_plan,
+        "allocation_summary": summary,
+        "market_condition": {"is_large_decline": False, "volatility_level": "NORMAL"},
+        "candidate_pool": _candidate_pool(codes),
+        "risk_attempt": 0,
+        "feedback_history": [],
+    }
+    first_check = RiskCheckerAgent().run(state)
+    assert decide_after_risk_check({"risk_assessment": first_check["risk_assessment"]}) == "FEEDBACK_TO_ALLOCATOR"
+
+    fixed_allocation = apply_risk_feedback(allocation, first_check["risk_assessment"]["suggested_adjustments"])
+    allocation_plan2, summary2 = build_allocation_plan(
+        fixed_allocation, market_data, {}, 1_000_000.0, 1_000_000.0, {}
+    )
+    state["allocation_plan"] = allocation_plan2
+    state["allocation_summary"] = summary2
+    state["risk_attempt"] = first_check["risk_attempt"]
+    second_check = RiskCheckerAgent().run(state)
+    assert decide_after_risk_check({"risk_assessment": second_check["risk_assessment"]}) == "PROCEED_TO_COMPLIANCE"
+
+
+# INTG-02: 風險機器人抓到「現金低於安全水位」-> 正確修正
+def test_intg02_risk_checker_low_cash_feedback_resolves():
+    # 現金不足只貢獻1分風險分數，不足以單獨觸發REJECT門檻(5分)，這裡額外疊加
+    # 單股集中(+2)+產業集中(+2)，讓風險分數真的跨過門檻，才能測到「現金反饋
+    # 有沒有真的被套用」這件事，不是只測「分數算對了」（那是 RISK-07 測的）。
+    codes = [f"c{i}" for i in range(25)]
+    allocation = {c: 0.03 for c in codes}
+    allocation["c0"] = 0.22  # 單股過度集中
+    allocation_plan = {code: {"final_allocation": ratio, "target_shares": 1000} for code, ratio in allocation.items()}
+    cash_ratio = 0.05  # 低於安全水位下限(10%)
+
+    state = {
+        "allocation_plan": allocation_plan,
+        "allocation_summary": {"cash_ratio": cash_ratio},
+        "market_condition": {"is_large_decline": False, "volatility_level": "NORMAL"},
+        "candidate_pool": _candidate_pool(codes, sector="金融"),  # 全部同產業，疊加產業集中分數
+        "risk_attempt": 0,
+        "feedback_history": [],
+    }
+    check = RiskCheckerAgent().run(state)
+    assert check["risk_assessment"]["risk_score"] >= settings.RISK_SCORE_ACCEPT_THRESHOLD
+    cash_adjustment = check["risk_assessment"]["suggested_adjustments"].get("cash")
+    assert cash_adjustment is not None
+
+    market_data = _market_data(codes, price=1.0)
+    fixed_allocation = apply_cash_feedback(allocation, {"target": cash_adjustment["suggested"]})
+    _, summary2 = build_allocation_plan(fixed_allocation, market_data, {}, 1_000_000.0, 1_000_000.0, {})
+    assert summary2["cash_ratio"] > cash_ratio
+
+
+# INTG-03: ★ 合規檢查抓到「現金太多」-> 正確修正
+def test_intg03_compliance_excess_cash_feedback_resolves():
+    codes = [f"c{i}" for i in range(25)]
+    market_data = _market_data(codes, price=10.0)  # 低股價，確保每檔配置額度都買得起至少一張
+    allocation = {c: 0.02 for c in codes}  # 投資 50%，現金 50%（超過25%上限）
+    allocation_plan, summary = build_allocation_plan(allocation, market_data, {}, 1_000_000.0, 1_000_000.0, {})
+    assert summary["cash_ratio"] > settings.CASH_RATIO_MAX
+
+    state = {
+        "allocation_plan": allocation_plan,
+        "candidate_pool": _candidate_pool(codes),
+        "active_etf_holdings": {},
+        "allocation_summary": summary,
+        "compliance_attempt": 0,
+    }
+    first_check = ComplianceCheckerAgent().run(state)
+    assert first_check["compliance_check"]["compliance_status"] == "FAIL_WITH_FEEDBACK"
+
+    cash_adjustment = first_check["compliance_check"]["feedback_to_allocator"]["cash_adjustment"]
+    fixed_allocation = apply_cash_feedback(allocation, cash_adjustment)
+    allocation_plan2, summary2 = build_allocation_plan(fixed_allocation, market_data, {}, 1_000_000.0, 1_000_000.0, {})
+    assert summary2["cash_ratio"] < summary["cash_ratio"]
+    assert summary2["cash_ratio"] <= settings.CASH_RATIO_MAX
+
+
+# INTG-04: 現金變成負數 -> 觸發重新選股，不是只退回微調
+def test_intg04_negative_cash_triggers_reselection_not_minor_fix():
+    codes = [f"c{i}" for i in range(25)]
+    allocation_plan = {c: {"final_allocation": 0.035, "target_shares": 1000} for c in codes}
+    state = {
+        "allocation_plan": allocation_plan,
+        "candidate_pool": _candidate_pool(codes),
+        "active_etf_holdings": {},
+        "allocation_summary": {"cash_ratio": -0.05},
+        "compliance_attempt": 0,
+        "selector_attempt": 0,
+    }
+    check = ComplianceCheckerAgent().run(state)
+    assert check["compliance_check"]["compliance_status"] == CRITICAL_FAILURE
+    routing_state = {"compliance_check": check["compliance_check"], "selector_attempt": 0}
+    assert decide_after_compliance(routing_state) == "RESELECT_STOCKS"
+
+
+# INTG-05: 重新選股只給一次機會
+def test_intg05_reselection_only_happens_once():
+    check = {"compliance_status": CRITICAL_FAILURE}
+    assert decide_after_compliance({"compliance_check": check, "selector_attempt": 0}) == "RESELECT_STOCKS"
+    # prepare_reselection_node 執行完，selector_attempt 會變成 1
+    reselection_update = prepare_reselection_node({"selector_attempt": 0, "feedback_history": []})
+    assert reselection_update["selector_attempt"] == 1
+    # 再次撞到 CRITICAL_FAILURE 時，因為 selector_attempt 已經 >=1，不會再重選
+    assert decide_after_compliance({"compliance_check": check, "selector_attempt": 1}) == "PROCEED_TO_META"
+
+
+# INTG-06: 反饋重試次數上限測試
+def test_intg06_retry_budget_is_bounded():
+    codes = [f"c{i}" for i in range(25)]
+    allocation_plan = {c: {"final_allocation": 0.035, "target_shares": 1000} for c in codes}
+    state = {
+        "allocation_plan": allocation_plan,
+        "candidate_pool": _candidate_pool(codes),
+        "active_etf_holdings": {},
+        "allocation_summary": {"cash_ratio": 0.30},  # 持續超標，反饋修不好也沒關係，只測次數上限
+        "compliance_attempt": settings.MAX_COMPLIANCE_CHECK_RETRIES,  # 已經到上限
+    }
+    check = ComplianceCheckerAgent().run(state)
+    assert check["compliance_check"]["compliance_status"] == "FAIL_BUT_PROCEED"
+    assert decide_after_compliance({"compliance_check": check["compliance_check"], "selector_attempt": 0}) == "PROCEED_TO_META"
+
+
+# INTG-07: ★ 連續兩個交易日，模擬真實的連續運作情境
+def test_intg07_two_consecutive_trading_days():
+    # === Day 1：從空手開始 ===
+    codes = ["A", "B"]
+    market_data_day1 = _market_data(codes, price=100.0)
+    allocation_day1 = {"A": 0.40, "B": 0.30}
+    allocation_plan_day1, _ = build_allocation_plan(
+        allocation_day1, market_data_day1, {}, 1_000_000.0, 1_000_000.0, {}
+    )
+    holdings_after_day1 = compute_next_holdings({}, allocation_plan_day1, market_data_day1, "ACCEPT")
+    assert holdings_after_day1["A"]["holding_days"] == 0
+
+    # === Day 2：讀取昨天的持倉，A 出現死叉訊號要賣出 ===
+    market_data_day2 = {
+        "A": make_indicators(close=90, ma20=90, ma60=100, k=40, d=50, average_price=90),  # 死叉，趨勢反轉
+        "B": make_indicators(close=100, ma20=100, ma60=100, k=50, d=50, average_price=100),
+    }
+    strategist_state = {
+        "market_data": market_data_day2,
+        "current_holdings": holdings_after_day1,
+        "market_condition": {"is_large_decline": False, "index_change_pct": 0.0},
+        "selected_stocks": ["A", "B"],
+        "decision_sources": {},
+    }
+    strategist_result = StrategistAgent(gemini_client=StubGeminiClient()).run(strategist_state)
+    assert strategist_result["signal_analysis"]["A"]["action"] == "SELL"
+    assert "position_action" in strategist_result["signal_analysis"]["A"]  # 不會缺欄位當機
+
+    confidences = {c: s["confidence"] for c, s in strategist_result["signal_analysis"].items()}
+    base_allocation = calculate_base_allocation({"A": 50.0, "B": 50.0}, ["A", "B"])
+    from agents.allocator import apply_signal_adjustment
+
+    adjusted = apply_signal_adjustment(
+        base_allocation, strategist_result["signal_analysis"], holdings_after_day1, market_data_day2, 1_000_000.0
+    )
+    allocation_plan_day2, _ = build_allocation_plan(
+        adjusted, market_data_day2, holdings_after_day1, 1_000_000.0, 500_000.0, {}
+    )
+    holdings_after_day2 = compute_next_holdings(holdings_after_day1, allocation_plan_day2, market_data_day2, "ACCEPT")
+    # A 被減碼賣出後，如果還有剩，持有天數要正確遞增成 1
+    if "A" in holdings_after_day2:
+        assert holdings_after_day2["A"]["holding_days"] == 1
+
+
+# INTG-08: 孤兒持股從選股到配置全程都要被正確處理
+def test_intg08_orphaned_holding_flows_through_to_allocation():
+    orphan_indicators = make_indicators(close=100, ma20=100, ma60=100, k=60, d=50)
+    state = {
+        "market_data": {"ORPHAN": orphan_indicators},
+        "current_holdings": {"ORPHAN": {"shares": 1000, "avg_cost": 90.0, "holding_days": 2}},
+        "market_condition": {"is_large_decline": False, "index_change_pct": 0.0},
+        "selected_stocks": [],  # 今天沒被選中
+        "decision_sources": {},
+    }
+    strategist_result = StrategistAgent(gemini_client=StubGeminiClient()).run(state)
+    assert "ORPHAN" in strategist_result["signal_analysis"]
+
+    selected_stocks = list(strategist_result["signal_analysis"].keys())
+    weights = {"ORPHAN": 80.0}
+    base_allocation = calculate_base_allocation(weights, selected_stocks)
+    assert "ORPHAN" in base_allocation  # 進了 Allocator 的計算範圍，沒有憑空消失
+
+
+def _stub_out_tracker_disk_io(monkeypatch, main_module) -> None:
+    """main_module.main() 在 run_pipeline 跑完之後，還會呼叫累積3次警告／Active Share
+    連續天數這兩個追蹤器的 load/save——這兩個函數真的會讀寫硬碟（見
+    utils/warning_tracker.py、utils/active_share_streak.py），pytest 執行環境沒有
+    設定 TEST_MODE=true，會直接寫到真實的 data/warning_log.json、
+    data/active_share_streak.json，汙染真實的比賽追蹤紀錄。這裡測的是 main() 的
+    CLI流程本身（週末/休市日擋不擋得住），不是這兩個追蹤器的邏輯（那些已經有
+    test_warning_tracker.py / test_active_share_streak.py 專門測），所以直接
+    stub掉，不讓它們真的碰硬碟。
+    """
+
+    monkeypatch.setattr(main_module, "load_warning_log", lambda: [])
+    monkeypatch.setattr(main_module, "save_warning_log", lambda log: None)
+    monkeypatch.setattr(main_module, "load_active_share_streak", lambda: {"consecutive_fail_days": 0, "last_date": None})
+    monkeypatch.setattr(main_module, "save_active_share_streak", lambda streak: None)
+
+
+# INTG-09: ★ 週末（非交易日）不能悄悄跑出錯誤結果，要直接拒絕執行
+def test_intg09_weekend_blocked_without_allow_flag(monkeypatch):
+    import main as main_module
+
+    monkeypatch.setattr(sys, "argv", ["main.py", "--date", "2026-09-19"])  # 星期六
+
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("週末不該真的執行 run_pipeline")
+
+    monkeypatch.setattr(main_module, "run_pipeline", fail_if_called)
+    exit_code = main_module.main()
+    assert exit_code == 1
+
+
+# INTG-10: 加了允許非交易日執行的參數時，才能真的針對週末跑
+def test_intg10_allow_flag_permits_weekend_execution(monkeypatch):
+    import main as main_module
+
+    monkeypatch.setattr(sys, "argv", ["main.py", "--date", "2026-09-19", "--allow-non-trading-day"])
+
+    called = {}
+
+    def stub_run_pipeline(date, force_rollover=False):
+        called["date"] = date
+        return (
+            {"final_decision": {"final_decision": {"status": "ACCEPT"}}},
+            "fake_log.json",
+            "fake_report.txt",
+            "fake_dplan.json",
+        )
+
+    monkeypatch.setattr(main_module, "run_pipeline", stub_run_pipeline)
+    _stub_out_tracker_disk_io(monkeypatch, main_module)
+    exit_code = main_module.main()
+    assert exit_code == 0
+    assert called["date"] == "2026-09-19"
+
+
+# INTG-11: ★ 國定假日休市日（不是週末）也要擋，比賽第一天 2026-10-26 剛好是這種情況
+# （臺灣光復節 10/25 週日，補假在週一 10/26，跟 COMPETITION_START 撞期）
+def test_intg11_market_holiday_blocked_without_allow_flag(monkeypatch):
+    import main as main_module
+
+    monkeypatch.setattr(sys, "argv", ["main.py", "--date", "2026-10-26"])
+
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("休市日不該真的執行 run_pipeline")
+
+    monkeypatch.setattr(main_module, "run_pipeline", fail_if_called)
+    exit_code = main_module.main()
+    assert exit_code == 1
+
+
+# INTG-12: 加了允許非交易日執行的參數時，才能真的針對休市日跑
+def test_intg12_allow_flag_permits_holiday_execution(monkeypatch):
+    import main as main_module
+
+    monkeypatch.setattr(sys, "argv", ["main.py", "--date", "2026-10-26", "--allow-non-trading-day"])
+
+    called = {}
+
+    def stub_run_pipeline(date, force_rollover=False):
+        called["date"] = date
+        return (
+            {"final_decision": {"final_decision": {"status": "ACCEPT"}}},
+            "fake_log.json",
+            "fake_report.txt",
+            "fake_dplan.json",
+        )
+
+    monkeypatch.setattr(main_module, "run_pipeline", stub_run_pipeline)
+    _stub_out_tracker_disk_io(monkeypatch, main_module)
+    exit_code = main_module.main()
+    assert exit_code == 0
+    assert called["date"] == "2026-10-26"
+
+
+# INTG-13: is_market_holiday()/is_trading_day() 基本判斷
+def test_intg13_market_holiday_and_trading_day_helpers():
+    from utils.trading_calendar import is_market_holiday, is_trading_day
+
+    assert is_market_holiday("2026-10-26") is True
+    assert is_market_holiday("2026-10-27") is False
+    assert is_trading_day("2026-10-26") is False  # 休市日
+    assert is_trading_day("2026-09-19") is False  # 週末（星期六）
+    assert is_trading_day("2026-09-21") is True  # 正常交易日

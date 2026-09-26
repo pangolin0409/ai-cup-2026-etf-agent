@@ -1,0 +1,282 @@
+"""對應 test/01_selector.txt 的測試案例（SEL-01 ~ SEL-09，通用工具函數部分）。
+
+SEL-10 ~ SEL-14（classify_signal_strength、select_stocks_by_rules，舊版
+MA/KD+歷史報酬選股策略）已隨該策略一起封存，見
+agents/_archive/test_selector_old_ma_kd_strategy.py。2026-09-24 之後新增的
+Selector 每日流程（Layer3輸出讀取、當日安全閥、候補遞補）測試，接在本檔
+SEL-09 後面，不佔用 SEL 編號（不屬於原始 01_selector.txt 規格書涵蓋範圍）。
+"""
+
+import json
+
+from conftest import make_indicators
+
+from config import settings
+from agents.selector import (
+    SelectorAgent,
+    apply_daily_avoidance_check,
+    backfill_from_stage2_ranking,
+    calculate_crowdedness,
+    calculate_credibility_weighted_return,
+    is_excluded_by_avoidance_rules,
+    load_layer3_final_selection,
+)
+
+
+def _etf_holdings(n_total: int, n_containing_code: int, code: str = "2330") -> dict:
+    holdings = {}
+    for i in range(n_total):
+        top10 = {code: 0.10} if i < n_containing_code else {"OTHER": 0.10}
+        holdings[f"ETF{i}"] = top10
+    return holdings
+
+
+# SEL-01: 極端擁擠股票要被標記出來
+def test_sel01_extreme_crowdedness_flagged():
+    holdings = _etf_holdings(22, 21, "2330")
+    result = calculate_crowdedness("2330", holdings)
+    assert result["etf_count"] == 21
+    assert result["etf_ratio"] == 0.95
+    assert result["is_crowded"] is True
+
+
+# SEL-02: 完全乾淨的股票不該被標記
+def test_sel02_clean_stock_not_flagged():
+    holdings = _etf_holdings(22, 0, "2330")
+    result = calculate_crowdedness("2330", holdings)
+    assert result["etf_count"] == 0
+    assert result["average_weight"] == 0.0
+    assert result["is_crowded"] is False
+
+
+# SEL-03: 擁擠比例剛好卡在門檻線上（>= 判斷，不是 >）
+def test_sel03_crowdedness_exactly_at_threshold():
+    # 20 檔 ETF，9 檔含有該股票 -> ratio = 0.45，剛好等於門檻
+    holdings = _etf_holdings(20, 9, "2330")
+    result = calculate_crowdedness("2330", holdings)
+    assert result["etf_ratio"] == settings.ACTIVE_ETF_CROWDEDNESS_HIGH_RATIO
+    assert result["is_crowded"] is True
+
+
+# SEL-04: 沒有主動型ETF資料時不該讓系統當機
+def test_sel04_empty_etf_holdings_no_crash():
+    result = calculate_crowdedness("2330", {})
+    assert result["etf_count"] == 0
+    assert result["etf_ratio"] == 0.0
+    assert result["is_crowded"] is False
+
+
+# SEL-05: 交易次數太少的股票，報酬率要打折
+def test_sel05_low_trade_count_discounts_return():
+    historical_return = {"7769": {"return_pct": 140.0, "trades": 6}}
+    weighted = calculate_credibility_weighted_return("7769", historical_return)
+    assert weighted == round(140.0 * (6 / settings.RETURN_CREDIBILITY_TRADES_FULL), 2)
+    assert weighted < 140.0
+
+
+# SEL-06: 交易次數達到或超過滿分門檻，報酬率不打折
+def test_sel06_trade_count_credibility_caps_at_one():
+    full = settings.RETURN_CREDIBILITY_TRADES_FULL
+    at_cap = calculate_credibility_weighted_return("A", {"A": {"return_pct": 100.0, "trades": full}})
+    above_cap = calculate_credibility_weighted_return("B", {"B": {"return_pct": 100.0, "trades": full + 10}})
+    assert at_cap == 100.0
+    assert above_cap == 100.0  # 不會超過原始值
+
+
+# SEL-07: 查不到報酬率資料的股票，當作0分處理
+def test_sel07_missing_return_record_defaults_to_zero():
+    weighted = calculate_credibility_weighted_return("UNKNOWN", {})
+    assert weighted == 0.0
+
+
+# SEL-08: K值超買的股票要被排除
+def test_sel08_overbought_excluded():
+    indicators = make_indicators(close=100, ma20=100, ma60=100, k=95, d=80, k_90_percentile=90)
+    excluded, reason = is_excluded_by_avoidance_rules(indicators)
+    assert excluded is True
+    assert "超買" in reason
+
+
+# SEL-09: 近期連續下跌剛好-5%要被排除（<= 判斷）
+def test_sel09_recent_decline_exactly_five_percent_excluded():
+    indicators = make_indicators(
+        close=95, ma20=100, ma60=100, k=50, d=50, recent_3day_change_pct=-0.05
+    )
+    excluded, reason = is_excluded_by_avoidance_rules(indicators)
+    assert excluded is True
+    assert "下跌" in reason
+
+
+# --- 2026-09-24 之後：新版每日流程（讀 Layer3 輸出 + 當日安全閥 + 候補遞補） ---
+
+
+def test_load_layer3_final_selection_missing_file_raises_clear_error(tmp_path, monkeypatch):
+    """找不到 layer3_final_selection.json 要大聲失敗，不能悄悄退回空名單。"""
+
+    monkeypatch.setattr(settings, "LAYER3_FINAL_SELECTION_PATH", tmp_path / "not_exists.json")
+    try:
+        load_layer3_final_selection()
+        assert False, "應該要拋出 FileNotFoundError"
+    except FileNotFoundError as exc:
+        assert "run_layer1.py" in str(exc)
+
+
+def test_apply_daily_avoidance_check_splits_passed_and_excluded():
+    market_data = {
+        "2330": make_indicators(close=100, ma20=100, ma60=100, k=50, d=50),  # 正常
+        "2317": make_indicators(close=100, ma20=100, ma60=100, k=95, d=80, k_90_percentile=90),  # 超買
+    }
+    result = apply_daily_avoidance_check(["2330", "2317"], market_data)
+    assert result["passed"] == ["2330"]
+    assert "超買" in result["excluded"]["2317"]
+
+
+def test_apply_daily_avoidance_check_missing_market_data_excluded_with_reason():
+    result = apply_daily_avoidance_check(["9999"], market_data={})
+    assert result["passed"] == []
+    assert "查無今日市場數據" in result["excluded"]["9999"]
+
+
+def test_backfill_from_stage2_ranking_fills_up_to_target_min():
+    passed_codes = ["A", "B"]  # 只剩2檔，低於target_min
+    stage2_ranked_codes = ["A", "B", "C", "D", "E"]
+    market_data = {code: make_indicators(close=100, ma20=100, ma60=100, k=50, d=50) for code in "CDE"}
+    result = backfill_from_stage2_ranking(
+        passed_codes, stage2_ranked_codes, unavailable_codes=set(), market_data=market_data, target_min=4
+    )
+    assert result["selected"] == ["A", "B", "C", "D"]
+    assert result["backfilled"] == ["C", "D"]
+
+
+def test_backfill_from_stage2_ranking_skips_unavailable_codes():
+    """不能把「今天已經被踢掉」或「Active Share排除」的股票拿來候補。"""
+
+    passed_codes = ["A"]
+    stage2_ranked_codes = ["A", "B", "C"]  # B是今天被踢掉的，該跳過
+    market_data = {code: make_indicators(close=100, ma20=100, ma60=100, k=50, d=50) for code in "BC"}
+    result = backfill_from_stage2_ranking(
+        passed_codes, stage2_ranked_codes, unavailable_codes={"B"}, market_data=market_data, target_min=2
+    )
+    assert result["selected"] == ["A", "C"]
+    assert "B" not in result["selected"]
+
+
+def test_backfill_from_stage2_ranking_candidate_itself_must_pass_avoidance_check():
+    """候補股一樣要先通過當日安全閥，不是排名夠前就無條件遞補。"""
+
+    passed_codes = ["A"]
+    stage2_ranked_codes = ["A", "B", "C"]
+    market_data = {
+        "B": make_indicators(close=100, ma20=100, ma60=100, k=95, d=80, k_90_percentile=90),  # 超買，該跳過
+        "C": make_indicators(close=100, ma20=100, ma60=100, k=50, d=50),
+    }
+    result = backfill_from_stage2_ranking(
+        passed_codes, stage2_ranked_codes, unavailable_codes=set(), market_data=market_data, target_min=2
+    )
+    assert result["selected"] == ["A", "C"]
+    assert result["backfilled"] == ["C"]
+
+
+def test_backfill_from_stage2_ranking_stops_once_target_min_reached():
+    passed_codes = ["A"]
+    stage2_ranked_codes = ["A", "B", "C", "D"]
+    market_data = {code: make_indicators(close=100, ma20=100, ma60=100, k=50, d=50) for code in "BCD"}
+    result = backfill_from_stage2_ranking(
+        passed_codes, stage2_ranked_codes, unavailable_codes=set(), market_data=market_data, target_min=2
+    )
+    assert result["selected"] == ["A", "B"]  # 湊到2檔就停，不會連D都補進來
+
+
+def _write_layer3_fixture(tmp_path, monkeypatch, selected_codes, stage2_codes):
+    """把 SelectorAgent.run() 需要的三份 Layer3 輸出檔寫到 tmp_path，並把
+    settings 的路徑指過去，讓測試不依賴真的 stock_selection/output/ 內容。
+    """
+
+    final_selection_path = tmp_path / "layer3_final_selection.json"
+    final_selection_path.write_text(
+        json.dumps({"selected_codes": selected_codes}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(settings, "LAYER3_FINAL_SELECTION_PATH", final_selection_path)
+
+    stage2_path = tmp_path / "layer3_stage2_result.json"
+    stage2_path.write_text(
+        json.dumps(
+            {
+                "final_ranking": [
+                    {"code": code, "adjusted_priority": i + 1}
+                    for i, code in enumerate(stage2_codes)
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(settings, "LAYER3_STAGE2_RESULT_PATH", stage2_path)
+
+    stage1_path = tmp_path / "layer3_stage1_result.json"
+    stage1_path.write_text(json.dumps([]), encoding="utf-8")
+    monkeypatch.setattr(settings, "LAYER3_STAGE1_RESULT_PATH", stage1_path)
+
+
+# --- SelectorAgent.run() 整合測試 ---
+
+
+def test_selector_agent_no_exclusions_keeps_layer3_selection_unchanged(tmp_path, monkeypatch):
+    codes = [f"C{i}" for i in range(settings.SELECTOR_TARGET_MIN)]
+    _write_layer3_fixture(tmp_path, monkeypatch, selected_codes=codes, stage2_codes=codes)
+
+    market_data = {code: make_indicators(close=100, ma20=100, ma60=100, k=50, d=50) for code in codes}
+    state = {"market_data": market_data, "decision_sources": {}}
+
+    result = SelectorAgent().run(state)
+    assert result["selected_stocks"] == codes
+    assert result["decision_sources"]["selector"] == "deterministic_layer3"
+    assert all("reason" in detail for detail in result["stock_details"].values())
+
+
+def test_selector_agent_backfills_when_daily_avoidance_drops_below_min(tmp_path, monkeypatch):
+    target_min = settings.SELECTOR_TARGET_MIN
+    primary_codes = [f"C{i}" for i in range(target_min)]
+    backup_codes = [f"D{i}" for i in range(5)]
+    _write_layer3_fixture(
+        tmp_path, monkeypatch, selected_codes=primary_codes, stage2_codes=primary_codes + backup_codes
+    )
+
+    # C0 今天超買，該被踢掉；備援池D0-D4都正常，應該遞補1檔湊回target_min
+    market_data = {code: make_indicators(close=100, ma20=100, ma60=100, k=50, d=50) for code in primary_codes}
+    market_data["C0"] = make_indicators(close=100, ma20=100, ma60=100, k=95, d=80, k_90_percentile=90)
+    for code in backup_codes:
+        market_data[code] = make_indicators(close=100, ma20=100, ma60=100, k=50, d=50)
+
+    state = {"market_data": market_data, "decision_sources": {}}
+    result = SelectorAgent().run(state)
+
+    assert "C0" not in result["selected_stocks"]
+    assert len(result["selected_stocks"]) == target_min
+    assert "D0" in result["selected_stocks"]  # 排序最前的備援股被遞補進來
+    assert "本日候補遞補" in result["stock_details"]["D0"]["reason"]
+
+
+def test_selector_agent_backfills_from_full_stage2_pool_including_former_crowded_stocks(
+    tmp_path, monkeypatch
+):
+    """2026-09-25之後，Active Share預防性排除已拔掉，候補池不再有任何代碼被
+    排除在外——以前這裡會被擋下來的股票（例如2330這種共識股），現在應該可以
+    正常被候補進來，Active Share風險改由Compliance/Allocator事後精確處理。
+    """
+
+    target_min = settings.SELECTOR_TARGET_MIN
+    primary_codes = [f"C{i}" for i in range(target_min)]
+    _write_layer3_fixture(
+        tmp_path, monkeypatch, selected_codes=primary_codes, stage2_codes=primary_codes + ["2330"]
+    )
+
+    market_data = {code: make_indicators(close=100, ma20=100, ma60=100, k=50, d=50) for code in primary_codes}
+    market_data["C0"] = make_indicators(close=100, ma20=100, ma60=100, k=95, d=80, k_90_percentile=90)
+    market_data["2330"] = make_indicators(close=100, ma20=100, ma60=100, k=50, d=50)
+
+    state = {"market_data": market_data, "decision_sources": {}}
+    result = SelectorAgent().run(state)
+
+    assert "2330" in result["selected_stocks"]
+    assert len(result["selected_stocks"]) == target_min

@@ -1,0 +1,144 @@
+"""對應 test/07_portfolio_writer.txt 的測試案例（PORT-01 ~ PORT-09）。"""
+
+import pytest
+
+from conftest import make_indicators
+
+from utils.portfolio_writer import (
+    compute_next_holdings,
+    compute_next_cash,
+    roll_forward_portfolio,
+    PortfolioAlreadyRolledForwardError,
+    FALLBACK_TO_CASH,
+)
+
+
+def _plan(target_shares, current_holding=0):
+    return {"target_shares": target_shares, "current_holding": current_holding}
+
+
+# PORT-01: 全新建立一個部位（之前沒有持股）
+def test_port01_new_position_uses_execution_price_as_cost():
+    market_data = {"X": make_indicators(close=2460, ma20=2460, ma60=2460, k=50, d=50, average_price=2460)}
+    allocation_plan = {"X": _plan(10000)}
+    result = compute_next_holdings({}, allocation_plan, market_data, "ACCEPT")
+    assert result["X"]["shares"] == 10000
+    assert result["X"]["avg_cost"] == 2460.0
+    assert result["X"]["holding_days"] == 0
+
+
+# PORT-02: 加碼既有部位，持有成本要用加權平均計算
+def test_port02_adding_to_position_uses_weighted_average_cost():
+    old_holdings = {"X": {"shares": 5000, "avg_cost": 2000.0, "holding_days": 3}}
+    market_data = {"X": make_indicators(close=2460, ma20=2460, ma60=2460, k=50, d=50, average_price=2460)}
+    allocation_plan = {"X": _plan(10000)}
+    result = compute_next_holdings(old_holdings, allocation_plan, market_data, "ACCEPT")
+    expected_avg_cost = (5000 * 2000.0 + 5000 * 2460.0) / 10000
+    assert abs(result["X"]["avg_cost"] - expected_avg_cost) < 1e-6
+    assert result["X"]["holding_days"] == 4
+
+
+# PORT-03: 部分賣出，持有成本不變
+def test_port03_partial_sell_keeps_cost_basis():
+    old_holdings = {"X": {"shares": 10000, "avg_cost": 2200.0, "holding_days": 5}}
+    market_data = {"X": make_indicators(close=2460, ma20=2460, ma60=2460, k=50, d=50, average_price=2460)}
+    allocation_plan = {"X": _plan(6000)}
+    result = compute_next_holdings(old_holdings, allocation_plan, market_data, "ACCEPT")
+    assert result["X"]["avg_cost"] == 2200.0
+    assert result["X"]["shares"] == 6000
+    assert result["X"]["holding_days"] == 6
+
+
+# PORT-04: 全部賣光的股票，不該留在持倉清單裡
+def test_port04_fully_sold_position_removed():
+    old_holdings = {"X": {"shares": 6000, "avg_cost": 2200.0, "holding_days": 6}}
+    market_data = {"X": make_indicators(close=2460, ma20=2460, ma60=2460, k=50, d=50, average_price=2460)}
+    allocation_plan = {"X": _plan(0)}
+    result = compute_next_holdings(old_holdings, allocation_plan, market_data, "ACCEPT")
+    assert "X" not in result
+
+
+# PORT-05: 持有天數正確累加
+def test_port05_holding_days_increments():
+    old_holdings = {"X": {"shares": 1000, "avg_cost": 100.0, "holding_days": 5}}
+    market_data = {"X": make_indicators(close=100, ma20=100, ma60=100, k=50, d=50, average_price=100)}
+    allocation_plan = {"X": _plan(1000)}  # 不變，純觀望
+    result = compute_next_holdings(old_holdings, allocation_plan, market_data, "ACCEPT")
+    assert result["X"]["holding_days"] == 6
+
+
+# PORT-06: 今天才新買的股票，持有天數從0開始，不是繼續累加
+def test_port06_new_purchase_starts_at_zero_holding_days():
+    market_data = {"X": make_indicators(close=100, ma20=100, ma60=100, k=50, d=50, average_price=100)}
+    allocation_plan = {"X": _plan(1000)}
+    result = compute_next_holdings({}, allocation_plan, market_data, "ACCEPT")
+    assert result["X"]["holding_days"] == 0
+
+
+# PORT-07: 全部平倉（降級為現金）時，要用當天成交均價正確結算
+def test_port07_fallback_liquidation_uses_average_price_and_deducts_fees():
+    old_holdings = {
+        "A": {"shares": 10000, "avg_cost": 2200.0, "holding_days": 6},
+        "B": {"shares": 50000, "avg_cost": 40.0, "holding_days": 2},
+    }
+    market_data = {
+        "A": make_indicators(close=2500, ma20=2500, ma60=2500, k=50, d=50, average_price=2460.0),
+        "B": make_indicators(close=46, ma20=46, ma60=46, k=50, d=50, average_price=45.0),
+    }
+    new_cash = compute_next_cash(1_000_000.0, old_holdings, {}, market_data, FALLBACK_TO_CASH)
+    proceeds = 10000 * 2460.0 + 50000 * 45.0
+    fees = proceeds * 0.004425  # 手續費0.1425% + 證交稅0.3%
+    expected = 1_000_000.0 + proceeds - fees
+    assert abs(new_cash - expected) < 1.0
+
+    new_holdings = compute_next_holdings(old_holdings, {}, market_data, FALLBACK_TO_CASH)
+    assert new_holdings == {}
+
+
+# PORT-08: ★ 同一天不能重複回寫兩次
+def test_port08_duplicate_rollover_for_same_date_is_blocked(tmp_path, monkeypatch):
+    from config import settings
+
+    portfolio_path = tmp_path / "current_portfolio.json"
+    history_dir = tmp_path / "portfolio_history"
+    monkeypatch.setattr(settings, "CURRENT_PORTFOLIO_PATH", portfolio_path)
+    monkeypatch.setattr(settings, "PORTFOLIO_HISTORY_DIR", history_dir)
+
+    market_data = {"X": make_indicators(close=100, ma20=100, ma60=100, k=50, d=50, average_price=100)}
+    final_state = {
+        "date": "2026-09-18",
+        "current_holdings": {},
+        "current_cash": 1_000_000.0,
+        "allocation_plan": {"X": _plan(1000)},
+        "allocation_summary": {"final_cash": 900_000.0},
+        "market_data": market_data,
+        "final_decision": {"final_decision": {"status": "ACCEPT"}},
+    }
+
+    roll_forward_portfolio(final_state)  # 第一次：正常執行
+    with pytest.raises(PortfolioAlreadyRolledForwardError):
+        roll_forward_portfolio(final_state)  # 第二次：同一天，應該被擋下
+
+
+# PORT-09: 加了強制覆蓋指令時，才能真的重跑同一天
+def test_port09_force_flag_allows_rerun_same_date(tmp_path, monkeypatch):
+    from config import settings
+
+    portfolio_path = tmp_path / "current_portfolio.json"
+    history_dir = tmp_path / "portfolio_history"
+    monkeypatch.setattr(settings, "CURRENT_PORTFOLIO_PATH", portfolio_path)
+    monkeypatch.setattr(settings, "PORTFOLIO_HISTORY_DIR", history_dir)
+
+    market_data = {"X": make_indicators(close=100, ma20=100, ma60=100, k=50, d=50, average_price=100)}
+    final_state = {
+        "date": "2026-09-18",
+        "current_holdings": {},
+        "current_cash": 1_000_000.0,
+        "allocation_plan": {"X": _plan(1000)},
+        "allocation_summary": {"final_cash": 900_000.0},
+        "market_data": market_data,
+        "final_decision": {"final_decision": {"status": "ACCEPT"}},
+    }
+
+    roll_forward_portfolio(final_state)
+    roll_forward_portfolio(final_state, force=True)  # 不應該拋例外

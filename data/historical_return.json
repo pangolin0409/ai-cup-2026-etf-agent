@@ -1,0 +1,163 @@
+{
+  "_readme": "來源：backtest_100_comparison.csv 的 return 欄位（6 年累積報酬率，單位百分比）+ 原始回測 trades 欄位（6 年交易次數，用來算可信度權重，見 config/settings.py RETURN_CREDIBILITY_TRADES_FULL）。回測期間 2020-09-17 ~ 2026-09-17，同一段期間也用來調過策略參數（見 agents/selector.py 模組文件），數字有過擬合風險，只當排序依據，不是精確預測。",
+  "2890": {
+    "return_pct": 290.23,
+    "trades": 19
+  },
+  "2881": {
+    "return_pct": 279.23,
+    "trades": 16
+  },
+  "7769": {
+    "return_pct": 299.41,
+    "trades": 6
+  },
+  "6139": {
+    "return_pct": 1461.07,
+    "trades": 18
+  },
+  "2885": {
+    "return_pct": 238.04,
+    "trades": 14
+  },
+  "3653": {
+    "return_pct": 1120.93,
+    "trades": 20
+  },
+  "2412": {
+    "return_pct": 46.63,
+    "trades": 21
+  },
+  "2357": {
+    "return_pct": 369.91,
+    "trades": 18
+  },
+  "3711": {
+    "return_pct": 687.89,
+    "trades": 17
+  },
+  "2308": {
+    "return_pct": 433.11,
+    "trades": 20
+  },
+  "2059": {
+    "return_pct": 672.33,
+    "trades": 22
+  },
+  "2882": {
+    "return_pct": 185.03,
+    "trades": 15
+  },
+  "2887": {
+    "return_pct": 198.24,
+    "trades": 20
+  },
+  "3189": {
+    "return_pct": 1087.78,
+    "trades": 17
+  },
+  "3017": {
+    "return_pct": 637.68,
+    "trades": 14
+  },
+  "2347": {
+    "return_pct": 144.21,
+    "trades": 15
+  },
+  "2880": {
+    "return_pct": 113.71,
+    "trades": 19
+  },
+  "3231": {
+    "return_pct": 531.86,
+    "trades": 21
+  },
+  "6805": {
+    "return_pct": 629.16,
+    "trades": 23
+  },
+  "2883": {
+    "return_pct": 242.1,
+    "trades": 18
+  },
+  "2891": {
+    "return_pct": 136.17,
+    "trades": 17
+  },
+  "2801": {
+    "return_pct": 67.76,
+    "trades": 18
+  },
+  "2376": {
+    "return_pct": 247.54,
+    "trades": 22
+  },
+  "2360": {
+    "return_pct": 377.23,
+    "trades": 18
+  },
+  "2313": {
+    "return_pct": 305.93,
+    "trades": 15
+  },
+  "8046": {
+    "return_pct": 612.31,
+    "trades": 14
+  },
+  "2382": {
+    "return_pct": 307.72,
+    "trades": 17
+  },
+  "1303": {
+    "return_pct": 431.63,
+    "trades": 12
+  },
+  "1519": {
+    "return_pct": 513.96,
+    "trades": 23
+  },
+  "2330": {
+    "return_pct": 145.2,
+    "trades": 19
+  },
+  "2368": {
+    "return_pct": 283.68,
+    "trades": 19
+  },
+  "2886": {
+    "return_pct": 87.33,
+    "trades": 18
+  },
+  "2892": {
+    "return_pct": 57.7,
+    "trades": 21
+  },
+  "6515": {
+    "return_pct": 350.36,
+    "trades": 23
+  },
+  "2383": {
+    "return_pct": 258.99,
+    "trades": 20
+  },
+  "2603": {
+    "return_pct": 460.92,
+    "trades": 19
+  },
+  "3533": {
+    "return_pct": 166.12,
+    "trades": 25
+  },
+  "2615": {
+    "return_pct": 344.1,
+    "trades": 19
+  },
+  "4904": {
+    "return_pct": 64.03,
+    "trades": 21
+  },
+  "3702": {
+    "return_pct": 93.25,
+    "trades": 16
+  }
+}

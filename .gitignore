@@ -1,0 +1,35 @@
+# 機密/憑證——絕對不能進版控
+.env
+*.json.key
+stock-ai-strategy-*.json
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+*.egg-info/
+.venv/
+venv/
+
+# 每日執行產生的運行期資料（會每天變動，不該進版控；code_version 靠 git commit hash
+# 追蹤的是「產生這些結果的程式碼版本」，不是把每天的輸出結果都存進 git history）
+logs/
+reports/
+data/current_portfolio.json
+data/current_portfolio.json.bak*
+data/candidate_pool.json
+data/candidate_pool.json.bak*
+data/portfolio_history/
+data/warning_log.json
+data/active_share_streak.json
+data/single_stock_overage_tracker.json
+data/test/
+
+# stock_selection/ 每週跑 Layer1-3 產生的候選池/中間結果
+stock_selection/output/
+
+# 編輯器/系統
+.DS_Store
+.vscode/
+.idea/

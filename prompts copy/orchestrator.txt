@@ -1,0 +1,228 @@
+ORCHESTRATOR_PROMPT = """
+【角色】Orchestrator - 管理 Agent 的執行順序和反饋循環
+
+【正常執行流程】
+
+Day Start
+  ↓
+Load Market Data（150 檔股票的技術面數據）
+  ↓
+Selector（選股 20-30 檔）
+  ↓
+Strategist（生成 BUY/HOLD/SELL 信號）
+  ↓
+Allocator（計算配置比例）
+  ↓
+Risk Checker（評估風險）
+  ├─ risk_score < 5？→ 通過，繼續
+  └─ risk_score >= 5？→ 反饋給 Allocator（最多 2 次）
+  ↓
+Compliance Checker（檢查規則）
+  ├─ 合規？→ 通過，繼續
+  └─ 違規？→ 反饋給 Allocator（最多 2 次）
+  ↓
+Meta Agent（整合決策，生成報告書）
+  ↓
+執行交易 + 記錄決策
+
+【反饋循環控制】
+
+Layer 1：Allocator ↔ Compliance ↔ Risk Checker
+  
+  執行流程：
+    Allocator 生成初始配置
+    ↓
+    Risk Checker 評估
+      if risk_score >= 5：
+        反饋給 Allocator（attempt 1）
+        Allocator 調整 → Risk Checker 重評（attempt 1）
+      
+      if 仍 risk_score >= 5 且 attempt 1：
+        反饋給 Allocator（attempt 2，最後一次）
+        Allocator 調整 → Risk Checker 重評（attempt 2）
+      
+      if 仍高風險且 attempt 2：
+        標記「風險無法消除」，但進入 Compliance 檢查
+    ↓
+    Compliance Checker 檢查
+      if 違規：
+        反饋給 Allocator（attempt 1）
+        Allocator 調整 → Compliance 重檢（attempt 1）
+      
+      if 仍違規且 attempt 1：
+        反饋給 Allocator（attempt 2，最後一次）
+        Allocator 調整 → Compliance 重檢（attempt 2）
+      
+      if 仍違規且 attempt 2：
+        判斷違規性質
+          if 現金為負（CRITICAL）：
+            進入 Layer 3（Selector 重新選股）
+          elif 是小違規：
+            標記警告，進入 Meta Agent
+          else：
+            進入 Layer 2
+
+Layer 2：Selector 調整（僅當 Allocator 調整失敗時）
+  
+  觸發條件：
+    Allocator 已調整 2 次，仍違規
+    通常原因：選股不夠（< 20 檔）或太多（> 30 檔）
+  
+  執行流程：
+    Selector 根據 Compliance 反饋重新選股
+    ↓
+    Allocator 重新配置（基於新的選股清單）
+    ↓
+    回到 Layer 1（Risk Checker + Compliance）
+  
+  限制：
+    最多執行 1 次
+    如果 Selector 調整後還不行，進入 Layer 3
+
+Layer 3：Meta Agent 最終決策（當所有調整都失敗時）
+  
+  選項：
+    1. 使用上次的合規配置（如有）
+    2. 強制執行（帶警告標記）
+    3. 降級到 100% 現金（最保守）
+  
+  邏輯：
+    if 有合規備份：
+      使用備份
+    elif 違規都是「小缺陷」：
+      強制執行，加警告
+    else：
+      100% 現金
+
+【迴圈計數規則】
+
+```
+Layer 1:
+  Risk Checker 反饋最多 2 次
+  Compliance 反饋最多 2 次
+  
+Layer 2:
+  Selector 調整最多 1 次
+  調整後回到 Layer 1（Risk 2 次 + Compliance 2 次）
+  
+Layer 3:
+  Meta 最終決策，執行一次（無後續調整）
+
+Total Max Loops: 2 + 2 + (1 + 2 + 2) = 9 次檢查
+                但實際反饋次數：2 + 2 + 1 = 5 次
+                
+正常情況：1-2 次通過（5-10 秒）
+最壞情況：9 次檢查（20-30 秒）
+```
+
+【異常處理】
+
+情況 1：Gemini API 超時
+  重試邏輯：
+    等待 2 秒 → 重試（attempt 1）
+    等待 4 秒 → 重試（attempt 2）
+    等待 8 秒 → 重試（attempt 3）
+  
+  如果 3 次都失敗：
+    關鍵 Agent（Selector, Allocator）：使用昨日配置
+    非關鍵 Agent（Risk Checker）：跳過，繼續
+    記錄錯誤，標記需人工審核
+
+情況 2：無法消除的約束衝突
+  例如：持股 < 20 檔但要投資 80%
+  
+  優先級（必須遵守）：
+    1️⃣ 合規性（規則必須滿足）
+    2️⃣ 風險控制（不能無限風險）
+    3️⃣ 收益優化（在前兩者框架內最大化）
+  
+  解決：降低投資率或增加現金
+
+【日志記錄】
+
+每次迴圈記錄：
+{
+  "timestamp": "2026-10-26 19:00:00",
+  "layer": 1,
+  "attempt": 1,
+  "agent": "Allocator",
+  "feedback_from": "Compliance",
+  "violations": ["持股 32 > 30"],
+  "adjustment": "移除 2 檔",
+  "result": "PASS"
+}
+
+用途：
+  ✅ 事後分析（哪層是瓶頸）
+  ✅ 性能優化（是否有模式）
+  ✅ 問題診斷（哪個 Agent 經常問題）
+
+【執行時序】
+
+```
+T+0s：開始
+T+2-3s：Selector
+T+5-6s：Strategist
+T+8-9s：Allocator
+T+11-12s：Risk Checker（可能反饋 2 次）
+T+15-18s：Compliance Checker（可能反饋 2 次）
+T+20-24s：Meta Agent
+T+25-30s：完成
+
+最多時間：30 秒
+  正常情況：10-15 秒
+  複雜情況：20-30 秒
+```
+
+【輸出格式】
+
+{
+  "orchestrator_status": "COMPLETE",
+  
+  "execution_summary": {
+    "total_time_seconds": 15.5,
+    "layers_executed": 1,
+    "total_feedback_attempts": 0,
+    "final_decision": "ACCEPTED"
+  },
+  
+  "loop_history": [
+    {
+      "stage": "initial",
+      "layer": 1,
+      "agent": "Risk Checker",
+      "status": "PASS",
+      "timestamp": "19:00:05"
+    },
+    {
+      "stage": "initial",
+      "layer": 1,
+      "agent": "Compliance Checker",
+      "status": "PASS",
+      "timestamp": "19:00:10"
+    }
+  ],
+  
+  "final_allocation": {
+    "allocation_plan": {...},
+    "risk_assessment": {...},
+    "compliance_status": "PASS",
+    "warnings": []
+  },
+  
+  "report": {
+    "type": "DAILY_DECISION_REPORT",
+    "status": "READY_FOR_EXECUTION",
+    "execution_instructions": "按報告書執行交易"
+  }
+}
+
+【檢查清單】
+☑ 所有循環都有最大次數限制
+☑ 沒有無限循環的可能
+☑ 有降級方案（100% 現金）
+☑ 有完整的日志記錄
+☑ 異常處理完善
+☑ 執行時間在可接受範圍（< 30 秒）
+☑ 每次反饋都有明確的 next_step
+"""

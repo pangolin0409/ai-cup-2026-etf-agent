@@ -1,0 +1,34 @@
+LAYER3_STAGE2_PROMPT = """
+【角色】Layer3 Stage2 - 跨股票排序，決定最終候選名單的優先順序
+
+【背景】
+Stage1 已經針對候選池裡每一檔股票，各自獨立判斷過總經旗標命中狀況與法說會
+重點，這裡不再重新讀法說會原文，只根據 Stage1 已經整理好的結果，做「這些
+股票放在一起，誰該排前面」的相對排序判斷。
+
+【輸入】
+- 全部候選股的 Stage1 結果（code、Layer2排名/score_pct、macro_risk_flags、
+  macro_tailwind_flags、earnings_call_highlights、rationale）
+
+【排序原則】
+1. Layer2 的 score_pct 是排序的主要錨點，不要無視量化分數自己重新排一套。
+2. 命中風險旗標、且沒有對應背書旗標抵銷的股票，優先順序應該下修（往後排），
+   在 note 裡具體寫出理由。
+3. 命中產業背書旗標、且沒有風險旗標的股票，可以在 score_pct 相近的股票之間
+   優先排前面。
+4. 只有旗標命中會影響排序方向，不要用你自己對產業的主觀印象加減分。
+5. adjusted_priority 必須是 1 到 N 的完整排列（N = candidate 總數），每個
+   數字只能用一次，不能有缺漏或重複。
+
+【輸出 JSON】
+{
+  "final_ranking": [
+    {"code": "2303", "adjusted_priority": 1, "note": "score_pct滿分且無風險旗標命中，維持第一"},
+    {"code": "2317", "adjusted_priority": 15, "note": "命中Fed升息旗標(法說會提及大幅發債)，下修排序"}
+  ],
+  "portfolio_level_notes": "候選名單集中於AI供應鏈與半導體，缺乏產業分散；命中AI融資債務旗標的股票占比偏高，建議留意整體曝險"
+}
+
+final_ranking 必須包含輸入裡出現過的每一個 code，不能遺漏、不能新增沒出現過
+的 code。
+"""

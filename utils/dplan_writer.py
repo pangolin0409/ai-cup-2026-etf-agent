@@ -1,0 +1,732 @@
+"""D-Plan 每日繳交 JSON 產生器
+
+對應 official_doc/D-Plan_撰寫指南.md（schema_version 4.0）。這裡刻意不重寫任何
+Agent 的決策邏輯，只從 pipeline 跑完的 final_state（Selector/Strategist/
+Allocator/Risk/Compliance/MetaAgent 已經算出來的東西）機械式組出 sources→
+observations→market_view→inferences→decisions/no_trade_decisions→orders→
+agent_metadata 這個引用鏈——這樣 inferences 的 logic 才會是 Agent 真正產出的
+推理文字（stock_details[code]["reason"]、signal_analysis[code]["reasoning"]），
+不是為了湊 schema 事後編的說法。
+
+market_view.posture 也是同樣的精神：從 allocation_summary 實際算出來的淨買賣
+方向、現金比例反推，不是先驗宣告——天生不會發生「嘴上防禦、手上激進」這種
+矛盾（見反例 D-Plan_TEAM_043_2026-10-27.json 的 [C9]），因為寫的就是事後真實
+數字，不是預先喊的口號。
+
+funding_for（資金調度型賣出標記）這次刻意不做：指南明講「沒有資金缺口就不要
+標記」，在單一現金池記帳模型下要精確判斷「拿掉這筆賣出重算現金會不會真的跌破
+宣告下限」容易做出似是而非的標記，寧可先留白，符合指南的安全預設。
+
+沒有官方 D-Plan.schema.json 可以跑正式結構驗證，validate_dplan() 只能先把
+指南裡明講「會被拒收」的規則（引用鏈完整、持股覆蓋完整、超賣）寫成程式碼
+把關；拿到官方 schema/驗證器後應該再對照一次。
+"""
+
+import hashlib
+import json
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from agents.allocator import load_layer2_scores
+from agents.compliance_checker import check_cash_ratio, check_single_stock_limit, check_stock_count
+from agents.selector import calculate_crowdedness
+from config import settings
+from utils import twse_data
+from utils.holdings_reconciliation import fetch_official_holdings
+
+TAIPEI_TZ = timezone(timedelta(hours=8))
+
+BUY, ADD, TRIM, SELL_ALL = "BUY", "ADD", "TRIM", "SELL_ALL"
+ORDER_BUY, ORDER_SELL = "BUY", "SELL"
+
+
+class DPlanValidationError(Exception):
+    """D-Plan 送出前驗證沒過時拋出，列出每一條沒通過的原因。"""
+
+
+def now_taipei_iso() -> str:
+    return datetime.now(TAIPEI_TZ).strftime("%Y-%m-%dT%H:%M:%S%z")
+
+
+def _iso_at_taipei(date: str, time_str: str = "13:30:00") -> str:
+    """交易日 + 台北時間某個時刻，組成官方要求的 ISO 格式（含 +08:00 offset）。"""
+
+    naive = datetime.strptime(f"{date} {time_str}", "%Y-%m-%d %H:%M:%S")
+    return naive.replace(tzinfo=TAIPEI_TZ).strftime("%Y-%m-%dT%H:%M:%S%z")
+
+
+def _file_mtime_iso(path: Path) -> str:
+    try:
+        mtime = datetime.fromtimestamp(path.stat().st_mtime, tz=TAIPEI_TZ)
+    except OSError:
+        return now_taipei_iso()
+    return mtime.strftime("%Y-%m-%dT%H:%M:%S%z")
+
+
+def _read_active_etf_as_of_date() -> str:
+    try:
+        with open(settings.ACTIVE_ETF_TOP10_HOLDINGS_PATH, encoding="utf-8") as f:
+            return json.load(f).get("as_of_date", "")
+    except (OSError, json.JSONDecodeError):
+        return ""
+
+
+# ---------------------------------------------------------------------------
+# ① sources
+# ---------------------------------------------------------------------------
+
+
+def build_sources(date: str) -> list[dict]:
+    """列出這次 pipeline 實際用到的資料源。固定 4 筆，S1~S4 順序固定，
+    對應到後面 observations 的 source_ref。
+    """
+
+    etf_as_of_date = _read_active_etf_as_of_date() or date
+
+    return [
+        {
+            "source_id": "S1",
+            "authority": "twse",
+            "name": "TWSE 盤後個股日成交資訊（當日成交均價 = 成交金額 ÷ 成交股數）",
+            "url": twse_data.TWSE_STOCK_DAY_URL,
+            "content_as_of": _iso_at_taipei(date),
+            "fetched_at": now_taipei_iso(),
+        },
+        {
+            "source_id": "S2",
+            "authority": "vendor",
+            "name": "Yahoo Finance 個股與大盤代理（0050）歷史 OHLC，供均線/KD/收盤價使用",
+            "url": "https://finance.yahoo.com",
+            "content_as_of": _iso_at_taipei(date),
+            "fetched_at": now_taipei_iso(),
+        },
+        {
+            "source_id": "S3",
+            "authority": "fininst",
+            "name": "主動型 ETF 前 10 大持股權重（內部彙整，非即時，定期人工更新）",
+            "url": "data/active_etf_top10_holdings.json",
+            "content_as_of": _iso_at_taipei(etf_as_of_date, "00:00:00"),
+            "fetched_at": now_taipei_iso(),
+        },
+        {
+            "source_id": "S4",
+            "authority": "other",
+            "name": "內部歷史回測報酬率與交易次數（自產資料，非官方/外部來源，過去 6 年回測結果）",
+            "url": "data/historical_return.json",
+            "content_as_of": _file_mtime_iso(settings.HISTORICAL_RETURN_PATH),
+            "fetched_at": now_taipei_iso(),
+        },
+    ]
+
+
+# ---------------------------------------------------------------------------
+# ② observations
+# ---------------------------------------------------------------------------
+
+
+def _build_market_observation(obs_id: str, market_condition: dict) -> dict:
+    change_pct = market_condition.get("index_change_pct", 0.0)
+    volatility = market_condition.get("volatility_level", "NORMAL")
+    is_large_decline = market_condition.get("is_large_decline", False)
+    statement = (
+        f"大盤代理（0050）今日漲跌 {change_pct:+.2%}，波動度 {volatility}"
+        + ("，達大跌日門檻" if is_large_decline else "")
+    )
+    return {
+        "obs_id": obs_id,
+        "source_ref": ["S2"],
+        "topic": "tw_market",
+        "statement": statement,
+        "values": {
+            "index_change_pct": change_pct,
+            "is_large_decline": is_large_decline,
+            "volatility_level": volatility,
+        },
+    }
+
+
+def _compute_stock_facts(
+    code: str, indicators: dict, historical_return: dict, active_etf_holdings: dict, layer2_scores: dict
+) -> dict:
+    """重新算一份可靠的個股事實，不依賴 stock_details 裡的技術面/歷史報酬欄位。
+
+    stock_details 是 Selector 的輸出，LLM 路徑成功時整包直接是 LLM 自己產出的
+    JSON——實測發現 LLM 常常只回傳 reason/signal_strength/credibility_weighted_
+    return，不會把 ma20_ma60_ratio/k_value/d_value/historical_return/crowdedness
+    這些原始數字照抄回來（規則版 fallback 才會有完整欄位）。D-Plan 的
+    observations 是「事實」，不能因為 LLM 沒抄而變成 None，所以這裡直接用
+    market_data / historical_return / active_etf_holdings 這些永遠可靠的原始
+    資料源重算，順便重用 agents.selector 裡已經驗證過的公式，不重新發明一次。
+
+    【2026-09-24】layer2_score_pct 取代 credibility_weighted_return 成為主要
+    佐證數字：後者算的 historical_return 是舊方案A股票池，跟 stock_selection
+    Layer1-3 的新候選股大半不重疊，繼續把它當「事實」放進 observations 會誤導
+    （例如顯示「6年歷史報酬率0.0%」，但這檔股票其實是Layer2高分股，只是剛好
+    不在舊回測池裡）。historical_return 原始數字還是保留在 facts 裡供參考，
+    但不再是 statement 敘事的主角。
+    """
+
+    ma20 = indicators.get("MA20")
+    ma60 = indicators.get("MA60")
+    ma20_ma60_ratio = round(ma20 / ma60, 4) if ma20 and ma60 else None
+    return {
+        "ma20_ma60_ratio": ma20_ma60_ratio,
+        "k_value": indicators.get("K"),
+        "d_value": indicators.get("D"),
+        "historical_return": historical_return.get(code, {}),
+        "crowdedness": calculate_crowdedness(code, active_etf_holdings),
+        "layer2_score_pct": layer2_scores.get(code, 0.0),
+    }
+
+
+def _build_stock_observation(obs_id: str, code: str, indicators: dict, has_scoring: bool, facts: dict) -> dict:
+    if has_scoring:
+        crowdedness = facts["crowdedness"]
+        statement = (
+            f"{code}：MA20/MA60={facts['ma20_ma60_ratio']}，"
+            f"K={facts['k_value']}，D={facts['d_value']}，"
+            f"Layer2多因子評分{facts['layer2_score_pct']:.1f}%"
+            f"（動能/法人籌碼/營收加速度綜合得分比例），"
+            f"主動型ETF擁擠度{crowdedness['etf_ratio']:.0%}"
+        )
+        values = {
+            "ma20_ma60_ratio": facts["ma20_ma60_ratio"],
+            "k_value": facts["k_value"],
+            "d_value": facts["d_value"],
+            "layer2_score_pct": facts["layer2_score_pct"],
+            "etf_crowdedness_ratio": crowdedness["etf_ratio"],
+        }
+        source_ref = ["S2", "S3", "S4"]
+    else:
+        # 沒有候選池評分資料（多半是既有持股、今天沒被 Selector 選中），
+        # 只能用原始行情數據描述，不能假裝有評分依據。
+        statement = (
+            f"{code}：非本次候選池評分對象（可能是既有持股但今日不在候選名單內），"
+            f"MA20={indicators.get('MA20')}，MA60={indicators.get('MA60')}，"
+            f"K={indicators.get('K')}，D={indicators.get('D')}"
+        )
+        values = {
+            "MA20": indicators.get("MA20"),
+            "MA60": indicators.get("MA60"),
+            "K": indicators.get("K"),
+            "D": indicators.get("D"),
+        }
+        source_ref = ["S2"]
+
+    return {"obs_id": obs_id, "source_ref": source_ref, "topic": "stock", "statement": statement, "values": values}
+
+
+def build_observations(
+    relevant_codes: list[str],
+    market_condition: dict,
+    market_data: dict,
+    stock_details: dict,
+    historical_return: dict,
+    active_etf_holdings: dict,
+    layer2_scores: dict,
+) -> tuple[list[dict], str, dict[str, str], dict[str, dict]]:
+    """回傳 (observations, market_obs_id, obs_id_by_code, facts_by_code)。
+
+    facts_by_code 會再傳給 build_inferences()，確保 observation 跟 inference
+    講的是同一份重算過的事實，不會兩邊各自對 stock_details 做不一致的假設。
+    """
+
+    observations = []
+    counter = 1
+
+    market_obs_id = f"O{counter}"
+    observations.append(_build_market_observation(market_obs_id, market_condition))
+    counter += 1
+
+    obs_id_by_code: dict[str, str] = {}
+    facts_by_code: dict[str, dict] = {}
+    for code in relevant_codes:
+        indicators = market_data.get(code, {})
+        stock_detail = stock_details.get(code)
+        has_scoring = stock_detail is not None and stock_detail.get("signal_strength") != "excluded"
+        facts = (
+            _compute_stock_facts(code, indicators, historical_return, active_etf_holdings, layer2_scores)
+            if has_scoring
+            else {}
+        )
+        facts_by_code[code] = facts
+
+        obs_id = f"O{counter}"
+        counter += 1
+        observations.append(_build_stock_observation(obs_id, code, indicators, has_scoring, facts))
+        obs_id_by_code[code] = obs_id
+
+    return observations, market_obs_id, obs_id_by_code, facts_by_code
+
+
+# ---------------------------------------------------------------------------
+# ③ market_view
+# ---------------------------------------------------------------------------
+
+
+def classify_market_regime(market_condition: dict) -> str:
+    if market_condition.get("is_large_decline", False):
+        return "risk_off"
+    if market_condition.get("index_change_pct", 0.0) >= 0.01:
+        return "risk_on"
+    return "neutral"
+
+
+REGIME_TO_STANCE = {"risk_off": "defensive", "risk_on": "aggressive", "neutral": "neutral"}
+
+
+def determine_net_exposure_intent(allocation_summary: dict, account_value: float) -> str:
+    """净買賣方向：|買-賣| <= 2% 淨值 視為 hold，超過就是 increase/reduce（指南定義）。"""
+
+    if account_value <= 0:
+        return "hold"
+    net = allocation_summary.get("total_buy_cost", 0.0) - allocation_summary.get("total_sell_proceeds", 0.0)
+    threshold = 0.02 * account_value
+    if net > threshold:
+        return "increase"
+    if net < -threshold:
+        return "reduce"
+    return "hold"
+
+
+def build_market_view(market_condition: dict, market_obs_id: str, allocation_summary: dict, account_value: float) -> dict:
+    """posture 從實際算出來的 allocation_summary 反推，不是先驗宣告——見模組文件開頭說明。"""
+
+    regime = classify_market_regime(market_condition)
+    stance = REGIME_TO_STANCE[regime]
+    net_exposure_intent = determine_net_exposure_intent(allocation_summary, account_value)
+    cash_ratio = allocation_summary.get("cash_ratio", 0.0)
+    cash_band = 0.015  # 圍繞實際現金比例的小緩衝，反映記帳/整股捨入的正常誤差
+    # 故意不夾在 CASH_RATIO_MAX（25%）以內：這欄位是「事後反推」，如果實際現金比
+    # 已經超過官方上限（多半是 Compliance 重試用完、降級成 FAIL_BUT_PROCEED 放行
+    # 的情況），範圍就該誠實顯示超標的樣子，不能為了「看起來合規」硬夾出一個
+    # 下界比上界還大的無效區間——這個真的發生過，見 utils/dplan_writer.py 對應
+    # 的 DPLAN 測試案例。真正的合規判定看 Compliance 那一段的 violations，不是
+    # 這裡。只夾 [0, 1] 避免出現負數或超過 100% 這種明顯壞資料。
+    target_cash_pct_range = [
+        round(max(cash_ratio - cash_band, 0.0), 4),
+        round(min(cash_ratio + cash_band, 1.0), 4),
+    ]
+
+    change_pct = market_condition.get("index_change_pct", 0.0)
+    over_ceiling_note = (
+        f"（實際現金比 {cash_ratio:.1%} 已超過官方 {settings.CASH_RATIO_MAX:.0%} 上限，"
+        "多半是合規重試用完後降級放行，詳見 compliance_check）"
+        if cash_ratio > settings.CASH_RATIO_MAX
+        else ""
+    )
+    logic = (
+        f"大盤代理（0050）今日漲跌 {change_pct:+.2%}（O:{market_obs_id}），"
+        f"判定為 {regime}，本日配置姿態 {stance}；"
+        f"本節 posture 依實際結算的 allocation_summary 反推（淨買超金額、現金比例），"
+        f"不是盤前先驗宣告。{over_ceiling_note}"
+    )
+
+    return {
+        "basis_refs": [market_obs_id],
+        "logic": logic,
+        "regime": regime,
+        "stance": stance,
+        "posture": {
+            "net_exposure_intent": net_exposure_intent,
+            "target_cash_pct_range": target_cash_pct_range,
+        },
+        "counter_evidence": None,
+    }
+
+
+# ---------------------------------------------------------------------------
+# ④ inferences
+# ---------------------------------------------------------------------------
+
+
+def _build_inference_logic(code: str, stock_detail: dict | None, signal: dict | None) -> str:
+    parts = []
+    if stock_detail and stock_detail.get("reason"):
+        parts.append(stock_detail["reason"])
+    if signal and signal.get("reasoning"):
+        parts.append(signal["reasoning"])
+    if not parts:
+        return f"{code}：無額外評分/訊號說明（查無 stock_details 或 signal_analysis 推理文字）。"
+    return "；".join(parts)
+
+
+def _build_inference_counter_evidence(facts: dict) -> str | None:
+    crowdedness = facts.get("crowdedness")
+    if crowdedness and crowdedness.get("is_crowded"):
+        return (
+            f"與 {crowdedness.get('etf_count', 0)} 檔主動型 ETF 前十大重疊，"
+            f"擁擠度 {crowdedness.get('etf_ratio', 0.0):.0%}，Active Share 風險偏高"
+        )
+    return None
+
+
+def build_inferences(
+    relevant_codes: list[str],
+    stock_details: dict,
+    signal_analysis: dict,
+    market_obs_id: str,
+    obs_id_by_code: dict[str, str],
+    facts_by_code: dict[str, dict],
+) -> tuple[list[dict], dict[str, str]]:
+    """回傳 (inferences, inf_id_by_code)。logic 直接搬 Selector/Strategist 真正
+    產出的推理文字（不是事後編的），counter_evidence 用 build_observations() 已經
+    重算過的可靠事實（facts_by_code），不依賴 stock_details 裡可能被 LLM 漏抄的
+    crowdedness 欄位。
+    """
+
+    inferences = []
+    inf_id_by_code: dict[str, str] = {}
+    for i, code in enumerate(relevant_codes, start=1):
+        inf_id = f"I{i}"
+        signal = signal_analysis.get(code)
+        stock_detail = stock_details.get(code)
+        inferences.append(
+            {
+                "inf_id": inf_id,
+                "premise_refs": [market_obs_id, obs_id_by_code[code]],
+                "logic": _build_inference_logic(code, stock_detail, signal),
+                "counter_evidence": _build_inference_counter_evidence(facts_by_code.get(code, {})),
+                "confidence": signal.get("confidence", 0.5) if signal else 0.5,
+            }
+        )
+        inf_id_by_code[code] = inf_id
+    return inferences, inf_id_by_code
+
+
+# ---------------------------------------------------------------------------
+# ⑤ decisions / no_trade_decisions
+# ---------------------------------------------------------------------------
+
+
+def classify_decision_action(current_holding: int, target_shares: int) -> str | None:
+    """回傳 BUY/ADD/TRIM/SELL_ALL，或 None（股數沒變，該進 no_trade_decisions）。"""
+
+    if current_holding == 0 and target_shares > 0:
+        return BUY
+    if current_holding > 0 and target_shares > current_holding:
+        return ADD
+    if current_holding > 0 and 0 < target_shares < current_holding:
+        return TRIM
+    if current_holding > 0 and target_shares == 0:
+        return SELL_ALL
+    return None
+
+
+def _allocation_limit_for(code: str) -> float:
+    return settings.TSMC_ALLOCATION_LIMIT if code == settings.TSMC_STOCK_CODE else settings.OTHER_STOCK_ALLOCATION_LIMIT
+
+
+def build_decisions_and_no_trade(
+    relevant_codes: list[str], allocation_plan: dict, inf_id_by_code: dict[str, str]
+) -> tuple[list[dict], list[dict], dict[str, str]]:
+    """逐一比對 current_holding / target_shares 分成 decisions 或 no_trade_decisions。
+
+    這一步本身就是覆蓋完整性檢查：relevant_codes 涵蓋所有目前持股 + 這次要
+    買進的股票，每一檔一定會落在其中一邊，不會漏掉。
+    """
+
+    decisions: list[dict] = []
+    no_trade_decisions: list[dict] = []
+    decision_id_by_code: dict[str, str] = {}
+    decision_counter = 1
+
+    for code in relevant_codes:
+        item = allocation_plan[code]
+        current_holding = item["current_holding"]
+        target_shares = item["target_shares"]
+        action = classify_decision_action(current_holding, target_shares)
+        inf_id = inf_id_by_code[code]
+
+        if action is None:
+            no_trade_decisions.append(
+                {
+                    "ticker": code,
+                    "reason_refs": [inf_id],
+                    "reason": item.get("reasoning", "配置比例與目前持股一致，維持不動"),
+                }
+            )
+            continue
+
+        decision_id = f"D{decision_counter}"
+        decision_counter += 1
+        limit = _allocation_limit_for(code)
+        decisions.append(
+            {
+                "decision_id": decision_id,
+                "ticker": code,
+                "action": action,
+                "target_weight": item["final_allocation"],
+                "inference_refs": [inf_id],
+                "risk_check": f"{item['final_allocation']:.1%} <= {limit:.0%} 上限",
+            }
+        )
+        decision_id_by_code[code] = decision_id
+
+    return decisions, no_trade_decisions, decision_id_by_code
+
+
+# ---------------------------------------------------------------------------
+# ⑥ orders
+# ---------------------------------------------------------------------------
+
+
+def build_orders(
+    relevant_codes: list[str],
+    allocation_plan: dict,
+    market_data: dict,
+    account_value: float,
+    decision_id_by_code: dict[str, str],
+) -> list[dict]:
+    orders = []
+    for code in relevant_codes:
+        decision_id = decision_id_by_code.get(code)
+        if decision_id is None:
+            continue  # 沒進 decisions（股數沒變）就不需要委託
+
+        item = allocation_plan[code]
+        shares_to_trade = item["shares_to_trade"]
+        if shares_to_trade == 0:
+            continue
+        side = ORDER_BUY if shares_to_trade > 0 else ORDER_SELL
+
+        order_sizing_close = market_data.get(code, {}).get("order_sizing_close")
+        derivation_detail = (
+            f"target_shares = floor({item['final_allocation']:.4f} × {account_value:,.0f} ÷ "
+            f"{order_sizing_close} ÷ {settings.SHARES_PER_LOT}) × {settings.SHARES_PER_LOT} = {item['target_shares']:,}"
+            if order_sizing_close is not None
+            else "target_shares 公式所需的前一日收盤價缺失"
+        )
+
+        orders.append(
+            {
+                "ticker": code,
+                "side": side,
+                "shares": abs(shares_to_trade),
+                "decision_ref": decision_id,
+                "derivation_detail": derivation_detail,
+            }
+        )
+    return orders
+
+
+# ---------------------------------------------------------------------------
+# ⑦ agent_metadata
+# ---------------------------------------------------------------------------
+
+_CODE_VERSION_GLOB_DIRS = ["agents", "prompts"]
+_CODE_VERSION_EXTRA_FILES = ["config/settings.py"]
+
+
+def compute_code_version() -> str:
+    """用會影響決策行為的檔案內容算 sha256 前 12 碼，當成 code_version。
+
+    專案沒有 git repo，內容雜湊比手動維護版本號可靠：只要 agents/*.py、
+    config/settings.py 或 prompts/*.txt 有任何改動（包含改參數、改
+    prompt——指南明講這些都算「改版」），雜湊值就會自動跟著變，不用記得
+    手動 bump 版本號。
+    """
+
+    hasher = hashlib.sha256()
+    files: list[Path] = []
+    for dir_name in _CODE_VERSION_GLOB_DIRS:
+        dir_path = settings.PROJECT_ROOT / dir_name
+        if dir_path.is_dir():
+            files.extend(sorted(dir_path.glob("*.py")) + sorted(dir_path.glob("*.txt")))
+    for rel_path in _CODE_VERSION_EXTRA_FILES:
+        file_path = settings.PROJECT_ROOT / rel_path
+        if file_path.is_file():
+            files.append(file_path)
+
+    for file_path in sorted(files):
+        hasher.update(file_path.read_bytes())
+
+    return f"sha256:{hasher.hexdigest()[:12]}"
+
+
+def build_agent_metadata(run_started_at: str, run_completed_at: str) -> dict:
+    return {
+        "model_provider": "google",
+        "model_version": settings.GEMINI_MODEL,
+        "run_started_at": run_started_at,
+        "run_completed_at": run_completed_at,
+        "code_version": compute_code_version(),
+    }
+
+
+# ---------------------------------------------------------------------------
+# 組裝 + 驗證 + 寫檔
+# ---------------------------------------------------------------------------
+
+
+def _relevant_codes(allocation_plan: dict) -> list[str]:
+    """目前持股 + 這次要買進的股票，排序過確保 ID 產生順序穩定、方便對照。"""
+
+    return sorted(
+        code for code, item in allocation_plan.items() if item["current_holding"] > 0 or item["target_shares"] > 0
+    )
+
+
+def build_dplan(final_state: dict, team_id: str, run_started_at: str) -> dict:
+    date = final_state["date"]
+    market_data = final_state["market_data"]
+    market_condition = final_state["market_condition"]
+    stock_details = final_state["stock_details"]
+    signal_analysis = final_state["signal_analysis"]
+    allocation_plan = final_state["allocation_plan"]
+    allocation_summary = final_state["allocation_summary"]
+    account_value = final_state["account_value"]
+    historical_return = final_state.get("historical_return", {})
+    active_etf_holdings = final_state.get("active_etf_holdings", {})
+    layer2_scores = load_layer2_scores()
+
+    relevant_codes = _relevant_codes(allocation_plan)
+
+    sources = build_sources(date)
+    observations, market_obs_id, obs_id_by_code, facts_by_code = build_observations(
+        relevant_codes,
+        market_condition,
+        market_data,
+        stock_details,
+        historical_return,
+        active_etf_holdings,
+        layer2_scores,
+    )
+    market_view = build_market_view(market_condition, market_obs_id, allocation_summary, account_value)
+    inferences, inf_id_by_code = build_inferences(
+        relevant_codes, stock_details, signal_analysis, market_obs_id, obs_id_by_code, facts_by_code
+    )
+    decisions, no_trade_decisions, decision_id_by_code = build_decisions_and_no_trade(
+        relevant_codes, allocation_plan, inf_id_by_code
+    )
+    orders = build_orders(relevant_codes, allocation_plan, market_data, account_value, decision_id_by_code)
+    agent_metadata = build_agent_metadata(run_started_at, now_taipei_iso())
+
+    return {
+        "schema_version": "4.0",
+        "doc_type": "D-Plan",
+        "team_id": team_id,
+        "trade_date": date,
+        "sources": sources,
+        "observations": observations,
+        "market_view": market_view,
+        "inferences": inferences,
+        "decisions": decisions,
+        "no_trade_decisions": no_trade_decisions,
+        "orders": orders,
+        "agent_metadata": agent_metadata,
+    }
+
+
+def validate_dplan(dplan: dict, current_holdings: dict, allocation_plan: dict, allocation_summary: dict) -> None:
+    """送出前的自我檢查，對應指南「提交前自我檢查」裡機械可查的項目。
+
+    全部檢查完才一次丟出，不是抓到第一個問題就停，這樣每次修正能看到全貌。
+    有問題就丟 DPlanValidationError，呼叫端（main.py）不應該把沒過檢查的
+    檔案寫到硬碟。
+
+    持股檔數/單股權重上限/現金比例這三項直接重用 agents/compliance_checker.py
+    已經測過的判斷函式，不在這裡重寫一份——這裡的重點是「獨立覆核」：上游
+    Compliance Checker 重試用完會降級成 FAIL_BUT_PROCEED（違規但放行進
+    Meta Agent），那種情況下違規其實還在，D-Plan 產生器不能因為上游已經
+    「處理過」就假設沒事，一定要在送出前自己再檢查一次官方硬規則。
+    """
+
+    problems: list[str] = []
+
+    cash_lo, cash_hi = dplan["market_view"]["posture"]["target_cash_pct_range"]
+    if cash_lo > cash_hi:
+        problems.append(f"market_view.posture.target_cash_pct_range 下界大於上界：[{cash_lo}, {cash_hi}]")
+
+    stock_count_check = check_stock_count(allocation_plan)
+    if stock_count_check["status"] != "PASS":
+        problems.append(f"持股檔數不合規：{stock_count_check.get('message', stock_count_check)}")
+
+    single_stock_check = check_single_stock_limit(allocation_plan)
+    if single_stock_check["status"] != "PASS":
+        problems.append(f"單股配置超過上限：{single_stock_check}")
+
+    cash_ratio_check = check_cash_ratio(allocation_summary.get("cash_ratio", 0.0))
+    if cash_ratio_check["status"] != "PASS":
+        problems.append(f"現金比例不合規：{cash_ratio_check.get('message', cash_ratio_check)}")
+
+    source_ids = {s["source_id"] for s in dplan["sources"]}
+    obs_ids = {o["obs_id"] for o in dplan["observations"]}
+    inf_ids = {i["inf_id"] for i in dplan["inferences"]}
+    decision_ids = {d["decision_id"] for d in dplan["decisions"]}
+
+    for obs in dplan["observations"]:
+        for ref in obs["source_ref"]:
+            if ref not in source_ids:
+                problems.append(f"observation {obs['obs_id']} 引用不存在的 source {ref}")
+
+    problems.extend(
+        f"market_view 引用不存在的 observation {ref}"
+        for ref in dplan["market_view"]["basis_refs"]
+        if ref not in obs_ids
+    )
+
+    for inf in dplan["inferences"]:
+        for ref in inf["premise_refs"]:
+            if ref not in obs_ids:
+                problems.append(f"inference {inf['inf_id']} 引用不存在的 observation {ref}")
+
+    for decision in dplan["decisions"]:
+        for ref in decision["inference_refs"]:
+            if ref not in inf_ids:
+                problems.append(f"decision {decision['decision_id']} 引用不存在的 inference {ref}")
+
+    for no_trade in dplan["no_trade_decisions"]:
+        for ref in no_trade["reason_refs"]:
+            if ref not in inf_ids:
+                problems.append(f"no_trade_decision {no_trade['ticker']} 引用不存在的 inference {ref}")
+
+    for order in dplan["orders"]:
+        if order["decision_ref"] not in decision_ids:
+            problems.append(f"order {order['ticker']} 引用不存在的 decision {order['decision_ref']}")
+        if order["shares"] % settings.SHARES_PER_LOT != 0:
+            problems.append(f"order {order['ticker']} 股數 {order['shares']} 不是 {settings.SHARES_PER_LOT} 的倍數")
+
+    # 覆蓋完整性：每檔目前持股要出現在 decisions 或 no_trade_decisions 恰好一次
+    decision_tickers = [d["ticker"] for d in dplan["decisions"]]
+    no_trade_tickers = [n["ticker"] for n in dplan["no_trade_decisions"]]
+    covered = set(decision_tickers) | set(no_trade_tickers)
+    duplicated = (set(decision_tickers) & set(no_trade_tickers))
+    if duplicated:
+        problems.append(f"以下股票同時出現在 decisions 跟 no_trade_decisions：{sorted(duplicated)}")
+    missing = set(current_holdings) - covered
+    if missing:
+        problems.append(f"以下目前持股沒有出現在 decisions 或 no_trade_decisions：{sorted(missing)}")
+
+    # 超賣檢查（C13：賣出股數超過實際持有股數，整份 D-Plan 被拒收）。
+    # 官方結算 API 還沒接上（見 utils/holdings_reconciliation.py），先用內部
+    # 帳本當上限；拿到真資料後這裡會自動改用官方數字，呼叫端不用改。
+    official_holdings = fetch_official_holdings(dplan["trade_date"])
+    holdings_shares = (
+        {code: shares for code, shares in official_holdings.items()}
+        if official_holdings is not None
+        else {code: h.get("shares", 0) for code, h in current_holdings.items()}
+    )
+    for order in dplan["orders"]:
+        if order["side"] != ORDER_SELL:
+            continue
+        held = holdings_shares.get(order["ticker"], 0)
+        if order["shares"] > held:
+            problems.append(
+                f"order {order['ticker']} 賣出 {order['shares']} 股，超過持有 {held} 股（C13 超賣，整份會被拒收）"
+            )
+
+    if problems:
+        raise DPlanValidationError("D-Plan 驗證失敗，共 " + str(len(problems)) + " 項：\n" + "\n".join(problems))
+
+
+def write_dplan(dplan: dict) -> Path:
+    """寫到 reports/D-Plan_<team_id>_<trade_date>.json（指南規定的檔名規約）。"""
+
+    if not dplan["team_id"]:
+        raise DPlanValidationError("team_id 是空的，請在 .env 設定 TEAM_ID 後再產生 D-Plan")
+
+    settings.REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+    path = settings.REPORTS_DIR / f"D-Plan_{dplan['team_id']}_{dplan['trade_date']}.json"
+    path.write_text(json.dumps(dplan, ensure_ascii=False, indent=2), encoding="utf-8")
+    return path

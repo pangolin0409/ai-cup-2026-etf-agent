@@ -1,0 +1,483 @@
+"""對應 test/03_allocator.txt 的測試案例（ALO-01 ~ ALO-19）。
+
+2026-09-24 之後新增的測試（load_layer2_scores / calculate_layer2_score_weight）
+接在檔案最後，不佔用 ALO 編號——修正基礎配置權重來源從舊版 historical_return
+換成 stock_selection 的 Layer2 score_pct，見 agents/allocator.py 模組說明。
+"""
+
+from conftest import make_indicators
+
+from config import settings
+from agents.allocator import (
+    allocate_shares_with_shared_pool,
+    calculate_base_allocation,
+    calculate_layer2_score_weight,
+    calculate_target_shares,
+    calculate_transaction_fee,
+    apply_active_share_feedback,
+    apply_single_stock_overage_feedback,
+    apply_freed_cash_to_buy_signals,
+    apply_cash_feedback,
+    apply_stock_list_changes,
+    enforce_allocation_caps,
+    apply_signal_adjustment,
+    build_allocation_plan,
+    load_layer2_scores,
+    BUY,
+    SELL,
+    HOLD,
+)
+
+
+# ALO-01: 基礎配置依報酬率高低分配資金
+def test_alo01_base_allocation_proportional_to_return():
+    weights = {"A": 100.0, "B": 50.0, "C": 50.0}
+    result = calculate_base_allocation(weights, ["A", "B", "C"])
+    assert result["A"] == 2 * result["B"]
+    assert abs(sum(result.values()) - settings.TARGET_INVESTMENT_RATIO) < 1e-9
+
+
+# ALO-02: 報酬率全部是負值或0時，不能除以0
+def test_alo02_all_nonpositive_weights_falls_back_to_equal_split():
+    weights = {"A": -5.0, "B": 0.0, "C": -1.0}
+    result = calculate_base_allocation(weights, ["A", "B", "C"])
+    equal_share = settings.TARGET_INVESTMENT_RATIO / 3
+    assert all(abs(v - equal_share) < 1e-9 for v in result.values())
+
+
+# ALO-03: 負報酬率的股票不會拿到負的資金配置
+def test_alo03_negative_weight_gets_zero_not_negative():
+    weights = {"A": 100.0, "B": -10.0}
+    result = calculate_base_allocation(weights, ["A", "B"])
+    assert result["B"] == 0.0
+
+
+# ALO-04: ★ 整股交易：資金剛好夠買、剛好不夠買一張的邊界
+def test_alo04_lot_rounding_boundary():
+    account_value = 1_000_000.0
+    price = 100.0
+    lot_cost = price * settings.SHARES_PER_LOT  # 100,000
+    exactly_one_lot = lot_cost / account_value
+    just_under_one_lot = (lot_cost - 1) / account_value
+
+    shares_exact = calculate_target_shares(exactly_one_lot, account_value, price)
+    shares_under = calculate_target_shares(just_under_one_lot, account_value, price)
+
+    assert shares_exact == settings.SHARES_PER_LOT
+    assert shares_under == 0
+    assert shares_exact % settings.SHARES_PER_LOT == 0
+
+
+# ALO-05: 分配到的資金完全不夠買一張時
+def test_alo05_insufficient_budget_for_one_lot_gives_zero_shares():
+    shares = calculate_target_shares(0.001, 1_000_000.0, 5000.0)
+    assert shares == 0
+
+
+# ALO-06: ★ 股價異常（NaN或負值）不能讓系統當機
+def test_alo06_bad_price_returns_zero_not_crash():
+    nan_price = float("nan")
+    assert calculate_target_shares(0.1, 1_000_000.0, nan_price) == 0
+    assert calculate_target_shares(0.1, 1_000_000.0, -50.0) == 0
+    assert calculate_target_shares(0.1, 1_000_000.0, 0.0) == 0
+
+
+# ALO-07: 買進、賣出的手續費證交稅計算
+def test_alo07_transaction_fee_buy_vs_sell():
+    buy_fee = calculate_transaction_fee(BUY, 100_000.0)
+    sell_fee = calculate_transaction_fee(SELL, 100_000.0)
+    assert buy_fee == round(100_000.0 * settings.BROKERAGE_FEE_RATE, 10) or abs(
+        buy_fee - 100_000.0 * settings.BROKERAGE_FEE_RATE
+    ) < 1e-6
+    assert sell_fee > buy_fee
+
+
+# ALO-08: 純觀望（不買不賣）沒有交易成本
+def test_alo08_hold_has_no_fee():
+    assert calculate_transaction_fee(HOLD, 100_000.0) == 0.0
+
+
+# ALO-09: ★ 現金不足時，優先減碼配置比例最高的股票
+def test_alo09_cash_shortage_trims_highest_allocation_first():
+    allocation = {"A": 0.30, "B": 0.25, "C": 0.25, "D": 0.10}  # 現金只有 10%
+    result = apply_cash_feedback(allocation, {"target": 0.15})  # 目標現金15%，投資85%
+    assert abs(sum(result.values()) - 0.85) < 1e-6
+    assert result["A"] < allocation["A"]  # 占比最高的被砍最多
+
+
+# ALO-10: ★ 現金太多時，優先加碼配置比例最高的股票
+def test_alo10_cash_excess_adds_to_highest_allocation_first():
+    allocation = {f"code{i}": 0.03 for i in range(10)}  # 投資30%，現金70%
+    result = apply_cash_feedback(allocation, {"target": 0.25})  # 目標現金25%，投資75%
+    assert abs(sum(result.values()) - 0.75) < 1e-6
+    assert all(v <= settings.OTHER_STOCK_ALLOCATION_LIMIT + 1e-9 for v in result.values())
+
+
+# ALO-11: 加碼現金時不能超過單股持有上限
+def test_alo11_cash_addition_respects_single_stock_cap():
+    allocation = {"2330": 0.20, "OTHER": 0.02}
+    result = apply_cash_feedback(allocation, {"target": 0.05})  # 需要大量加碼
+    assert result["2330"] <= settings.TSMC_ALLOCATION_LIMIT + 1e-9
+    assert result["OTHER"] <= settings.OTHER_STOCK_ALLOCATION_LIMIT + 1e-9
+
+
+# ALO-12: 現金比例剛好在合理範圍內時，不用做任何調整
+def test_alo12_no_gap_means_no_change():
+    allocation = {"A": 0.5, "B": 0.375}  # 投資 87.5% = 現金 12.5% = CASH_SAFETY_TARGET_MID
+    result = apply_cash_feedback(allocation, {"target": settings.CASH_SAFETY_TARGET_MID})
+    assert result == allocation
+
+
+# ALO-13: 單股配置上限：台積電25%，其他股票10%
+def test_alo13_enforce_allocation_caps():
+    allocation = {settings.TSMC_STOCK_CODE: 0.28, "OTHER": 0.12, "FINE": 0.05}
+    result = enforce_allocation_caps(allocation)
+    assert result[settings.TSMC_STOCK_CODE] == settings.TSMC_ALLOCATION_LIMIT
+    assert result["OTHER"] == settings.OTHER_STOCK_ALLOCATION_LIMIT
+    assert result["FINE"] == 0.05
+
+
+# ALO-14: 賣出訊號用「目前持有的價值」當基準，不是理論目標配置
+def test_alo14_sell_signal_uses_current_holding_value_as_base():
+    allocation = {"X": 0.50}  # 理論目標配置很高（跟目前持股價值無關）
+    signal_analysis = {"X": {"action": SELL, "position_action": {"sell_amount": 0.5}}}
+    current_holdings = {"X": {"shares": 1000, "avg_cost": 90.0, "holding_days": 3}}
+    # average_price 故意給一個不同的誘餌值（999）——這裡該用的是 order_sizing_close（100），
+    # 用來確保沒有不小心又改回用當日均價算「目前持股占淨值比例」。
+    market_data = {
+        "X": make_indicators(close=100, ma20=100, ma60=100, k=50, d=50, average_price=999, order_sizing_close=100)
+    }
+    account_value = 1_000_000.0
+
+    result = apply_signal_adjustment(allocation, signal_analysis, current_holdings, market_data, account_value)
+    # 目前持股價值占比 = 1000*100(order_sizing_close)/1,000,000 = 0.10，賣50% -> 剩 0.05
+    assert abs(result["X"] - 0.05) < 1e-9
+
+
+# ---------------------------------------------------------------
+# ALO-15~19：build_allocation_plan() 怎麼用「目前持倉」算出實際交易
+# ---------------------------------------------------------------
+
+
+def _plan_for(allocation_pct, current_holdings, price=100.0, account_value=1_000_000.0, current_cash=500_000.0):
+    # average_price 故意給不同於 order_sizing_close 的誘餌值（price*1.1）：target_shares
+    # 要用 order_sizing_close 算，才不會又不小心退回用當日均價算股數。
+    market_data = {
+        "X": make_indicators(
+            close=price, ma20=price, ma60=price, k=50, d=50, average_price=price * 1.1, order_sizing_close=price
+        )
+    }
+    allocation_plan, summary = build_allocation_plan(
+        {"X": allocation_pct}, market_data, current_holdings, account_value, current_cash, {}
+    )
+    return allocation_plan.get("X"), summary
+
+
+# ALO-15: 目標股數大於目前持股 -> 判定為買進
+def test_alo15_target_above_current_is_buy():
+    # 目標配置 20% -> 200,000元預算 -> 100元一股 -> 2000股 (2張)
+    item, _ = _plan_for(0.20, {"X": {"shares": 1000, "avg_cost": 90.0, "holding_days": 1}})
+    assert item["trade_action"] == BUY
+    assert item["shares_to_trade"] == 1000  # 2000 目標 - 1000 目前
+
+
+# ALO-16: 目標股數小於目前持股 -> 判定為賣出
+def test_alo16_target_below_current_is_sell():
+    item, _ = _plan_for(0.05, {"X": {"shares": 5000, "avg_cost": 90.0, "holding_days": 1}})
+    # 目標配置 5% -> 50,000元預算 -> 500股 (0.5張 -> 捨去到0張)
+    assert item["trade_action"] == SELL
+    assert item["shares_to_trade"] == -5000
+
+
+# ALO-17: 目標股數等於目前持股 -> 判定為觀望，沒有交易成本
+def test_alo17_target_equals_current_is_hold_no_fee():
+    # 目標配置 20% -> 2000股，目前剛好也是2000股
+    item, _ = _plan_for(0.20, {"X": {"shares": 2000, "avg_cost": 90.0, "holding_days": 1}})
+    assert item["trade_action"] == HOLD
+    assert item["shares_to_trade"] == 0
+    assert item["transaction_fee"] == 0.0
+
+
+# ALO-18: 目前完全沒有這檔股票的持股紀錄，視為持有0股
+def test_alo18_missing_holding_record_treated_as_zero_shares():
+    item, _ = _plan_for(0.20, {})  # current_holdings 完全沒有 'X'
+    assert item["current_holding"] == 0
+    assert item["trade_action"] == BUY
+
+
+# ALO-20: ★ 移除股票要讓 target_shares 算得出 0，不能直接從配置消失
+# （2026-09-21 真實 bug：直接 pop 掉的話，如果這檔還有真實持股，
+# build_allocation_plan() 完全不會處理它，等於永遠賣不掉。）
+def test_alo20_removed_held_stock_still_gets_sell_all_order():
+    allocation = {"X": 0.20}
+    adjusted = apply_stock_list_changes(allocation, [], ["X"])
+    assert adjusted["X"] == 0.0  # 是歸零，不是被刪除的 key
+
+    item, _ = _plan_for(adjusted["X"], {"X": {"shares": 3000, "avg_cost": 90.0, "holding_days": 2}})
+    assert item is not None  # 一定要出現在 allocation_plan 裡，不能整檔消失
+    assert item["trade_action"] == SELL
+    assert item["target_shares"] == 0
+    assert item["shares_to_trade"] == -3000  # 全部出清
+
+
+# ALO-19: 候選股票查不到當天行情時，直接跳過不中斷
+def test_alo19_missing_market_data_skips_without_crash():
+    market_data = {}  # 'X' 查不到行情
+    allocation_plan, summary = build_allocation_plan(
+        {"X": 0.20}, market_data, {}, 1_000_000.0, 500_000.0, {}
+    )
+    assert "X" not in allocation_plan
+    assert summary["total_stocks"] == 0
+
+
+# --- 2026-09-24 之後：load_layer2_scores / calculate_layer2_score_weight ---
+
+
+def test_load_layer2_scores_reads_score_pct_from_csv(tmp_path, monkeypatch):
+    csv_path = tmp_path / "layer2_candidates.csv"
+    csv_path.write_text(
+        "rank,code,name,score_pct\n1,2317,鴻海,55.0\n2,2303,聯電,100.0\n", encoding="utf-8-sig"
+    )
+    monkeypatch.setattr(settings, "LAYER2_CANDIDATES_PATH", csv_path)
+
+    scores = load_layer2_scores()
+    assert scores == {"2317": 55.0, "2303": 100.0}
+
+
+def test_load_layer2_scores_missing_file_returns_empty_dict(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "LAYER2_CANDIDATES_PATH", tmp_path / "not_exists.csv")
+    assert load_layer2_scores() == {}
+
+
+def test_calculate_layer2_score_weight_converts_percent_to_fraction():
+    layer2_scores = {"2317": 55.0, "2303": 100.0}
+    assert calculate_layer2_score_weight("2317", layer2_scores) == 0.55
+    assert calculate_layer2_score_weight("2303", layer2_scores) == 1.0
+
+
+def test_calculate_layer2_score_weight_missing_code_defaults_to_zero():
+    """孤兒持股（不在本次Layer2候選池裡）保守給0分，不給正面配置。"""
+
+    assert calculate_layer2_score_weight("9999", layer2_scores={}) == 0.0
+
+
+def test_layer2_score_weight_feeds_base_allocation_proportionally():
+    """跟舊版historical_return的行為對比：現在權重來源改了，但calculate_base_
+    allocation()本身的比例分配公式不變。
+    """
+
+    layer2_scores = {"A": 100.0, "B": 50.0, "C": 0.0}
+    weights = {code: calculate_layer2_score_weight(code, layer2_scores) for code in layer2_scores}
+    result = calculate_base_allocation(weights, ["A", "B", "C"])
+    assert result["A"] == 2 * result["B"]
+    assert result["C"] == 0.0
+
+
+# --- 2026-09-25 之後：apply_active_share_feedback（精確反饋，取代整檔踢除） ---
+
+
+def test_apply_active_share_feedback_trims_overlap_codes_not_zeroes_them():
+    allocation = {"A": 0.10, "B": 0.08, "C": 0.05}
+    adjustment = {"overlap_codes": ["A", "B"]}
+    result = apply_active_share_feedback(allocation, adjustment)
+    assert result["A"] == 0.10 * (1 - settings.ACTIVE_SHARE_TRIM_RATIO)
+    assert result["B"] == 0.08 * (1 - settings.ACTIVE_SHARE_TRIM_RATIO)
+    assert result["A"] > 0  # 是降低，不是歸零
+    assert result["C"] == 0.05  # 沒在overlap_codes裡的股票不受影響
+
+
+def test_apply_active_share_feedback_ignores_code_not_in_allocation():
+    """overlap_codes理論上都該在allocation裡，但防呆：查不到的代碼不該讓它崩潰。"""
+
+    allocation = {"A": 0.10}
+    adjustment = {"overlap_codes": ["A", "NOT_HELD"]}
+    result = apply_active_share_feedback(allocation, adjustment)
+    assert result == {"A": 0.10 * (1 - settings.ACTIVE_SHARE_TRIM_RATIO)}
+
+
+def test_apply_active_share_feedback_empty_overlap_codes_is_noop():
+    allocation = {"A": 0.10, "B": 0.08}
+    result = apply_active_share_feedback(allocation, {"overlap_codes": []})
+    assert result == allocation
+
+
+# --- 2026-09-25 之後：apply_single_stock_overage_feedback（單股超限5天寬限期反饋） ---
+
+
+def test_apply_single_stock_overage_feedback_trims_to_target_ratio_of_limit():
+    allocation = {settings.TSMC_STOCK_CODE: 0.24, "2317": 0.09}
+    adjustment = {"violating_codes": [settings.TSMC_STOCK_CODE, "2317"]}
+    result = apply_single_stock_overage_feedback(allocation, adjustment)
+    assert result[settings.TSMC_STOCK_CODE] == settings.TSMC_ALLOCATION_LIMIT * settings.SINGLE_STOCK_OVERAGE_TARGET_RATIO
+    assert result["2317"] == settings.OTHER_STOCK_ALLOCATION_LIMIT * settings.SINGLE_STOCK_OVERAGE_TARGET_RATIO
+
+
+def test_apply_single_stock_overage_feedback_does_not_raise_already_low_allocation():
+    """目標權重本來就已經低於「上限x安全邊際」時，不該被拉高，只會降低不會加碼。"""
+
+    allocation = {"2317": 0.02}
+    result = apply_single_stock_overage_feedback(allocation, {"violating_codes": ["2317"]})
+    assert result["2317"] == 0.02
+
+
+def test_apply_single_stock_overage_feedback_ignores_code_not_in_allocation():
+    allocation = {"2317": 0.09}
+    result = apply_single_stock_overage_feedback(allocation, {"violating_codes": ["2317", "NOT_HELD"]})
+    assert "NOT_HELD" not in result
+
+
+def test_apply_single_stock_overage_feedback_empty_violating_codes_is_noop():
+    allocation = {"2317": 0.09}
+    result = apply_single_stock_overage_feedback(allocation, {"violating_codes": []})
+    assert result == allocation
+
+
+# --- 2026-09-26 之後：apply_freed_cash_to_buy_signals（SELL釋出的錢第一輪就分給BUY/HOLD） ---
+
+
+def test_freed_cash_goes_to_buy_signal_stocks_first():
+    pre_signal = {"SELL_A": 0.08, "BUY_A": 0.03}
+    post_signal = {"SELL_A": 0.03, "BUY_A": 0.03}  # SELL_A被砍到0.03，釋出0.05
+    signal_analysis = {"SELL_A": {"action": SELL}, "BUY_A": {"action": BUY}}
+    result = apply_freed_cash_to_buy_signals(pre_signal, post_signal, signal_analysis, current_holdings={})
+    assert result["BUY_A"] == 0.03 + 0.05  # 全部釋出的錢都給了唯一一檔BUY（沒頂到10%上限）
+    assert result["SELL_A"] == 0.03  # SELL那檔本身配置不變
+
+
+def test_freed_cash_overflow_goes_to_held_hold_signal_stocks():
+    """BUY股票頂到上限吃不完，剩下的要給HOLD訊號、且目前真的有持股的股票。"""
+
+    pre_signal = {"SELL_A": 0.10, "BUY_A": 0.08, "HOLD_A": 0.02}
+    post_signal = {"SELL_A": 0.0, "BUY_A": 0.08, "HOLD_A": 0.02}  # 釋出0.10
+    signal_analysis = {
+        "SELL_A": {"action": SELL},
+        "BUY_A": {"action": BUY},
+        "HOLD_A": {"action": HOLD},
+    }
+    current_holdings = {"HOLD_A": {"shares": 1000}}
+    result = apply_freed_cash_to_buy_signals(pre_signal, post_signal, signal_analysis, current_holdings)
+    # BUY_A從0.08最多加到OTHER_STOCK_ALLOCATION_LIMIT(0.10)，只吃得下0.02
+    assert result["BUY_A"] == settings.OTHER_STOCK_ALLOCATION_LIMIT
+    # 剩下0.08給HOLD_A：0.02 + 0.08 = 0.10，也頂到上限
+    assert result["HOLD_A"] == settings.OTHER_STOCK_ALLOCATION_LIMIT
+
+
+def test_freed_cash_ignores_hold_signal_stock_not_actually_held():
+    """HOLD訊號但目前根本沒有持股（理論上不該發生），不該被拿去塞錢。"""
+
+    pre_signal = {"SELL_A": 0.10, "HOLD_A": 0.0}
+    post_signal = {"SELL_A": 0.0, "HOLD_A": 0.0}
+    signal_analysis = {"SELL_A": {"action": SELL}, "HOLD_A": {"action": HOLD}}
+    result = apply_freed_cash_to_buy_signals(pre_signal, post_signal, signal_analysis, current_holdings={})
+    assert result["HOLD_A"] == 0.0  # 沒有BUY候選、HOLD_A沒有真持股，錢留著沒分出去
+
+
+def test_freed_cash_never_reflows_into_the_sell_stock_itself():
+    """被動減碼釋出的錢，不該又繞回同一檔SELL股票——那樣等於白減碼。"""
+
+    pre_signal = {"SELL_A": 0.10}
+    post_signal = {"SELL_A": 0.03}
+    signal_analysis = {"SELL_A": {"action": SELL}}
+    current_holdings = {"SELL_A": {"shares": 1000}}
+    result = apply_freed_cash_to_buy_signals(pre_signal, post_signal, signal_analysis, current_holdings)
+    assert result["SELL_A"] == 0.03  # 沒有被加回去
+
+
+def test_freed_cash_no_sell_signal_is_noop():
+    pre_signal = {"BUY_A": 0.05}
+    post_signal = {"BUY_A": 0.05}
+    signal_analysis = {"BUY_A": {"action": BUY}}
+    result = apply_freed_cash_to_buy_signals(pre_signal, post_signal, signal_analysis, current_holdings={})
+    assert result == post_signal
+
+
+# --- 2026-09-25 之後：allocate_shares_with_shared_pool（高單價股票搶額度，不各自捨去成0） ---
+
+
+def _priced(order_sizing_close: float) -> dict:
+    return make_indicators(close=order_sizing_close, ma20=order_sizing_close, ma60=order_sizing_close, k=50, d=50, order_sizing_close=order_sizing_close)
+
+
+def test_shared_pool_matches_independent_calc_when_budget_is_plentiful():
+    """預算充足時，結果該跟舊版逐檔獨立計算一樣，不會因為改演算法就多買或少買。"""
+
+    final_allocation = {"A": 0.05, "B": 0.03}
+    market_data = {"A": _priced(100.0), "B": _priced(50.0)}
+    account_value = 10_000_000.0
+
+    result = allocate_shares_with_shared_pool(final_allocation, market_data, account_value)
+    assert result["A"] == calculate_target_shares(0.05, account_value, 100.0)
+    assert result["B"] == calculate_target_shares(0.03, account_value, 50.0)
+
+
+def test_shared_pool_rescues_expensive_stock_that_would_round_to_zero():
+    """核心案例：3529力旺這種高單價股票，自己配置%換算捨去成0張，但共用資金池
+    夠的話該借到1張，不是眼睜睜看它變成0。
+    """
+
+    # EXPENSIVE配置很薄（自己那份錢連1張都不夠），CHEAP配置夠大，池子裡有足夠
+    # 的錢可以借給EXPENSIVE湊1張（2,730,000）。
+    final_allocation = {"EXPENSIVE": 0.001, "CHEAP": 0.3}
+    market_data = {"EXPENSIVE": _priced(2730.0), "CHEAP": _priced(50.0)}
+    account_value = 10_000_000.0
+
+    # 先確認舊版邏輯真的會把EXPENSIVE捨去成0（證明這個案例真的踩到bug）
+    assert calculate_target_shares(0.001, account_value, 2730.0) == 0
+
+    result = allocate_shares_with_shared_pool(final_allocation, market_data, account_value)
+    assert result["EXPENSIVE"] == 1000  # 借到1張
+    assert result["CHEAP"] > 0  # 池子被EXPENSIVE借走一部分，但CHEAP還是有拿到股數
+
+
+def test_shared_pool_processes_expensive_stocks_first():
+    """三檔股票、預算只夠買最貴那檔1張——貴的該優先搶到，便宜的犧牲，不是反過來。"""
+
+    final_allocation = {"EXPENSIVE": 0.5, "MID": 0.3, "CHEAP": 0.2}
+    market_data = {
+        "EXPENSIVE": _priced(1000.0),  # 1張=100萬
+        "MID": _priced(500.0),
+        "CHEAP": _priced(100.0),
+    }
+    account_value = 1_000_000.0  # 剛好只夠買1張最貴的
+
+    result = allocate_shares_with_shared_pool(final_allocation, market_data, account_value)
+    assert result["EXPENSIVE"] == 1000
+    assert result["MID"] == 0
+    assert result["CHEAP"] == 0
+
+
+def test_shared_pool_zero_allocation_stock_gets_no_shares_and_does_not_consume_pool():
+    """配置%<=0（例如SELL訊號降到0）的股票不該搶額度，也不該意外拿到1張。"""
+
+    final_allocation = {"SOLD": 0.0, "KEEP": 0.05}
+    market_data = {"SOLD": _priced(100.0), "KEEP": _priced(100.0)}
+    account_value = 10_000_000.0
+
+    result = allocate_shares_with_shared_pool(final_allocation, market_data, account_value)
+    assert result["SOLD"] == 0
+
+
+def test_shared_pool_missing_market_data_gives_zero_not_crash():
+    final_allocation = {"NO_DATA": 0.05}
+    result = allocate_shares_with_shared_pool(final_allocation, market_data={}, account_value=10_000_000.0)
+    assert result["NO_DATA"] == 0
+
+
+def test_shared_pool_invalid_price_gives_zero_not_crash():
+    final_allocation = {"BAD_PRICE": 0.05}
+    market_data = {"BAD_PRICE": _priced(0.0)}
+    result = allocate_shares_with_shared_pool(final_allocation, market_data, account_value=10_000_000.0)
+    assert result["BAD_PRICE"] == 0
+
+
+def test_shared_pool_never_exceeds_total_intended_budget():
+    """借額度給被捨去的股票，不代表整體花費會超過大家配置%加總起來的預算。"""
+
+    final_allocation = {f"S{i}": 0.01 for i in range(20)}
+    market_data = {f"S{i}": _priced(300.0) for i in range(20)}
+    account_value = 10_000_000.0
+
+    result = allocate_shares_with_shared_pool(final_allocation, market_data, account_value)
+    total_spent = sum(shares * 300.0 for shares in result.values())
+    total_intended_budget = sum(final_allocation.values()) * account_value
+    assert total_spent <= total_intended_budget

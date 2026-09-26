@@ -1,0 +1,20 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(rtk ls *)",
+      "Bash(rtk find *)",
+      "Bash(rtk read *)",
+      "Bash(/Users/gordonfang/opt/anaconda3/envs/profolio/bin/python3 --version)",
+      "Bash(git -C . rev-parse --is-inside-work-tree)",
+      "Bash(/Users/gordonfang/opt/anaconda3/envs/profolio/bin/python3 -c \"import google.genai\")",
+      "Bash(/Users/gordonfang/opt/anaconda3/envs/profolio/bin/python3 -c \"import langgraph\")",
+      "Bash(/Users/gordonfang/opt/anaconda3/envs/profolio/bin/python3 -c \"import pydantic\")",
+      "Bash(mkdir -p config agents utils data logs reports)",
+      "Bash(touch logs/.gitkeep reports/.gitkeep)",
+      "Bash(/Users/gordonfang/opt/anaconda3/envs/profolio/bin/python3 -m pip install --quiet pydantic pandas numpy requests python-dateutil pytest)",
+      "WebFetch(domain:etfcompass.ai)",
+      "Bash(rtk grep *)",
+      "Bash(/Users/gordonfang/opt/anaconda3/envs/profolio/bin/python3 -c \"import bs4; print\\(bs4.__version__\\)\")"
+    ]
+  }
+}
