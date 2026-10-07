@@ -6,6 +6,42 @@ Strategist Agent - 根據技術面規則生成買賣信號
 股票（要不要 BUY / HOLD / SELL、要不要因為訊號不穩定而觀望），把算好的技術
 指標和候選 SELL 類型當參考資料交給 LLM 判斷、寫理由；LLM 不可用或輸出沒過
 schema 驗證時，退回 generate_signal_for_stock() 這個純規則版本。
+
+【2026-09-28 換手率修正】用真實8天log重放驗證過（見
+agents/strategist_turnover_backtest.py，8天內SELL次數從32次降到18次）：
+- 超買偵測從「K > 90分位線」改用布林通道%B（見evaluate_overbought_sell()），
+  K是0-100的有界指標，強勢股一旦發動很容易長期貼著90分位線鈍化，布林通道
+  相對均價±標準差算，沒有這個天花板問題。判斷式進一步改成「曾經站上通道、
+  現在跌回通道內」才賣，不是「今天站上就賣」——強勢股常態性貼著上軌走
+  （walking the band），站上去是動能延續訊號，太早賣會錯過後面漲幅，真正
+  該賣的時機是突破失敗、價格縮回去的那一刻。
+- 「曾經站上通道」用持久化旗標 breakout_seen 記錄（見 HoldingInfo 的說明），
+  不是只比較「昨天vs今天」這一天的窗口——2026-09-28邊界案例修正：如果只看
+  相鄰兩天，大跌日gate關閉那天發生的穿透（今天跌回通道內）會被永久漏接，
+  因為gate重開後系統只會拿「新的昨天」跟「今天」比，看不到gate關閉那天
+  真正發生過的穿越。breakout_seen不管gate開不開，每天都要更新（見
+  build_stock_features()），才能跨過gate關閉的天數正確累積「有沒有站上過」
+  這個觀察，觸發後（訊號被消費掉）才清空。
+- 新增「倉位標籤」狀態機（POSITION_TAG_FULL / POSITION_TAG_HALF_HOLD）：
+  同一筆部位的超買理由只會觸發一次賣出，觸發後標籤變Half_Hold，之後同一個
+  理由不再重複觸發，直到整筆部位出清、重新進場才reset回Full。這是因為診斷
+  發現換手率的大宗來源不是「賣出後很快買回」，是「同一檔股票連續好幾天都被
+  判定超買，每天都再賣一次50%」。觸發後一樣會把標籤設成Half_Hold——
+  2026-09-28邊界案例修正：如果沒同步更新，一筆已經被趨勢反轉賣掉一半的
+  部位，股價反彈站上布林通道又跌回來時會被誤判成全新的Full部位，再被超買
+  規則砍一次剩25%，見generate_signal_by_rules()的說明。
+- 【2026-10-06修正】趨勢反轉（死叉）原本「觸發條件」故意不看position_tag
+  （理由是死叉每天都要重新判斷），但這個設計沒想到的後果是：只要MA20<MA60
+  連續好幾天沒解除，SELL_50_PERCENT會每天對「當天剩餘部位」再砍一次，
+  複利衰減下來幾天內就幾乎歸零——用軌道A真實資料驗證過，3檔持股被這樣
+  連續6天砍倉，帳面少賺約3,343萬元，其中台光電甚至是股價在漲的情況下被
+  砍到剩1%。修法：evaluate_trend_reverse_sell()現在SELL_50_PERCENT這一檔
+  也檢查position_tag，已經是Half_Hold就不再重複觸發；但KD也死叉的
+  SELL_100_PERCENT升級不受這個限制（那是新資訊帶來的風險升級，不是對同
+  一個理由的重複觸發）。
+- 新增最短持有天數（settings.MIN_HOLDING_DAYS_BEFORE_TECHNICAL_SELL）：
+  剛買進的部位，持有天數不夠就不執行超買/趨勢反轉這兩種技術性賣出（硬停損
+  不受影響），避免訊號還沒穩定就被洗掉。
 """
 
 import json
@@ -23,6 +59,9 @@ HARD_STOP_LOSS = "HARD_STOP_LOSS"
 OVERBOUGHT = "OVERBOUGHT"
 TREND_REVERSE = "TREND_REVERSE"
 
+POSITION_TAG_FULL = "Full"
+POSITION_TAG_HALF_HOLD = "Half_Hold"
+
 STRATEGIST_PROMPT_PATH = settings.PROMPTS_DIR / "strategist.txt"
 
 
@@ -32,7 +71,7 @@ def evaluate_buy_conditions(indicators: dict) -> dict:
     return {
         "golden_cross_strong": indicators["MA20"] > indicators["MA60"] * settings.MA_GOLDEN_CROSS_STRONG_RATIO,
         "bullish_momentum": indicators["K"] > indicators["D"],
-        "not_overbought": indicators["K"] < indicators["K_90_percentile"],
+        "not_overbought": indicators["bb_pct_b"] <= settings.BB_OVERBOUGHT_PCT_B_THRESHOLD,
     }
 
 
@@ -46,16 +85,45 @@ def evaluate_hard_stop_loss(pnl_pct: float) -> dict | None:
     return None
 
 
-def evaluate_overbought_sell(indicators: dict, is_held: bool) -> dict | None:
-    """類型 2 - 超買賣出：需已持股，K > 90分位線，賣 50%。"""
+def evaluate_overbought_sell(indicators: dict, is_held: bool, position_tag: str, breakout_seen: bool) -> dict | None:
+    """類型 2 - 超買賣出：需已持股、這筆部位還沒因為超買被trim過
+    （position_tag == Full）、持有期間曾經觀察到站上過布林通道上軌
+    （breakout_seen == True），而且現在跌回通道內，才觸發，賣 50%。
 
-    if is_held and indicators["K"] > indicators["K_90_percentile"]:
+    2026-09-28再修正：不是「今天站上通道就賣」——強勢股常態性貼著上軌走
+    （業界說法叫walking the band），站上去本身是動能延續訊號，太早賣會錯過
+    後面的漲幅；真正該賣的時機是突破失敗、價格縮回通道內的那一刻，才是
+    確認反轉，不是突破當下。已經是Half_Hold代表這個理由已經用過一次，不
+    重複觸發（見模組開頭的修正說明）。
+
+    breakout_seen 是持久化旗標（不是只比較昨天vs今天），才能跨過大跌日
+    gate關閉的天數正確累積「有沒有站上過通道」這個觀察，見模組開頭的邊界
+    案例修正說明。
+    """
+
+    crossed_back_inside = breakout_seen and indicators["bb_pct_b"] <= settings.BB_OVERBOUGHT_PCT_B_THRESHOLD
+    if is_held and position_tag == POSITION_TAG_FULL and crossed_back_inside:
         return {"execution": "SELL_50_PERCENT", "sell_amount": settings.SELL_HALF_POSITION_RATIO, "confidence": 0.70}
     return None
 
 
-def evaluate_trend_reverse_sell(indicators: dict, is_held: bool) -> dict | None:
-    """類型 3 - 趨勢反轉：MA 死叉先賣 50%，若 K 也死叉再賣 50%（等於全賣）。"""
+def evaluate_trend_reverse_sell(indicators: dict, is_held: bool, position_tag: str) -> dict | None:
+    """類型 3 - 趨勢反轉：MA 死叉先賣 50%，若 K 也死叉再賣 50%（等於全賣）。
+
+    2026-10-06修正（見對話中用軌道A真實資料量化出的bug）：MA死叉這個「觸發
+    條件」本身是持續性狀態（只要MA20<MA60沒解除，天天都成立），原本沒有檢查
+    position_tag，等於同一個死叉理由每天都能重新賣掉「當天剩餘部位」的50%，
+    連續幾天下來是複利衰減，會把一筆部位砍到幾乎歸零——即使股價本身在漲
+    （均線結構還沒轉強）也一樣被砍。實測3檔（文曄/藥華藥/台光電）連續6個
+    交易日被複利砍倉，帳面少賺約3,343萬元。
+
+    修法：SELL_50_PERCENT這一檔（第一次死叉的初始減碼）才檢查position_tag，
+    已經是Half_Hold（代表這個死叉理由已經用過一次）就不再重複砍——跟超買
+    規則現在的行為一致。SELL_100_PERCENT（K也死叉，確認全面反轉）**不**受
+    這個限制，因為那是新資訊（KD從沒死叉變成死叉），是合理的風險升級，不是
+    對同一個理由的重複觸發，而且部位整個出清後position_tag本來就不會再被
+    讀到。
+    """
 
     if not is_held:
         return None
@@ -65,6 +133,8 @@ def evaluate_trend_reverse_sell(indicators: dict, is_held: bool) -> dict | None:
     kd_also_reversed = indicators["K"] < indicators["D"]
     if kd_also_reversed:
         return {"execution": "SELL_100_PERCENT", "sell_amount": 1.0, "confidence": 0.65}
+    if position_tag == POSITION_TAG_HALF_HOLD:
+        return None
     return {"execution": "SELL_50_PERCENT", "sell_amount": settings.SELL_HALF_POSITION_RATIO, "confidence": 0.60}
 
 
@@ -82,6 +152,8 @@ def build_stock_features(
 
     is_held = holding is not None
     holding_days = holding["holding_days"] if holding else 0
+    position_tag = holding.get("position_tag", POSITION_TAG_FULL) if holding else POSITION_TAG_FULL
+    breakout_seen = holding.get("breakout_seen", False) if holding else False
     pnl_pct = 0.0
     if holding and holding["avg_cost"]:
         # order_sizing_close（前一日收盤價）：寫D-Plan當下（T-1晚上）能看到的最新價格，
@@ -89,14 +161,33 @@ def build_stock_features(
         # 當下用不到，見 utils/market_data.py 的欄位說明。
         pnl_pct = (indicators["order_sizing_close"] - holding["avg_cost"]) / holding["avg_cost"]
 
+    # breakout_seen 每天都要更新，不管技術性賣出閘門開不開（見模組開頭邊界
+    # 案例修正說明）——大跌日gate關閉那天如果股價正好站上通道，這個觀察還是
+    # 要記下來，等gate重開才不會漏接後續的「跌回通道內」確認訊號。
+    breakout_seen = breakout_seen or (indicators["bb_pct_b"] > settings.BB_OVERBOUGHT_PCT_B_THRESHOLD)
+
+    # 最短持有天數（見模組開頭2026-09-28修正說明）：剛買進、持有天數不夠的部位，
+    # 大跌日以外再加一種情況不檢查超買/趨勢反轉——跟大跌日一樣，都是「這兩種
+    # 技術性賣出候選整個不計算」，硬停損不受影響（呼叫端另外處理，不在這裡）。
+    technical_sell_blocked = is_large_decline_day or (
+        is_held and holding_days < settings.MIN_HOLDING_DAYS_BEFORE_TECHNICAL_SELL
+    )
+
     buy_conditions = evaluate_buy_conditions(indicators)
-    overbought_candidate = evaluate_overbought_sell(indicators, is_held) if not is_large_decline_day else None
-    trend_reverse_candidate = evaluate_trend_reverse_sell(indicators, is_held) if not is_large_decline_day else None
+    overbought_candidate = (
+        evaluate_overbought_sell(indicators, is_held, position_tag, breakout_seen)
+        if not technical_sell_blocked else None
+    )
+    trend_reverse_candidate = (
+        evaluate_trend_reverse_sell(indicators, is_held, position_tag) if not technical_sell_blocked else None
+    )
 
     return {
         "indicators": indicators,
         "is_held": is_held,
         "holding_days": holding_days,
+        "position_tag": position_tag,
+        "breakout_seen": breakout_seen,  # 已經套用今天的觀察，下游直接拿這個值當持久化基準
         "pnl_pct": round(pnl_pct, 4),
         "buy_conditions": buy_conditions,
         "buy_conditions_met_count": sum(buy_conditions.values()),
@@ -109,7 +200,7 @@ def _describe_conditions(indicators: dict, conditions: dict, met: bool) -> list[
     labels = {
         "golden_cross_strong": f"MA20 ({indicators['MA20']}) > MA60 ({indicators['MA60']}) x 1.01",
         "bullish_momentum": f"K ({indicators['K']}) > D ({indicators['D']})",
-        "not_overbought": f"K ({indicators['K']}) < 90分位 ({indicators['K_90_percentile']})",
+        "not_overbought": f"%B ({indicators['bb_pct_b']}) <= 布林通道上軌 (1.0)",
     }
     return [f"{labels[name]} {'✓' if met else '✗'}" for name, value in conditions.items() if value == met]
 
@@ -124,26 +215,56 @@ def generate_signal_by_rules(code: str, features: dict) -> dict:
 
     if features["overbought_sell_candidate"]:
         execution = features["overbought_sell_candidate"]
-        return _build_sell_result(holding_status, holding_days, OVERBOUGHT, execution, features["pnl_pct"], "（規則版）K 值超買且已持股")
+        # 超買賣出是「倉位標籤」狀態機唯一會把標籤從Full改成Half_Hold的地方
+        # （見模組開頭2026-09-28修正說明）——這裡才是真正觸發trim的事件，
+        # 不是每次評估都要改。breakout_seen在這裡也要清空：這次的「站上通道
+        # →跌回來」已經被拿來當理由賣出了，訊號消費完畢，不能繼續留著讓
+        # 下一輪又誤判成「還沒處理過的穿透」。
+        return _build_sell_result(
+            holding_status, holding_days, OVERBOUGHT, execution, features["pnl_pct"],
+            "（規則版）%B超買且已持股", POSITION_TAG_HALF_HOLD, breakout_seen=False,
+        )
 
     if features["trend_reverse_sell_candidate"]:
         execution = features["trend_reverse_sell_candidate"]
-        return _build_sell_result(holding_status, holding_days, TREND_REVERSE, execution, features["pnl_pct"], "（規則版）MA 死叉趨勢反轉")
+        # 2026-10-06修正：evaluate_trend_reverse_sell()現在會檢查position_tag，
+        # 已經是Half_Hold時SELL_50_PERCENT不會再被觸發（見該函式的說明），
+        # 這裡能走到的只會是「第一次死叉」或「KD也死叉的SELL_100_PERCENT
+        # 升級」，兩種情況都要把標籤設成Half_Hold——SELL_50_PERCENT是這個
+        # 死叉理由第一次用掉，之後股價反彈站上布林通道又跌回來時，不能被
+        # 超買規則誤判成「這是一筆全新的Full部位」再砍一次50%變成剩25%
+        # （見2026-09-28邊界案例修正）；SELL_100_PERCENT時部位整個出清、
+        # 標籤本來就不會再被讀到，設成Half_Hold沒有副作用。breakout_seen
+        # 跟趨勢反轉無關，原樣帶下去（不消費，不重置）。
+        return _build_sell_result(
+            holding_status, holding_days, TREND_REVERSE, execution, features["pnl_pct"],
+            "（規則版）MA 死叉趨勢反轉", POSITION_TAG_HALF_HOLD, breakout_seen=features["breakout_seen"],
+        )
 
     buy_conditions = features["buy_conditions"]
     confidence = classify_buy_confidence(buy_conditions)
+    is_held = features["is_held"]
     if all(buy_conditions.values()):
         action = BUY
         reasoning = f"（規則版）三項買入條件皆滿足，信心度 {confidence:.2f}"
+        # 新進場（原本沒持股）才重置成Full／清空breakout_seen；已持股的加碼
+        # 不動這兩個狀態，因為這筆部位本質上還是同一筆、不是全新進場（見
+        # 模組開頭說明）。
+        position_tag = POSITION_TAG_FULL if not is_held else features["position_tag"]
+        breakout_seen = False if not is_held else features["breakout_seen"]
     else:
         action = HOLD
         reasoning = f"（規則版）未同時滿足買入條件，維持觀望，信心度 {confidence:.2f}"
+        position_tag = features["position_tag"]
+        breakout_seen = features["breakout_seen"]
 
     return {
         "action": action,
         "confidence": confidence,
         "holding_status": holding_status,
         "holding_days": holding_days,
+        "position_tag": position_tag,
+        "breakout_seen": breakout_seen,
         "conditions_met": _describe_conditions(indicators, buy_conditions, met=True),
         "conditions_missing": _describe_conditions(indicators, buy_conditions, met=False),
         "reasoning": reasoning,
@@ -151,7 +272,10 @@ def generate_signal_by_rules(code: str, features: dict) -> dict:
     }
 
 
-def _build_sell_result(holding_status: str, holding_days: int, sell_type: str, execution: dict, pnl_pct: float, reasoning: str) -> dict:
+def _build_sell_result(
+    holding_status: str, holding_days: int, sell_type: str, execution: dict, pnl_pct: float,
+    reasoning: str, position_tag: str, breakout_seen: bool,
+) -> dict:
     return {
         "action": SELL,
         "confidence": execution["confidence"],
@@ -163,6 +287,8 @@ def _build_sell_result(holding_status: str, holding_days: int, sell_type: str, e
             "sell_amount": execution["sell_amount"],
             "hold_amount": round(1 - execution["sell_amount"], 2),
         },
+        "position_tag": position_tag,
+        "breakout_seen": breakout_seen,
         "pnl_pct": round(pnl_pct, 4),
         "reasoning": reasoning,
         "risk_notes": "停損/反轉訊號，優先處理",
@@ -195,6 +321,54 @@ def _ensure_position_action(signal: dict) -> dict:
     sell_amount = _sell_amount_from_execution(signal.get("execution", ""))
     signal = dict(signal)
     signal["position_action"] = {"sell_amount": sell_amount, "hold_amount": round(1 - sell_amount, 2)}
+    return signal
+
+
+def _ensure_position_tag(signal: dict, features: dict) -> dict:
+    """圍籬：跟 _ensure_position_action() 同一個道理，但補的是倉位標籤——
+    prompts/strategist.txt 沒有教 LLM 這個機制，LLM 決定的結果不會有
+    position_tag 欄位，沒補上的話 portfolio_writer.compute_next_holdings()
+    就沒依據能正確把標籤持久化到下一天。規則版 fallback 的
+    generate_signal_by_rules()／硬停損的 _build_sell_result() 都已經內建
+    這個欄位，這裡對它們是 no-op。
+
+    LLM 判斷SELL且sell_type是OVERBOUGHT或TREND_REVERSE都變Half_Hold（見
+    generate_signal_by_rules()的趨勢反轉分支說明——賣掉的部位不管理由是
+    超買還是死叉都已經不是原本的Full部位了，不標記的話之後會被超買規則
+    誤判成全新部位再砍一次）；BUY且原本沒持股（新進場）才重置成Full；其他
+    情況原樣帶入目前的標籤，不擅自改動。
+    """
+
+    if "position_tag" in signal:
+        return signal
+    signal = dict(signal)
+    if signal.get("action") == SELL and signal.get("sell_type") in (OVERBOUGHT, TREND_REVERSE):
+        signal["position_tag"] = POSITION_TAG_HALF_HOLD
+    elif signal.get("action") == BUY and not features.get("is_held", False):
+        signal["position_tag"] = POSITION_TAG_FULL
+    else:
+        signal["position_tag"] = features.get("position_tag", POSITION_TAG_FULL)
+    return signal
+
+
+def _ensure_breakout_seen(signal: dict, features: dict) -> dict:
+    """圍籬：跟 _ensure_position_tag() 同一個道理，補的是 breakout_seen
+    這個持久化旗標（見模組開頭邊界案例修正說明）。LLM決定SELL+OVERBOUGHT
+    時要清空（這次的穿透訊號已經被拿來當賣出理由，消費掉了）；BUY且原本
+    沒持股（新進場）也要清空；其他情況原樣帶入features裡「已經套用今天
+    觀察」的breakout_seen（build_stock_features()已經處理過每天都要更新
+    這件事，這裡不用再判斷一次）。
+    """
+
+    if "breakout_seen" in signal:
+        return signal
+    signal = dict(signal)
+    if signal.get("action") == SELL and signal.get("sell_type") == OVERBOUGHT:
+        signal["breakout_seen"] = False
+    elif signal.get("action") == BUY and not features.get("is_held", False):
+        signal["breakout_seen"] = False
+    else:
+        signal["breakout_seen"] = features.get("breakout_seen", False)
     return signal
 
 
@@ -260,6 +434,7 @@ class StrategistAgent(BaseAgent):
                 forced_decisions[code] = _build_sell_result(
                     holding_status, features["holding_days"], HARD_STOP_LOSS, hard_stop, features["pnl_pct"],
                     f"硬停損強制執行，損益 {features['pnl_pct']:+.1%}（系統規則，不經過 LLM 判斷）",
+                    features["position_tag"], features["breakout_seen"],  # 硬停損不影響這兩個狀態，原樣帶下去
                 )
             else:
                 stock_features[code] = features
@@ -284,8 +459,14 @@ class StrategistAgent(BaseAgent):
             llm_or_fallback_signals = {}
             decision_sources["strategist"] = "no_stocks_to_decide"
 
+        def _finalize_signal(code: str, signal: dict) -> dict:
+            features = stock_features.get(code, {})
+            signal = _ensure_position_tag(signal, features)
+            signal = _ensure_breakout_seen(signal, features)
+            return _ensure_position_action(signal)
+
         signal_analysis = {
-            code: _ensure_position_action(signal)
+            code: _finalize_signal(code, signal)
             for code, signal in {**forced_decisions, **llm_or_fallback_signals}.items()
         }
 

@@ -10,11 +10,15 @@ from agents.strategist import (
     build_stock_features,
     generate_signal_by_rules,
     _ensure_position_action,
+    _ensure_position_tag,
+    _ensure_breakout_seen,
     _sell_amount_from_execution,
     StrategistAgent,
     SELL,
     BUY,
     HOLD,
+    POSITION_TAG_FULL,
+    POSITION_TAG_HALF_HOLD,
 )
 
 
@@ -50,28 +54,103 @@ def test_str05_small_loss_does_not_trigger_stop_loss():
     assert evaluate_hard_stop_loss(0.05) is None
 
 
-# STR-06: 超買賣出：只有已經持有的股票才會觸發
+# STR-06: 超買賣出：只有已經持有、breakout_seen是True（曾經站上過通道）、
+# 現在跌回通道內、而且部位標籤是Full才會觸發（2026-09-28再改版，見
+# evaluate_overbought_sell()說明）
 def test_str06_overbought_sell_only_when_held():
-    indicators = make_indicators(close=100, ma20=100, ma60=100, k=95, d=80, k_90_percentile=90)
-    held_result = evaluate_overbought_sell(indicators, is_held=True)
-    not_held_result = evaluate_overbought_sell(indicators, is_held=False)
+    indicators = make_indicators(close=100, ma20=100, ma60=100, k=95, d=80, bb_pct_b=0.9)
+    held_result = evaluate_overbought_sell(indicators, is_held=True, position_tag=POSITION_TAG_FULL, breakout_seen=True)
+    not_held_result = evaluate_overbought_sell(indicators, is_held=False, position_tag=POSITION_TAG_FULL, breakout_seen=True)
     assert held_result is not None
     assert held_result["sell_amount"] == settings.SELL_HALF_POSITION_RATIO
     assert not_held_result is None
 
 
+# STR-06a: 今天還站在通道外（還沒跌回來），不觸發——強勢股貼著上軌走的期間不該被賣
+def test_str06a_overbought_sell_not_triggered_while_still_above_band():
+    indicators = make_indicators(close=100, ma20=100, ma60=100, k=95, d=80, bb_pct_b=1.1)
+    assert evaluate_overbought_sell(indicators, is_held=True, position_tag=POSITION_TAG_FULL, breakout_seen=True) is None
+
+
+# STR-06b: 從沒站上過通道（breakout_seen是False），今天在通道內，不算「跌回來」，不觸發
+def test_str06b_overbought_sell_not_triggered_without_prior_breakout():
+    indicators = make_indicators(close=100, ma20=100, ma60=100, k=95, d=80, bb_pct_b=0.6)
+    assert evaluate_overbought_sell(indicators, is_held=True, position_tag=POSITION_TAG_FULL, breakout_seen=False) is None
+
+
+# STR-06c: 倉位標籤是Half_Hold時，就算符合「跌回通道」條件也不重複觸發（見換手率修正說明）
+def test_str06c_overbought_sell_suppressed_when_already_half_hold():
+    indicators = make_indicators(close=100, ma20=100, ma60=100, k=95, d=80, bb_pct_b=0.9)
+    assert evaluate_overbought_sell(indicators, is_held=True, position_tag=POSITION_TAG_HALF_HOLD, breakout_seen=True) is None
+
+
+# STR-06d: 邊界案例（2026-09-28）：breakout_seen是持久化旗標，不是只比較
+# 「昨天vs今天」——就算大跌日gate把評估關掉，只要之前某一天真的站上過通道、
+# 而且到現在都還沒被消費掉，今天gate重開時跌回通道內一樣要能正確觸發。
+# 這裡直接模擬「holding裡已經記錄breakout_seen=True（來自更早之前某天的
+# 觀察，不是今天算出來的）」，驗證跨天記憶生效。
+def test_str06d_breakout_seen_persists_across_gated_days():
+    indicators = make_indicators(close=100, ma20=100, ma60=100, k=95, d=80, bb_pct_b=0.9)
+    holding = {"shares": 1000, "avg_cost": 100.0, "holding_days": 5,
+               "position_tag": POSITION_TAG_FULL, "breakout_seen": True}
+    features = build_stock_features("X", indicators, holding, is_large_decline_day=False)
+    assert features["overbought_sell_candidate"] is not None
+
+
+# STR-06e: 邊界案例（2026-09-28）：大跌日gate關閉時，breakout_seen的「觀察」
+# 還是要照常更新（不能因為gate關閉就連記錄都不做），不然gate重開後會漏接
+def test_str06e_breakout_seen_still_updates_on_large_decline_day():
+    indicators = make_indicators(close=100, ma20=100, ma60=100, k=95, d=80, bb_pct_b=1.3)  # 今天站上通道
+    holding = {"shares": 1000, "avg_cost": 100.0, "holding_days": 5,
+               "position_tag": POSITION_TAG_FULL, "breakout_seen": False}
+    features = build_stock_features("X", indicators, holding, is_large_decline_day=True)  # gate關閉
+    assert features["breakout_seen"] is True  # 觀察照常更新
+    assert features["overbought_sell_candidate"] is None  # 但gate關閉，今天不會真的觸發賣出
+
+
 # STR-07: 趨勢反轉：均線死叉+K線也死叉，全部賣出
 def test_str07_trend_reverse_full_dead_cross_sells_all():
     indicators = make_indicators(close=90, ma20=90, ma60=100, k=40, d=50)
-    result = evaluate_trend_reverse_sell(indicators, is_held=True)
+    result = evaluate_trend_reverse_sell(indicators, is_held=True, position_tag=POSITION_TAG_FULL)
     assert result["execution"] == "SELL_100_PERCENT"
 
 
 # STR-08: 趨勢反轉：只有均線死叉，K線還沒死叉，賣一半
 def test_str08_trend_reverse_ma_only_sells_half():
     indicators = make_indicators(close=90, ma20=90, ma60=100, k=60, d=50)
-    result = evaluate_trend_reverse_sell(indicators, is_held=True)
+    result = evaluate_trend_reverse_sell(indicators, is_held=True, position_tag=POSITION_TAG_FULL)
     assert result["execution"] == "SELL_50_PERCENT"
+
+
+# STR-08c（2026-10-06修正）：死叉已經砍過一次（Half_Hold），MA還是死叉、
+# K還沒死叉時，不該再重複賣——這是用軌道A真實資料驗證出的bug：沒有這個
+# 防護，同一筆部位會連續好幾天被複利砍半，幾天內幾乎歸零
+def test_str08c_trend_reverse_half_hold_blocks_repeat_fifty_percent_sell():
+    indicators = make_indicators(close=90, ma20=90, ma60=100, k=60, d=50)
+    result = evaluate_trend_reverse_sell(indicators, is_held=True, position_tag=POSITION_TAG_HALF_HOLD)
+    assert result is None
+
+
+# STR-08d：即使已經是Half_Hold，只要K也死叉（新資訊，風險升級），還是要
+# 允許全部賣出——這不是對同一個理由的重複觸發，不該被擋住
+def test_str08d_trend_reverse_full_dead_cross_still_fires_even_when_half_hold():
+    indicators = make_indicators(close=90, ma20=90, ma60=100, k=40, d=50)
+    result = evaluate_trend_reverse_sell(indicators, is_held=True, position_tag=POSITION_TAG_HALF_HOLD)
+    assert result["execution"] == "SELL_100_PERCENT"
+
+
+# STR-08b: 邊界案例（2026-09-28）：趨勢反轉賣一半後，position_tag也要同步變
+# Half_Hold，不然部位剩一半時，股價反彈站上布林通道又跌回來會被超買規則
+# 誤判成全新Full部位，再砍一次剩25%
+def test_str08b_trend_reverse_partial_sell_also_marks_half_hold():
+    indicators = make_indicators(close=90, ma20=90, ma60=100, k=60, d=50, bb_pct_b=0.5)
+    holding = {"shares": 1000, "avg_cost": 100.0, "holding_days": 5, "position_tag": POSITION_TAG_FULL}
+    features = build_stock_features("X", indicators, holding, is_large_decline_day=False)
+    signal = generate_signal_by_rules("X", features)
+    assert signal["action"] == SELL
+    assert signal["sell_type"] == "TREND_REVERSE"
+    assert signal["execution"] == "SELL_50_PERCENT"
+    assert signal["position_tag"] == POSITION_TAG_HALF_HOLD
 
 
 # STR-09: ★ AI判斷要賣出時，系統不能因為缺欄位而當機
@@ -128,3 +207,97 @@ def test_str14_partial_buy_conditions_holds():
     features = build_stock_features("X", indicators, holding=None, is_large_decline_day=False)
     signal = generate_signal_by_rules("X", features)
     assert signal["action"] == HOLD
+
+
+# STR-15: 買進條件的「不能超買」改用%B判斷（2026-09-28換手率修正）：
+# K值不高但%B已經站上通道上軌，一樣視為超買，不會生成BUY
+def test_str15_buy_conditions_not_overbought_uses_bbands():
+    indicators = make_indicators(close=100, ma20=102, ma60=100, k=60, d=50, bb_pct_b=1.1)
+    features = build_stock_features("X", indicators, holding=None, is_large_decline_day=False)
+    assert features["buy_conditions"]["not_overbought"] is False
+    signal = generate_signal_by_rules("X", features)
+    assert signal["action"] == HOLD
+
+
+# STR-16: 最短持有天數未滿，超買/趨勢反轉候選整個不計算（硬停損不受影響，另外處理）
+def test_str16_min_holding_days_suppresses_technical_sell_candidates():
+    # 同時符合「跌回通道內」的超買賣出跟死叉的趨勢反轉
+    indicators = make_indicators(close=90, ma20=90, ma60=100, k=95, d=99, bb_pct_b=0.9)
+    holding = {"shares": 1000, "avg_cost": 100.0, "holding_days": 1,
+               "position_tag": POSITION_TAG_FULL, "breakout_seen": True}
+    features = build_stock_features("X", indicators, holding, is_large_decline_day=False)
+    assert features["overbought_sell_candidate"] is None
+    assert features["trend_reverse_sell_candidate"] is None
+
+
+# STR-17: 持有天數足夠時，超買候選正常觸發
+def test_str17_min_holding_days_satisfied_allows_technical_sell():
+    indicators = make_indicators(close=90, ma20=90, ma60=100, k=95, d=99, bb_pct_b=0.9)
+    holding = {"shares": 1000, "avg_cost": 100.0, "holding_days": 3,
+               "position_tag": POSITION_TAG_FULL, "breakout_seen": True}
+    features = build_stock_features("X", indicators, holding, is_large_decline_day=False)
+    assert features["overbought_sell_candidate"] is not None
+
+
+# STR-18: 超買賣出觸發後，輸出的position_tag要變成Half_Hold、breakout_seen要
+# 清空（訊號已消費），供portfolio_writer持久化
+def test_str18_overbought_sell_result_sets_position_tag_half_hold():
+    indicators = make_indicators(close=100, ma20=100, ma60=100, k=95, d=80, bb_pct_b=0.9)
+    holding = {"shares": 1000, "avg_cost": 100.0, "holding_days": 5,
+               "position_tag": POSITION_TAG_FULL, "breakout_seen": True}
+    features = build_stock_features("X", indicators, holding, is_large_decline_day=False)
+    signal = generate_signal_by_rules("X", features)
+    assert signal["action"] == SELL
+    assert signal["sell_type"] == "OVERBOUGHT"
+    assert signal["position_tag"] == POSITION_TAG_HALF_HOLD
+    assert signal["breakout_seen"] is False  # 訊號已經被拿來當賣出理由，消費掉了
+
+
+# STR-19: 新進場（原本沒持股）的BUY，position_tag要重置成Full、breakout_seen重置成False
+def test_str19_new_entry_buy_resets_position_tag_to_full():
+    indicators = make_indicators(close=100, ma20=102, ma60=100, k=60, d=50, bb_pct_b=0.5)
+    features = build_stock_features("X", indicators, holding=None, is_large_decline_day=False)
+    signal = generate_signal_by_rules("X", features)
+    assert signal["action"] == BUY
+    assert signal["position_tag"] == POSITION_TAG_FULL
+    assert signal["breakout_seen"] is False
+
+
+# STR-20: _ensure_position_tag：LLM輸出沒有position_tag欄位時要補上，
+# SELL+OVERBOUGHT或TREND_REVERSE都補Half_Hold，其他情況原樣帶入features裡的舊標籤
+def test_str20_ensure_position_tag_backfills_llm_output():
+    llm_sell_signal = {"action": SELL, "sell_type": "OVERBOUGHT"}
+    fixed = _ensure_position_tag(llm_sell_signal, {"is_held": True, "position_tag": POSITION_TAG_FULL})
+    assert fixed["position_tag"] == POSITION_TAG_HALF_HOLD
+
+    llm_trend_reverse_signal = {"action": SELL, "sell_type": "TREND_REVERSE"}
+    fixed_trend = _ensure_position_tag(llm_trend_reverse_signal, {"is_held": True, "position_tag": POSITION_TAG_FULL})
+    assert fixed_trend["position_tag"] == POSITION_TAG_HALF_HOLD
+
+    llm_hold_signal = {"action": HOLD}
+    fixed_hold = _ensure_position_tag(llm_hold_signal, {"is_held": True, "position_tag": POSITION_TAG_HALF_HOLD})
+    assert fixed_hold["position_tag"] == POSITION_TAG_HALF_HOLD
+
+    already_tagged_signal = {"action": SELL, "sell_type": "OVERBOUGHT", "position_tag": POSITION_TAG_FULL}
+    unchanged = _ensure_position_tag(already_tagged_signal, {"is_held": True, "position_tag": POSITION_TAG_HALF_HOLD})
+    assert unchanged["position_tag"] == POSITION_TAG_FULL  # 已經有值就不覆蓋
+
+
+# STR-21: _ensure_breakout_seen：LLM輸出沒有breakout_seen欄位時要補上，
+# SELL+OVERBOUGHT或BUY新進場都清空成False，其他情況原樣帶入features裡的值
+def test_str21_ensure_breakout_seen_backfills_llm_output():
+    llm_sell_signal = {"action": SELL, "sell_type": "OVERBOUGHT"}
+    fixed = _ensure_breakout_seen(llm_sell_signal, {"is_held": True, "breakout_seen": True})
+    assert fixed["breakout_seen"] is False
+
+    llm_trend_reverse_signal = {"action": SELL, "sell_type": "TREND_REVERSE"}
+    fixed_trend = _ensure_breakout_seen(llm_trend_reverse_signal, {"is_held": True, "breakout_seen": True})
+    assert fixed_trend["breakout_seen"] is True  # 趨勢反轉跟breakout_seen無關，原樣帶下去
+
+    llm_new_entry_buy_signal = {"action": BUY}
+    fixed_buy = _ensure_breakout_seen(llm_new_entry_buy_signal, {"is_held": False, "breakout_seen": False})
+    assert fixed_buy["breakout_seen"] is False
+
+    already_set_signal = {"action": SELL, "sell_type": "OVERBOUGHT", "breakout_seen": True}
+    unchanged = _ensure_breakout_seen(already_set_signal, {"is_held": True, "breakout_seen": False})
+    assert unchanged["breakout_seen"] is True  # 已經有值就不覆蓋

@@ -23,6 +23,7 @@ import json
 
 from config import settings
 from agents.allocator import SELL, calculate_transaction_fee
+from agents.strategist import POSITION_TAG_FULL
 
 FALLBACK_TO_CASH = "FALLBACK_TO_CASH"
 
@@ -32,17 +33,34 @@ class PortfolioAlreadyRolledForwardError(Exception):
 
 
 def compute_next_holdings(
-    old_holdings: dict, allocation_plan: dict, market_data: dict, final_decision_status: str
+    old_holdings: dict,
+    allocation_plan: dict,
+    market_data: dict,
+    final_decision_status: str,
+    signal_analysis: dict | None = None,
 ) -> dict:
-    """算出今天執行完交易之後的新持倉（shares / avg_cost / holding_days）。
+    """算出今天執行完交易之後的新持倉（shares / avg_cost / holding_days / position_tag）。
 
     持有成本用加權平均法：只有「買進」會改變 avg_cost，賣出（不管部分或全部）
     不改變剩餘部位的成本基礎，只減少股數。
+
+    position_tag（2026-09-28新增，見agents/strategist.py換手率修正說明）：
+    新進場（原本沒持股）一律reset成Full；還在持有的部位優先採用Strategist
+    這一輪算出來的position_tag（已經處理過「超買trim過一次就變Half_Hold」
+    這個轉換邏輯，見generate_signal_by_rules()／_ensure_position_tag()）；
+    signal_analysis查不到才退回舊標籤或Full，這種情況理論上不該發生（每個
+    在allocation_plan裡的code都該經過Strategist判斷），只是防呆。
+
+    breakout_seen（2026-09-28再新增，處理邊界案例，見
+    utils/state_manager.py HoldingInfo 的說明）：持久化邏輯跟position_tag
+    完全對稱，新進場reset成False，還在持有的部位優先採用Strategist這一輪
+    算出來的值。
     """
 
     if final_decision_status == FALLBACK_TO_CASH:
         return {}
 
+    signal_analysis = signal_analysis or {}
     new_holdings: dict = {}
     for code, item in allocation_plan.items():
         target_shares = item["target_shares"]
@@ -62,10 +80,23 @@ def compute_next_holdings(
         else:
             new_avg_cost = old_avg_cost if old_shares > 0 else execution_price
 
+        if old_shares > 0:
+            position_tag = signal_analysis.get(code, {}).get(
+                "position_tag", old_position.get("position_tag", POSITION_TAG_FULL)
+            )
+            breakout_seen = signal_analysis.get(code, {}).get(
+                "breakout_seen", old_position.get("breakout_seen", False)
+            )
+        else:
+            position_tag = POSITION_TAG_FULL  # 新進場一律從Full開始
+            breakout_seen = False
+
         new_holdings[code] = {
             "shares": target_shares,
             "avg_cost": round(new_avg_cost, 2),
             "holding_days": old_position.get("holding_days", 0) + 1 if old_shares > 0 else 0,
+            "position_tag": position_tag,
+            "breakout_seen": breakout_seen,
         }
     return new_holdings
 
@@ -157,8 +188,9 @@ def roll_forward_portfolio(final_state: dict, force: bool = False) -> dict:
     allocation_summary = final_state["allocation_summary"]
     market_data = final_state["market_data"]
     status = final_state["final_decision"]["final_decision"]["status"]
+    signal_analysis = final_state.get("signal_analysis", {})
 
-    new_holdings = compute_next_holdings(old_holdings, allocation_plan, market_data, status)
+    new_holdings = compute_next_holdings(old_holdings, allocation_plan, market_data, status, signal_analysis)
     new_cash = compute_next_cash(old_cash, old_holdings, allocation_summary, market_data, status)
     new_account_value = compute_next_account_value(new_cash, new_holdings, market_data)
 

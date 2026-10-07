@@ -27,6 +27,7 @@ def make_indicators(
     d: float,
     k_90_percentile: float = 90.0,
     k_10_percentile: float = 10.0,
+    bb_pct_b: float = 0.5,
     recent_3day_change_pct: float = 0.0,
     average_price: float | None = None,
     order_sizing_close: float | None = None,
@@ -36,6 +37,12 @@ def make_indicators(
     order_sizing_close（前一日收盤價，算下單股數用）預設等於 close，需要測試「下單
     公式用前日收盤價、不是當日均價」這件事時，記得把 order_sizing_close 跟
     average_price 給不同的值，不然測試測不出基準用錯的回歸。
+
+    bb_pct_b（布林通道%B，2026-09-28新增）預設0.5（通道中段，明確不超買）。
+    超買賣出的「曾經站上通道」記憶現在存在 holding 的 breakout_seen 欄位
+    （見 agents/strategist.py evaluate_overbought_sell()），不是靠比較
+    indicators 裡的昨天/今天——測試超買賣出觸發情境時，記得在 holding dict
+    傳 breakout_seen=True，並讓這裡的 bb_pct_b<=1.0（今天跌回通道內）。
     """
 
     return {
@@ -47,6 +54,7 @@ def make_indicators(
         "D": d,
         "K_90_percentile": k_90_percentile,
         "K_10_percentile": k_10_percentile,
+        "bb_pct_b": bb_pct_b,
         "recent_3day_change_pct": recent_3day_change_pct,
         "average_price": average_price if average_price is not None else close,
     }

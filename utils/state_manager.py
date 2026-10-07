@@ -18,11 +18,27 @@ class HoldingInfo(TypedDict):
     spec 4.1 的 current_holdings 只寫 {stock_code: shares}，但 Strategist 的
     硬停損規則（strategist.txt 類型 1）需要「持股跌幅」，跌幅要靠買入成本
     才能算，所以這裡把每筆持股擴充成 shares + avg_cost + holding_days。
+
+    position_tag（2026-09-28新增，見agents/strategist.py換手率修正說明）：
+    "Full" 或 "Half_Hold"，記錄這筆部位有沒有已經因為超買被減碼過一次——
+    避免同一個超買理由對同一筆部位反覆觸發。讀取舊格式（沒有這個欄位）的
+    持倉快照時要用 .get("position_tag", "Full") 退回預設值，不能假設一定
+    存在。
+
+    breakout_seen（2026-09-28再新增，處理邊界案例）：持有期間有沒有觀察到
+    股價站上過布林通道上軌（%B > 1.0）的持久化旗標。超買賣出的觸發條件是
+    「曾經站上通道、現在跌回通道內」，這個旗標要「每天」更新（不管當天
+    Strategist的技術性賣出閘門開不開），不然大跌日gate關閉那天發生的穿透，
+    等gate重開後會因為只比較「昨天vs今天」而永久漏接（見
+    agents/strategist.py evaluate_overbought_sell() 的說明）。讀取舊格式
+    （沒有這個欄位）時用 .get("breakout_seen", False) 退回預設值。
     """
 
     shares: int
     avg_cost: float
     holding_days: int
+    position_tag: str
+    breakout_seen: bool
 
 
 class MarketCondition(TypedDict):
@@ -43,12 +59,17 @@ class PipelineState(TypedDict, total=False):
     current_holdings: dict  # {stock_code: HoldingInfo}
 
     # 市場數據
-    market_data: dict  # {stock_code: {MA20, MA60, K, D, K_90_percentile, K_10_percentile, close}}
+    market_data: dict  # {stock_code: {MA20, MA60, K, D, K_90_percentile, K_10_percentile, bb_pct_b, bb_pct_b_prev, close}}
     market_condition: MarketCondition
     candidate_pool: list  # 候選股池（含產業別）
     historical_return: dict  # {stock_code: {return_pct, trades}}，方案A報酬優先策略：選股排序、配置權重的依據
     active_etf_holdings: dict  # {etf_code: {stock_code: weight}}，主動型 ETF 前10大持股，供 Compliance Checker 算 Active Share
     overage_tracker: dict  # {stock_code: {"over_since": "YYYY-MM-DD"}}，單股超限5天寬限期的跨天追蹤紀錄
+
+    # 半導體 risk-off 防禦訊號（見 utils/macro_risk_signals.py 的模組說明）：
+    # {"active": bool, "sox_cumulative_return_pct": float | None, "raw_triggered": bool}
+    # Selector/Allocator 只讀 active，其餘欄位是給報告書/除錯用的佐證資訊。
+    semiconductor_risk_off: dict
 
     # Agent 輸出
     selected_stocks: list
@@ -99,6 +120,7 @@ def create_initial_state(
     historical_return: dict | None = None,
     active_etf_holdings: dict | None = None,
     overage_tracker: dict | None = None,
+    semiconductor_risk_off: dict | None = None,
 ) -> PipelineState:
     """建立一個全新的 pipeline 起始狀態。"""
 
@@ -115,6 +137,7 @@ def create_initial_state(
         historical_return=historical_return or {},
         active_etf_holdings=active_etf_holdings or {},
         overage_tracker=overage_tracker or {},
+        semiconductor_risk_off=semiconductor_risk_off or {"active": False, "sox_cumulative_return_pct": None, "raw_triggered": False},
         selected_stocks=[],
         stock_details={},
         selection_summary="",

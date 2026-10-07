@@ -75,6 +75,58 @@ def test_port06_new_purchase_starts_at_zero_holding_days():
     assert result["X"]["holding_days"] == 0
 
 
+# PORT-06b: 新進場的部位，position_tag一律從Full開始（2026-09-28新增）
+def test_port06b_new_purchase_starts_with_full_position_tag():
+    from agents.strategist import POSITION_TAG_FULL
+
+    market_data = {"X": make_indicators(close=100, ma20=100, ma60=100, k=50, d=50, average_price=100)}
+    allocation_plan = {"X": _plan(1000)}
+    result = compute_next_holdings({}, allocation_plan, market_data, "ACCEPT")
+    assert result["X"]["position_tag"] == POSITION_TAG_FULL
+
+
+# PORT-06c: 還在持有的部位，position_tag優先採用Strategist這一輪算出來的結果
+def test_port06c_held_position_carries_strategist_position_tag():
+    from agents.strategist import POSITION_TAG_FULL, POSITION_TAG_HALF_HOLD
+
+    old_holdings = {"X": {"shares": 1000, "avg_cost": 100.0, "holding_days": 5, "position_tag": POSITION_TAG_FULL}}
+    market_data = {"X": make_indicators(close=100, ma20=100, ma60=100, k=50, d=50, average_price=100)}
+    allocation_plan = {"X": _plan(500)}  # 超買賣掉一半
+    signal_analysis = {"X": {"action": "SELL", "sell_type": "OVERBOUGHT", "position_tag": POSITION_TAG_HALF_HOLD}}
+    result = compute_next_holdings(old_holdings, allocation_plan, market_data, "ACCEPT", signal_analysis)
+    assert result["X"]["position_tag"] == POSITION_TAG_HALF_HOLD
+
+
+# PORT-06d: signal_analysis查不到這檔股票時，退回舊的position_tag（防呆，理論上不該發生）
+def test_port06d_held_position_falls_back_to_old_position_tag_when_signal_missing():
+    from agents.strategist import POSITION_TAG_HALF_HOLD
+
+    old_holdings = {"X": {"shares": 1000, "avg_cost": 100.0, "holding_days": 5, "position_tag": POSITION_TAG_HALF_HOLD}}
+    market_data = {"X": make_indicators(close=100, ma20=100, ma60=100, k=50, d=50, average_price=100)}
+    allocation_plan = {"X": _plan(1000)}
+    result = compute_next_holdings(old_holdings, allocation_plan, market_data, "ACCEPT", signal_analysis={})
+    assert result["X"]["position_tag"] == POSITION_TAG_HALF_HOLD
+
+
+# PORT-06e: 新進場的部位，breakout_seen一律從False開始（2026-09-28邊界案例修正）
+def test_port06e_new_purchase_starts_with_breakout_seen_false():
+    market_data = {"X": make_indicators(close=100, ma20=100, ma60=100, k=50, d=50, average_price=100)}
+    allocation_plan = {"X": _plan(1000)}
+    result = compute_next_holdings({}, allocation_plan, market_data, "ACCEPT")
+    assert result["X"]["breakout_seen"] is False
+
+
+# PORT-06f: 還在持有的部位，breakout_seen優先採用Strategist這一輪算出來的結果
+# （持久化邏輯跟position_tag完全對稱，見PORT-06c）
+def test_port06f_held_position_carries_strategist_breakout_seen():
+    old_holdings = {"X": {"shares": 1000, "avg_cost": 100.0, "holding_days": 5, "breakout_seen": False}}
+    market_data = {"X": make_indicators(close=100, ma20=100, ma60=100, k=50, d=50, average_price=100, bb_pct_b=1.3)}
+    allocation_plan = {"X": _plan(1000)}  # 今天站上通道但還沒跌回來，繼續持有
+    signal_analysis = {"X": {"action": "HOLD", "breakout_seen": True}}
+    result = compute_next_holdings(old_holdings, allocation_plan, market_data, "ACCEPT", signal_analysis)
+    assert result["X"]["breakout_seen"] is True
+
+
 # PORT-07: 全部平倉（降級為現金）時，要用當天成交均價正確結算
 def test_port07_fallback_liquidation_uses_average_price_and_deducts_fees():
     old_holdings = {
