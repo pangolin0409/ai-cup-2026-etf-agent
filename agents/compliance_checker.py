@@ -4,15 +4,21 @@ Compliance Checker Agent - 確保配置方案符合競賽規則，支持反饋�
 原本 6 項檢查完全依照 prompts/compliance_checker.txt 轉譯，2026-09-25 再加上第 7 項
 single_stock_overage（見下方說明），現在共 7 項。
 
-檢查 5️⃣（Active Share）已改用真實資料：投組前 10 大持股，對每一檔目前市面上
-流通的主動型 ETF（data/active_etf_top10_holdings.json，22 檔，人工抓取自
-etfcompass.ai）的前 10 大持股，用競賽官方公式算 Active Share =
-1/2 × Σ |Wi(投資組合) − Wi(Benchmark)|，只要有任何一檔低於 20%
-（settings.ACTIVE_SHARE_MINIMUM_RATIO）就判定違規，不是之前那種
+檢查 5️⃣（Active Share）已改用真實資料：投組前 N 大持股（N見
+settings.ACTIVE_ETF_HOLDINGS_TOP_N），對每一檔目前市面上流通的主動型 ETF
+（data/active_etf_holdings.json，由 update_active_etf_holdings.py 每天自動
+更新，見該檔案說明）的前 N 大持股，用競賽官方公式算 Active Share =
+1/2 × Σ |Wi(投資組合) − Wi(Benchmark)|，只要有任何一檔低於
+settings.ACTIVE_SHARE_MINIMUM_RATIO 就判定違規，不是之前那種
 「沒資料就跳過」的假通過。
 
+【2026-10-07官方規則更新，比賽辦法1005更新版】比較範圍從前10大改成前15大、
+門檻從20%改成15%——data/active_etf_holdings.json 原本卡死在人工抓的前10大
+沒有更新機制，已經換成每天自動抓取、可以抓到前15大的版本（見
+update_active_etf_holdings.py）。
+
 【2026-09-25 補上精確反饋】check_active_share() 違規時，除了 PASS/FAIL，還會
-算出「投組前10大」裡跟最差那檔 ETF 重疊最深的幾檔股票（overlap_codes，依該
+算出「投組前N大」裡跟最差那檔 ETF 重疊最深的幾檔股票（overlap_codes，依該
 ETF 的權重由高到低排序）——這些是把 Active Share 拉低最多的元凶：我們的權重
 跟 ETF 的權重差距越小，對 Active Share 公式（0.5×Σ|差距|）的貢獻就越小。
 build_feedback_to_allocator() 據此組出 active_share_adjustment，指示 Allocator
@@ -121,7 +127,7 @@ def check_stock_range(allocation_plan: dict, candidate_pool: list[dict]) -> dict
     }
 
 
-def _top_n_by_allocation(allocation_plan: dict, n: int = 10) -> dict[str, float]:
+def _top_n_by_allocation(allocation_plan: dict, n: int = settings.ACTIVE_ETF_HOLDINGS_TOP_N) -> dict[str, float]:
     """回傳配置比例前 N 大的 {股票代碼: final_allocation}。"""
 
     ranked_codes = sorted(
@@ -130,21 +136,21 @@ def _top_n_by_allocation(allocation_plan: dict, n: int = 10) -> dict[str, float]
     return {code: allocation_plan[code]["final_allocation"] for code in ranked_codes}
 
 
-def _calculate_active_share(portfolio_top10: dict[str, float], etf_top10: dict[str, float]) -> float:
+def _calculate_active_share(portfolio_top_n: dict[str, float], etf_top_n: dict[str, float]) -> float:
     """Active Share = 1/2 × Σ |Wi(投資組合) − Wi(Benchmark)|（競賽官方公式）。
 
-    算在兩邊前10大持股的聯集上，只有一邊有的股票視對方權重為 0。
+    算在兩邊前N大持股的聯集上，只有一邊有的股票視對方權重為 0。
     權重用「占整個投組/整支基金的實際比例」，不做重新正規化 —— 因為我們只有
-    前10大這個子集的資料（不是完整持股），"1 - Σ min(...)" 這個常見捷徑公式
+    前N大這個子集的資料（不是完整持股），"1 - Σ min(...)" 這個常見捷徑公式
     只有在雙方權重各自加總到 1 時才等於這個標準公式，這裡不成立，
     所以直接照公式字面算絕對值差，不能抄捷徑。
 
-    越接近 0 代表跟該 ETF 前10大持股越像（越不主動）；越接近 1 代表差異越大。
+    越接近 0 代表跟該 ETF 前N大持股越像（越不主動）；越接近 1 代表差異越大。
     """
 
-    all_codes = set(portfolio_top10) | set(etf_top10)
+    all_codes = set(portfolio_top_n) | set(etf_top_n)
     weight_difference_sum = sum(
-        abs(portfolio_top10.get(c, 0.0) - etf_top10.get(c, 0.0)) for c in all_codes
+        abs(portfolio_top_n.get(c, 0.0) - etf_top_n.get(c, 0.0)) for c in all_codes
     )
     return round(0.5 * weight_difference_sum, 4)
 
@@ -152,10 +158,10 @@ def _calculate_active_share(portfolio_top10: dict[str, float], etf_top10: dict[s
 def check_active_share(allocation_plan: dict, active_etf_holdings: dict) -> dict:
     """檢查 5️⃣：Active Share（主動投資比率）。
 
-    投組前 10 大持股，跟「每一檔」目前市面上流通的主動型 ETF 前 10 大持股相比，
-    Active Share 都不能低於 20%（settings.ACTIVE_SHARE_MINIMUM_RATIO）。
-    只要有任何一檔 ETF 算出來低於門檻，就判定違規（見
-    data/active_etf_top10_holdings.json 的資料來源與更新方式）。
+    投組前 N 大持股（N見settings.ACTIVE_ETF_HOLDINGS_TOP_N），跟「每一檔」
+    目前市面上流通的主動型 ETF 前 N 大持股相比，Active Share 都不能低於
+    settings.ACTIVE_SHARE_MINIMUM_RATIO。只要有任何一檔 ETF 算出來低於門檻，
+    就判定違規（見 data/active_etf_holdings.json 的資料來源與更新方式）。
     """
 
     if not active_etf_holdings:
@@ -165,11 +171,11 @@ def check_active_share(allocation_plan: dict, active_etf_holdings: dict) -> dict
             "message": "缺少 active_etf_holdings 資料，Active Share 規則無法驗證，視為未通過",
         }
 
-    portfolio_top10 = _top_n_by_allocation(allocation_plan)
+    portfolio_top_n = _top_n_by_allocation(allocation_plan)
 
     active_share_by_etf = {
-        etf_code: _calculate_active_share(portfolio_top10, etf_top10)
-        for etf_code, etf_top10 in active_etf_holdings.items()
+        etf_code: _calculate_active_share(portfolio_top_n, etf_top_n)
+        for etf_code, etf_top_n in active_etf_holdings.items()
     }
     worst_etf_code = min(active_share_by_etf, key=active_share_by_etf.get)
     worst_active_share = active_share_by_etf[worst_etf_code]
@@ -182,18 +188,18 @@ def check_active_share(allocation_plan: dict, active_etf_holdings: dict) -> dict
         "status": status,
     }
     if status == "FAIL":
-        worst_etf_top10 = active_etf_holdings[worst_etf_code]
-        # 「投組前10大」裡，worst_etf也重壓的那幾檔——這些是我們的權重跟ETF權重
+        worst_etf_top_n = active_etf_holdings[worst_etf_code]
+        # 「投組前N大」裡，worst_etf也重壓的那幾檔——這些是我們的權重跟ETF權重
         # 最接近、對 Σ|差距| 貢獻最小的元凶，依 ETF 權重由高到低排，只取前
         # ACTIVE_SHARE_ADJUSTMENT_MAX_STOCKS 檔，避免單輪反饋動太多股票。
         overlap_codes = sorted(
-            (code for code in portfolio_top10 if code in worst_etf_top10),
-            key=lambda code: worst_etf_top10[code],
+            (code for code in portfolio_top_n if code in worst_etf_top_n),
+            key=lambda code: worst_etf_top_n[code],
             reverse=True,
         )[: settings.ACTIVE_SHARE_ADJUSTMENT_MAX_STOCKS]
         result["overlap_codes"] = overlap_codes
         result["message"] = (
-            f"投組前10大持股與主動型ETF {worst_etf_code} 的 Active Share 僅 "
+            f"投組前{settings.ACTIVE_ETF_HOLDINGS_TOP_N}大持股與主動型ETF {worst_etf_code} 的 Active Share 僅 "
             f"{worst_active_share:.1%}，低於 {settings.ACTIVE_SHARE_MINIMUM_RATIO:.0%} 下限"
         )
     return result

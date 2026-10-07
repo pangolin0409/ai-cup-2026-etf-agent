@@ -13,6 +13,8 @@ import sys
 from datetime import date as date_cls
 
 from config import settings
+from agents.allocator import AllocatorAgent
+from agents.selector import SelectorAgent
 from orchestrator import build_orchestrator
 from utils.active_share_streak import (
     check_active_share_streak_progress,
@@ -22,8 +24,10 @@ from utils.active_share_streak import (
 )
 from utils.dplan_writer import DPlanValidationError, build_dplan, now_taipei_iso, validate_dplan, write_dplan
 from utils.logger import PipelineLogger
+from utils.macro_risk_signals import evaluate_semiconductor_risk_off, load_risk_off_state, save_risk_off_state
 from utils.market_data import MarketDataLoader
 from utils.portfolio_writer import roll_forward_portfolio
+from update_active_etf_holdings import update_active_etf_holdings
 from utils.single_stock_overage import load_overage_tracker, save_overage_tracker
 from utils.state_manager import create_initial_state
 from utils.submission_tracker import check_submission_progress
@@ -82,10 +86,31 @@ def _run_and_log_each_step(graph, initial_state: dict, logger: PipelineLogger) -
     return current_state
 
 
-def run_pipeline(date: str, force_rollover: bool = False) -> tuple[dict, str, str, str]:
+def run_pipeline(
+    date: str,
+    force_rollover: bool = False,
+    selector_agent: SelectorAgent | None = None,
+    allocator_agent: AllocatorAgent | None = None,
+    candidate_pool_override: list[dict] | None = None,
+) -> tuple[dict, str, str, str]:
     """執行一次完整 pipeline，回傳 (最終 state, 日誌路徑, 報告書路徑, D-Plan路徑)。
 
     D-Plan路徑：驗證沒過（或 TEAM_ID 沒設定）時是空字串，不代表 pipeline 本身失敗。
+
+    selector_agent：預設 None 時走正式的Layer3流程；軌道二B組（見
+    run_shadow_b.py）、乾淨雙軌（見 run_dual_track.py）會傳入注入了自訂候選
+    來源的 SelectorAgent。
+
+    allocator_agent：預設 None 時讀真實的layer2_candidates.csv當配置權重
+    來源；乾淨雙軌需要一併注入自己重建的Layer2分數來源，不然候選股大部分
+    會因為「查無Layer2分數」被配0%權重、建不了倉（見
+    agents/allocator.py AllocatorAgent.__init__ 的說明）。
+
+    candidate_pool_override：預設 None 時讀 data/candidate_pool.json（真實
+    候選池）。軌道二乾淨雙軌用自己重建的候選名單，如果不覆蓋這個參數，
+    load_market_data_node() 只會抓到「今天真實候選池」的市場數據，重建出來
+    的候選股如果不在那份清單裡就會查無資料被排除——見run_dual_track.py的
+    說明。
     """
 
     run_started_at = now_taipei_iso()
@@ -94,10 +119,13 @@ def run_pipeline(date: str, force_rollover: bool = False) -> tuple[dict, str, st
 
     loader = MarketDataLoader()
     portfolio = loader.load_current_holdings()
-    candidate_pool = loader.load_candidate_pool()
+    candidate_pool = candidate_pool_override if candidate_pool_override is not None else loader.load_candidate_pool()
     historical_return = loader.load_historical_return()
-    active_etf_holdings = loader.load_active_etf_top10_holdings()
+    active_etf_holdings = loader.load_active_etf_holdings()
     overage_tracker = load_overage_tracker()
+
+    risk_off_state = load_risk_off_state()
+    risk_off_evaluation = evaluate_semiconductor_risk_off(date, risk_off_state)
 
     initial_state = create_initial_state(
         date=date,
@@ -108,9 +136,14 @@ def run_pipeline(date: str, force_rollover: bool = False) -> tuple[dict, str, st
         historical_return=historical_return,
         active_etf_holdings=active_etf_holdings,
         overage_tracker=overage_tracker,
+        semiconductor_risk_off={
+            "active": risk_off_evaluation["active"],
+            "sox_cumulative_return_pct": risk_off_evaluation["sox_cumulative_return_pct"],
+            "raw_triggered": risk_off_evaluation["raw_triggered"],
+        },
     )
 
-    graph = build_orchestrator()
+    graph = build_orchestrator(selector_agent, allocator_agent)
     final_state = _run_and_log_each_step(graph, initial_state, logger)
 
     for error in final_state.get("errors", []):
@@ -146,6 +179,7 @@ def run_pipeline(date: str, force_rollover: bool = False) -> tuple[dict, str, st
     # 不在 compliance_checker.py 裡面寫——同一天可能因為重試被呼叫好幾次，只有最後
     # 真正的執行結果才該落地。
     save_overage_tracker(final_state.get("overage_tracker", overage_tracker))
+    save_risk_off_state(risk_off_evaluation["updated_state"])
 
     logger.log_final_decision(final_decision_status, str(report_path))
     log_path = logger.save_daily_log(date)
@@ -169,6 +203,14 @@ def main() -> int:
             file=sys.stderr,
         )
         return 1
+
+    # 每天執行前先自動更新主動型ETF持股資料（見update_active_etf_holdings.py
+    # 的模組說明）——失敗（網路問題、網站改版）只印警告、沿用舊資料，不能讓
+    # Active Share資料抓不到就連累當天的D-Plan整個繳不出去。
+    try:
+        update_active_etf_holdings()
+    except Exception as exc:  # noqa: BLE001 - 這支只是輔助更新，失敗不能擋住當天主流程
+        print(f"[main.py] 主動型ETF持股更新失敗，沿用現有資料：{exc}", file=sys.stderr)
 
     try:
         final_state, log_path, report_path, dplan_path = run_pipeline(

@@ -60,7 +60,7 @@ class MarketDataLoader:
 
         Returns:
             單一股票的技術指標 dict：MA20、MA60、K、D、K_90_percentile、K_10_percentile、
-            close、order_sizing_close。
+            bb_pct_b、close、order_sizing_close。
         """
 
         target_date = date_cls.fromisoformat(date)
@@ -94,6 +94,19 @@ class MarketDataLoader:
             settings.OVERSOLD_PERCENTILE
         )
 
+        # 布林通道%B（2026-09-28新增）：K值有0-100的天花板，強勢股一旦發動
+        # 很容易長期貼著90分位線鈍化，同一部位連續好幾天都被判定超買（見
+        # config/settings.py MIN_HOLDING_DAYS_BEFORE_TECHNICAL_SELL 旁的說明、
+        # agents/strategist_turnover_backtest.py 的驗證）。布林通道用「收盤價
+        # 相對N日均價±標準差」的相對位置算超買，沒有K值這種有界指標的鈍化
+        # 問題。%B = (收盤價-下軌) / (上軌-下軌)：0=貼下軌，1=貼上軌，>1=已經
+        # 站上上軌。
+        bb_middle = close_price.rolling(window=settings.BB_WINDOW).mean()
+        bb_std = close_price.rolling(window=settings.BB_WINDOW).std()
+        bb_upper = bb_middle + settings.BB_STD_MULTIPLIER * bb_std
+        bb_lower = bb_middle - settings.BB_STD_MULTIPLIER * bb_std
+        bb_pct_b = (close_price - bb_lower) / (bb_upper - bb_lower)
+
         latest = -1
         order_sizing_close = float(close_price.iloc[latest])
 
@@ -109,6 +122,7 @@ class MarketDataLoader:
             "D": round(float(d_line.iloc[latest]), 2),
             "K_90_percentile": round(float(k_90_percentile.iloc[latest]), 2),
             "K_10_percentile": round(float(k_10_percentile.iloc[latest]), 2),
+            "bb_pct_b": round(float(bb_pct_b.iloc[latest]), 4),
             "recent_3day_change_pct": MarketDataLoader._recent_trend_pct(close_price),
         }
 
@@ -270,18 +284,19 @@ class MarketDataLoader:
             }
         return self._historical_return_cache
 
-    def load_active_etf_top10_holdings(self) -> dict:
-        """讀取台灣目前市面上流通的主動型 ETF 前 10 大持股權重，供 Compliance
-        Checker 計算 Active Share（主動投資比率）使用。
+    def load_active_etf_holdings(self) -> dict:
+        """讀取台灣目前市面上流通的主動型 ETF 前 N 大持股權重（N見
+        settings.ACTIVE_ETF_HOLDINGS_TOP_N），供 Compliance Checker 計算
+        Active Share（主動投資比率）使用。
 
         Returns:
-            {etf_code: {code: weight, ...}}，只含前 10 大持股的權重（不是完整持股）。
+            {etf_code: {code: weight, ...}}，只含前 N 大持股的權重（不是完整持股）。
         """
 
         if self._active_etf_holdings_cache is None:
-            with open(settings.ACTIVE_ETF_TOP10_HOLDINGS_PATH, encoding="utf-8") as f:
+            with open(settings.ACTIVE_ETF_HOLDINGS_PATH, encoding="utf-8") as f:
                 raw_data = json.load(f)
             self._active_etf_holdings_cache = {
-                etf_code: etf_info["top10_holdings"] for etf_code, etf_info in raw_data["etfs"].items()
+                etf_code: etf_info["top_holdings"] for etf_code, etf_info in raw_data["etfs"].items()
             }
         return self._active_etf_holdings_cache

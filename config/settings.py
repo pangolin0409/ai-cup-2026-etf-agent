@@ -66,16 +66,35 @@ PROMPTS_DIR = PROJECT_ROOT / "prompts"
 # reports/test 底下，彼此完全獨立，可以重複跑、跑任意日期都不影響真實資料。
 # CANDIDATE_POOL_PATH 等「唯讀參考資料」故意不跟著換——那些是 stock_selection
 # 算好的候選池，測試模式下也該讀到同一份，不需要另外複製一份。
+#
+# SHADOW_B_MODE=true（2026-09-29新增，軌道二用）：跟TEST_MODE同一個機制，
+# 換到 data/shadow_b、logs/shadow_b、reports/shadow_b 底下——B組是「跳過
+# Layer3、只用Layer2排序」的平行實驗持倉（見run_shadow_b.py、
+# agents/selector.py 的 build_layer2_only_selection()），用真實市場資料跑，
+# 不是像TEST_MODE那樣的練習期回放，所以獨立一個旗標，不是TEST_MODE的子情境。
+#
+# DUAL_TRACK_SUBDIR（2026-09-29再新增，軌道二「乾淨雙軌」用，見
+# run_dual_track.py）：比SHADOW_B_MODE更通用，直接給任意子目錄名稱（例如
+# "dual_a"/"dual_b"），不是只有一個固定的shadow_b——乾淨雙軌實驗需要兩個
+# 都是「從頭重建、不是複製自真實持倉」的獨立軌道，各自要有自己的子目錄，
+# 用同一個布林旗標(SHADOW_B_MODE)區分不了兩個。三者理論上不該同時開，
+# 優先權：DUAL_TRACK_SUBDIR > SHADOW_B_MODE > TEST_MODE。
+# utils/submission_tracker.py 故意不吃這裡的 REPORTS_DIR（見該檔案模組
+# 說明），這些實驗性軌道都不會被誤判成官方繳交。
 TEST_MODE = os.getenv("TEST_MODE", "false").lower() == "true"
-_DATA_DIR_ACTIVE = DATA_DIR / "test" if TEST_MODE else DATA_DIR
-LOGS_DIR = (PROJECT_ROOT / "logs" / "test") if TEST_MODE else LOGS_DIR
-REPORTS_DIR = (PROJECT_ROOT / "reports" / "test") if TEST_MODE else REPORTS_DIR
+SHADOW_B_MODE = os.getenv("SHADOW_B_MODE", "false").lower() == "true"
+DUAL_TRACK_SUBDIR = os.getenv("DUAL_TRACK_SUBDIR", "")
+_ACTIVE_SUBDIR = DUAL_TRACK_SUBDIR or ("shadow_b" if SHADOW_B_MODE else ("test" if TEST_MODE else None))
+_DATA_DIR_ACTIVE = (DATA_DIR / _ACTIVE_SUBDIR) if _ACTIVE_SUBDIR else DATA_DIR
+LOGS_DIR = (PROJECT_ROOT / "logs" / _ACTIVE_SUBDIR) if _ACTIVE_SUBDIR else LOGS_DIR
+REPORTS_DIR = (PROJECT_ROOT / "reports" / _ACTIVE_SUBDIR) if _ACTIVE_SUBDIR else REPORTS_DIR
 
 HISTORICAL_RETURN_PATH = DATA_DIR / "historical_return.json"
 CANDIDATE_POOL_PATH = DATA_DIR / "candidate_pool.json"
 CURRENT_PORTFOLIO_PATH = _DATA_DIR_ACTIVE / "current_portfolio.json"
 PORTFOLIO_HISTORY_DIR = _DATA_DIR_ACTIVE / "portfolio_history"  # 每日持倉快照存檔，供事後查核/回測用
-ACTIVE_ETF_TOP10_HOLDINGS_PATH = DATA_DIR / "active_etf_top10_holdings.json"
+ACTIVE_ETF_HOLDINGS_PATH = DATA_DIR / "active_etf_holdings.json"
+ACTIVE_ETF_HOLDINGS_TOP_N = 15  # 見update_active_etf_holdings.py、agents/compliance_checker.py的Active Share比較範圍
 
 # 單股超限5天寬限期追蹤（比賽辦法第六節第(十三)點註3）：股價波動（不是加碼）造成單股
 # 持股比例超過10%/25%上限時，有5個交易日可以自行減碼，第6個交易日還超標才算違規。
@@ -111,6 +130,32 @@ OFFICIAL_STOCK_LIST_PATH = OFFICIAL_DOC_DIR / "stock_150_list.csv"  # 主辦方�
 
 
 # ---------------------------------------------------------------------------
+# 半導體 risk-off 防禦機制（2026-10-04定案，見對話中的驗證過程：
+# utils/macro_risk_signals.py 的模組說明）
+# ---------------------------------------------------------------------------
+# 訊號本身用「近5天費半累積報酬」判斷，不是單日報酬——單日雜訊太重，實測
+# 90%以上的單日觸發隔天就恢復，冷卻機制接在單日訊號後面完全沒用（撐不出
+# 連續平靜天數，反而卡死在防禦模式）。改用5天累積報酬後，訊號才有真正的
+# 持續性（實測平均每次觸發自然持續約3天），門檻-3%、至少持有2天是從歷史
+# 回測網格搜尋抓出來的中段保守值，不是網格邊緣的「最佳」值——同一份5年
+# 歷史資料驗證過訊號存在、又拿來校準參數，數字方向可信但magnitude會比
+# 實際上線樂觀，保守值是刻意的選擇。
+SOX_LOOKBACK_WINDOW_DAYS = 5
+SOX_CUMULATIVE_DECLINE_THRESHOLD_PCT = -3.0
+SOX_RISK_OFF_MIN_HOLD_DAYS = 2
+MACRO_RISK_OFF_STATE_PATH = _DATA_DIR_ACTIVE / "macro_risk_off_state.json"
+
+# 中華電/台灣大/遠傳——150檔候選池裡「通信網路業」分類下，sector_sub明確標註
+# 「低Beta防禦」的電信運營商，跟同產業分類下的網通/光通訊元件股（智邦、聯亞
+# 等，貼著AI資本支出景氣循環走）行為完全相反，只能用個股白名單，不能用
+# sector_main或sector_sub整個分類去篩。
+TELECOM_DEFENSIVE_WHITELIST = ["2412", "3045", "4904"]
+SEMICONDUCTOR_SECTOR_NAME = "半導體業"
+SEMICONDUCTOR_RISK_OFF_SCORE_MULTIPLIER = 0.5  # 半導體類股的配置分數打五折
+TELECOM_DEFENSIVE_MINIMUM_WEIGHT_PCT = 0.05  # 電信三雄保底拿到的配置比例（從半導體打五折釋出的資金裡撥）
+
+
+# ---------------------------------------------------------------------------
 # 技術指標參數（對應 prompts/selector.txt、strategist.txt）
 # ---------------------------------------------------------------------------
 MA_SHORT_WINDOW = 20  # 短期均線天數
@@ -129,6 +174,20 @@ LARGE_MARKET_DECLINE_PCT = -0.03  # 大盤跌幅超過此值視為「大跌日�
 # 停損規則（strategist.txt 類型 1 - 硬停損）
 HARD_STOP_LOSS_PARTIAL_TRIGGER_PCT = -0.05  # 跌幅超過 -5% 觸發，賣 50%
 HARD_STOP_LOSS_FULL_TRIGGER_PCT = -0.07  # 跌幅超過 -7% 觸發，全賣
+
+# 【2026-09-28 換手率修正】用真實8天log重放驗證過（見agents/strategist_
+# turnover_backtest.py）：換手率過高的大宗來源不是「賣出後很快買回」，是
+# 「同一檔股票連續好幾天都被判定超買，每天都再賣一次50%」——K值是0-100的
+# 有界指標，強勢股一旦發動很容易長期貼著90分位線鈍化，導致超買訊號對同一
+# 部位反覆觸發。修正雙管齊下：① 超買偵測改用布林通道%B（沒有K值那種天花板
+# 鈍化問題）② 用「倉位標籤」狀態機讓同一部位的超買理由只觸發一次，直到整個
+# 出清重新進場才解鎖。額外加最短持有天數，避免剛買進就被技術性賣出訊號洗掉。
+# 用同一份8天真實資料驗證：現狀規則8天內SELL 32次，三項合併後降到18次。
+MIN_HOLDING_DAYS_BEFORE_TECHNICAL_SELL = 3  # 持有未滿此天數，超買/趨勢反轉賣出先不執行（硬停損不受影響）
+
+BB_WINDOW = 20  # 布林通道天數，跟 MA_SHORT_WINDOW 同一個窗口方便對照
+BB_STD_MULTIPLIER = 2.0  # 布林通道標準差倍數（業界慣例）
+BB_OVERBOUGHT_PCT_B_THRESHOLD = 1.0  # %B（收盤價相對通道的位置）> 此值，代表收盤價已站上通道上軌，視為超買
 
 
 # ---------------------------------------------------------------------------
@@ -189,13 +248,23 @@ MAX_RISK_CHECK_RETRIES = 2  # Risk Checker 反饋 Allocator 的最大次數
 CASH_RATIO_MAX = 0.25  # 官方硬規則：現金部位必須 < 投組淨值 25%，沒有官方下限
 ROUNDING_TOLERANCE = 0.001  # 舍入誤差容許值（< 0.1%）
 
-# Active Share（主動投資比率）：投組前 10 大持股，跟「每一檔」目前市面上流通的
-# 主動型 ETF 前 10 大持股相比，Active Share 都不能低於這個值（競賽官方硬規則）。
+# Active Share（主動投資比率）：投組前 ACTIVE_ETF_HOLDINGS_TOP_N 大持股，
+# 跟「每一檔」目前市面上流通的主動型 ETF 前 ACTIVE_ETF_HOLDINGS_TOP_N 大持股
+# 相比，Active Share 都不能低於這個值（競賽官方硬規則）。
 # 官方公式：Active Share = 1/2 × Σ |Wi(投資組合) − Wi(Benchmark)|，
-# 算在兩邊前10大持股的聯集上，權重用占整個投組/基金的實際比例（不重新正規化）。
+# 算在兩邊前N大持股的聯集上，權重用占整個投組/基金的實際比例（不重新正規化）。
 # 越低代表跟那檔 ETF 持股越像。任何一檔 ETF 算出來低於此門檻就算違規。
-# 主動型 ETF 清單與前10大持股權重見 data/active_etf_top10_holdings.json。
-ACTIVE_SHARE_MINIMUM_RATIO = 0.20
+# 主動型 ETF 清單與持股權重見 data/active_etf_holdings.json。
+#
+# 【2026-10-07官方規則更新，比賽辦法1005更新版】主辦方考量主動式ETF持股多
+# 集中大型權值股/特定產業，比較前10大易誤判，宣布改成「比較前15大持股，
+# Active Share低於15%才算違規」——門檻改成0.15，比較範圍改成
+# ACTIVE_ETF_HOLDINGS_TOP_N=15。原本data/active_etf_top10_holdings.json是
+# 2026-09-19人工抓的、卡死在前10大沒有更新機制，已經換成
+# update_active_etf_holdings.py自動抓wantgoo.com的完整持股清單（見該檔案
+# 說明），可以抓到前15大甚至更多，不再受限於「只能比前10大」，main.py每天
+# 執行時會自動呼叫更新，也可以獨立執行。
+ACTIVE_SHARE_MINIMUM_RATIO = 0.15
 
 # Active Share 違規時的精確反饋（2026-09-25 補上，取代原本「沒有具體調整指令」
 # 的已知缺口）：優先降低「投組前10大」裡跟最差那檔ETF重疊最深的持股權重，

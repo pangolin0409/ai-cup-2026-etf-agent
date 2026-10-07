@@ -234,12 +234,19 @@ def _stub_out_tracker_disk_io(monkeypatch, main_module) -> None:
     CLI流程本身（週末/休市日擋不擋得住），不是這兩個追蹤器的邏輯（那些已經有
     test_warning_tracker.py / test_active_share_streak.py 專門測），所以直接
     stub掉，不讓它們真的碰硬碟。
+
+    2026-10-07新增：main_module.main() 現在在 run_pipeline 之前還會呼叫
+    update_active_etf_holdings()，那支會真的連網打wantgoo.com（見
+    update_active_etf_holdings.py）——這裡同樣不是要測那支程式本身（已經是
+    獨立模組，之後會有自己的測試），只是測main()的CLI流程，一併stub掉，
+    不然pytest會變成要連網才能跑完，而且每次執行都要等30檔ETF的真實請求。
     """
 
     monkeypatch.setattr(main_module, "load_warning_log", lambda: [])
     monkeypatch.setattr(main_module, "save_warning_log", lambda log: None)
     monkeypatch.setattr(main_module, "load_active_share_streak", lambda: {"consecutive_fail_days": 0, "last_date": None})
     monkeypatch.setattr(main_module, "save_active_share_streak", lambda streak: None)
+    monkeypatch.setattr(main_module, "update_active_etf_holdings", lambda: None)
 
 
 # INTG-09: ★ 週末（非交易日）不能悄悄跑出錯誤結果，要直接拒絕執行

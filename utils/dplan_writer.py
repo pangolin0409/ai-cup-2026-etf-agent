@@ -65,7 +65,7 @@ def _file_mtime_iso(path: Path) -> str:
 
 def _read_active_etf_as_of_date() -> str:
     try:
-        with open(settings.ACTIVE_ETF_TOP10_HOLDINGS_PATH, encoding="utf-8") as f:
+        with open(settings.ACTIVE_ETF_HOLDINGS_PATH, encoding="utf-8") as f:
             return json.load(f).get("as_of_date", "")
     except (OSError, json.JSONDecodeError):
         return ""
@@ -103,8 +103,8 @@ def build_sources(date: str) -> list[dict]:
         {
             "source_id": "S3",
             "authority": "fininst",
-            "name": "主動型 ETF 前 10 大持股權重（內部彙整，非即時，定期人工更新）",
-            "url": "data/active_etf_top10_holdings.json",
+            "name": "主動型 ETF 前 N 大持股權重（內部彙整，每日自動更新，見 update_active_etf_holdings.py）",
+            "url": "data/active_etf_holdings.json",
             "content_as_of": _iso_at_taipei(etf_as_of_date, "00:00:00"),
             "fetched_at": now_taipei_iso(),
         },
