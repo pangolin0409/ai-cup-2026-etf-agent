@@ -25,6 +25,8 @@ data/warning_log.json
 data/active_share_streak.json
 data/single_stock_overage_tracker.json
 data/test/
+data/dual_a/
+data/dual_b/
 
 # stock_selection/ 每週跑 Layer1-3 產生的候選池/中間結果
 stock_selection/output/
