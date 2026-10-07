@@ -105,13 +105,23 @@ def decide_after_compliance(state: PipelineState) -> str:
 # ---------------------------------------------------------------------------
 
 
-def build_orchestrator():
+def build_orchestrator(selector_agent: SelectorAgent | None = None, allocator_agent: AllocatorAgent | None = None):
+    """selector_agent 預設 None 時用正式的Layer3流程；軌道二B組（見
+    agents/selector.py 的說明）傳入注入了 build_layer2_only_selection /
+    build_layer2_only_backfill_ranking 的 SelectorAgent 實例。
+
+    allocator_agent 預設 None 時讀真實的 layer2_candidates.csv 當配置權重
+    來源；軌道二乾淨雙軌（見 run_dual_track.py、agents/allocator.py 的
+    AllocatorAgent.__init__ 說明）需要注入自己重建的Layer2分數來源，不然
+    候選股大部分會因為「查無Layer2分數」被配0%權重、建不了倉。
+    """
+
     graph = StateGraph(PipelineState)
 
     graph.add_node("load_market_data", load_market_data_node)
-    graph.add_node("selector", SelectorAgent())
+    graph.add_node("selector", selector_agent or SelectorAgent())
     graph.add_node("strategist", StrategistAgent())
-    graph.add_node("allocator", AllocatorAgent())
+    graph.add_node("allocator", allocator_agent or AllocatorAgent())
     graph.add_node("risk_checker", RiskCheckerAgent())
     graph.add_node("compliance_checker", ComplianceCheckerAgent())
     graph.add_node("meta_agent", MetaAgent())

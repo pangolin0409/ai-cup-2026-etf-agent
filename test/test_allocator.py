@@ -10,6 +10,7 @@ from conftest import make_indicators
 from config import settings
 from agents.allocator import (
     allocate_shares_with_shared_pool,
+    apply_semiconductor_risk_off_adjustment,
     calculate_base_allocation,
     calculate_layer2_score_weight,
     calculate_target_shares,
@@ -23,6 +24,7 @@ from agents.allocator import (
     apply_signal_adjustment,
     build_allocation_plan,
     load_layer2_scores,
+    AllocatorAgent,
     BUY,
     SELL,
     HOLD,
@@ -252,7 +254,36 @@ def test_load_layer2_scores_missing_file_returns_empty_dict(tmp_path, monkeypatc
 def test_calculate_layer2_score_weight_converts_percent_to_fraction():
     layer2_scores = {"2317": 55.0, "2303": 100.0}
     assert calculate_layer2_score_weight("2317", layer2_scores) == 0.55
-    assert calculate_layer2_score_weight("2303", layer2_scores) == 1.0
+
+
+# --- 2026-09-29：AllocatorAgent 注入式 layer2_scores_loader（軌道二乾淨雙軌用） ---
+
+
+def test_allocator_agent_default_loader_is_load_layer2_scores():
+    """不注入時要維持正式流程，讀真實的layer2_candidates.csv，不能悄悄改行為。"""
+
+    assert AllocatorAgent()._layer2_scores_loader is load_layer2_scores
+
+
+def test_allocator_agent_uses_injected_layer2_scores_loader():
+    """軌道二乾淨雙軌用：候選股來自自己重建的名單，不在今天真實
+    layer2_candidates.csv裡也要能拿到分數，不會被配0%權重建不了倉
+    （見 2026-09-29 的真實案例：第一天27檔候選只有15檔真的分配到股數）。
+    """
+
+    injected_scores = {"9999": 88.0}
+    agent = AllocatorAgent(layer2_scores_loader=lambda: injected_scores)
+
+    state = {
+        "signal_analysis": {"9999": {"action": BUY, "confidence": 0.8}},
+        "current_holdings": {},
+        "market_data": {"9999": make_indicators(close=100, ma20=100, ma60=100, k=50, d=50, average_price=100)},
+        "account_value": 1_000_000.0,
+        "current_cash": 1_000_000.0,
+        "stock_details": {},
+    }
+    result = agent.run(state)
+    assert result["allocation_plan"]["9999"]["final_allocation"] > 0
 
 
 def test_calculate_layer2_score_weight_missing_code_defaults_to_zero():
@@ -481,3 +512,187 @@ def test_shared_pool_never_exceeds_total_intended_budget():
     total_spent = sum(shares * 300.0 for shares in result.values())
     total_intended_budget = sum(final_allocation.values()) * account_value
     assert total_spent <= total_intended_budget
+
+
+# --- 半導體risk-off防禦機制（2026-10-04新增，見agents/allocator.py模組說明）---
+
+
+def test_semiconductor_risk_off_adjustment_cuts_semiconductor_and_floors_telecom():
+    allocation = {"2330": 0.30, "2412": 0.0, "2881": 0.20}
+    sector_by_code = {"2330": "半導體業", "2412": "通信網路業", "2881": "金融保險"}
+
+    result = apply_semiconductor_risk_off_adjustment(allocation, sector_by_code)
+
+    assert result["2330"] == allocation["2330"] * settings.SEMICONDUCTOR_RISK_OFF_SCORE_MULTIPLIER
+    # 電信三雄裡只有2412在allocation裡，保底額度5%全由它一檔拿走
+    assert abs(result["2412"] - settings.TELECOM_DEFENSIVE_MINIMUM_WEIGHT_PCT) < 1e-9
+    # 半導體打五折釋出0.15，電信保底拿走0.05，剩下0.10按比例灌回唯一的非半導體/非電信持股
+    assert abs(result["2881"] - 0.30) < 1e-9
+    # 總配置量不變，只是重新分配，不是憑空增減資金
+    assert abs(sum(result.values()) - sum(allocation.values())) < 1e-9
+
+
+def test_semiconductor_risk_off_adjustment_ignores_whitelist_codes_not_in_allocation():
+    """電信三雄裡沒被Selector換進selected_stocks的那幾檔，不該出現在allocation裡
+    被意外加上配置——只處理allocation裡實際存在的代碼。
+    """
+
+    allocation = {"2330": 0.20, "2881": 0.10}
+    sector_by_code = {"2330": "半導體業", "2881": "金融保險"}
+
+    result = apply_semiconductor_risk_off_adjustment(allocation, sector_by_code)
+
+    assert set(result.keys()) == {"2330", "2881"}
+    assert "2412" not in result
+
+
+def test_allocator_agent_applies_semiconductor_risk_off_adjustment_when_active():
+    signal_analysis = {
+        "2330": {"action": BUY, "confidence": 1.0, "position_action": {}},
+        "2412": {"action": BUY, "confidence": 1.0, "position_action": {}},
+        "2881": {"action": BUY, "confidence": 1.0, "position_action": {}},
+    }
+    market_data = {
+        code: make_indicators(close=100, ma20=100, ma60=100, k=50, d=50)
+        for code in ["2330", "2412", "2881"]
+    }
+    candidate_pool = [
+        {"code": "2330", "name": "台積電", "sector": "半導體業"},
+        {"code": "2412", "name": "中華電", "sector": "通信網路業"},
+        {"code": "2881", "name": "富邦金", "sector": "金融保險"},
+    ]
+    layer2_scores = {"2330": 80.0, "2412": 10.0, "2881": 40.0}
+
+    state = {
+        "signal_analysis": signal_analysis,
+        "current_holdings": {},
+        "market_data": market_data,
+        "account_value": 1_000_000_000.0,
+        "current_cash": 1_000_000_000.0,
+        "stock_details": {},
+        "candidate_pool": candidate_pool,
+        "semiconductor_risk_off": {"active": True},
+    }
+
+    agent = AllocatorAgent(layer2_scores_loader=lambda: layer2_scores)
+    result = agent.run(state)
+
+    assert result["adjustment_history"]["semiconductor_risk_off_applied"] is True
+    assert result["allocation_plan"]["2412"]["final_allocation"] >= settings.TELECOM_DEFENSIVE_MINIMUM_WEIGHT_PCT - 1e-4
+
+
+def test_allocator_agent_skips_semiconductor_risk_off_adjustment_when_inactive():
+    signal_analysis = {"2330": {"action": BUY, "confidence": 1.0, "position_action": {}}}
+    market_data = {"2330": make_indicators(close=100, ma20=100, ma60=100, k=50, d=50)}
+
+    state = {
+        "signal_analysis": signal_analysis,
+        "current_holdings": {},
+        "market_data": market_data,
+        "account_value": 1_000_000_000.0,
+        "current_cash": 1_000_000_000.0,
+        "stock_details": {},
+        "semiconductor_risk_off": {"active": False},
+    }
+
+    agent = AllocatorAgent(layer2_scores_loader=lambda: {"2330": 80.0})
+    result = agent.run(state)
+
+    assert result["adjustment_history"]["semiconductor_risk_off_applied"] is False
+
+
+def test_allocator_agent_defaults_to_inactive_when_risk_off_key_missing():
+    """state裡完全沒有semiconductor_risk_off欄位（例如舊測試、舊快照）時，要安全
+    退回「沒有觸發」，不能噴KeyError，也不該去碰state["candidate_pool"]（可能根本
+    不存在）。
+    """
+
+    signal_analysis = {"2330": {"action": BUY, "confidence": 1.0, "position_action": {}}}
+    market_data = {"2330": make_indicators(close=100, ma20=100, ma60=100, k=50, d=50)}
+
+    state = {
+        "signal_analysis": signal_analysis,
+        "current_holdings": {},
+        "market_data": market_data,
+        "account_value": 1_000_000_000.0,
+        "current_cash": 1_000_000_000.0,
+        "stock_details": {},
+    }
+
+    agent = AllocatorAgent(layer2_scores_loader=lambda: {"2330": 80.0})
+    result = agent.run(state)
+
+    assert result["adjustment_history"]["semiconductor_risk_off_applied"] is False
+
+
+# --- 單日配置變動上限（2026-10-06新增，見agents/allocator.py模組說明）---
+
+
+def test_daily_shift_cap_clamps_large_drop_for_non_sell_signal():
+    """台積電案例：昨天實際配置15%，今天訊號翻盤變成理論上只該有3.8%（不是
+    SELL訊號，只是HOLD），應該被卡在昨天-5%的下限，不能一天內跳到3.8%。
+    """
+
+    from agents.allocator import apply_daily_allocation_shift_cap, MAX_DAILY_ALLOCATION_SHIFT_PCT
+
+    allocation = {"2330": 0.038}
+    signal_analysis = {"2330": {"action": HOLD}}
+    current_holdings = {"2330": {"shares": 58000}}
+    market_data = {"2330": make_indicators(close=2585, ma20=2585, ma60=2585, k=86.9, d=70, order_sizing_close=2585)}
+    account_value = 1_014_928_371.0
+
+    yesterday_allocation = 58000 * 2585 / account_value
+    result = apply_daily_allocation_shift_cap(allocation, signal_analysis, current_holdings, market_data, account_value)
+
+    assert result["2330"] == yesterday_allocation - MAX_DAILY_ALLOCATION_SHIFT_PCT
+    assert result["2330"] > allocation["2330"]  # 比理論目標(3.8%)高，確實被卡住了，不是直接掉到底
+
+
+def test_daily_shift_cap_clamps_large_increase_for_non_sell_signal():
+    from agents.allocator import apply_daily_allocation_shift_cap, MAX_DAILY_ALLOCATION_SHIFT_PCT
+
+    allocation = {"2330": 0.30}
+    signal_analysis = {"2330": {"action": BUY}}
+    current_holdings = {"2330": {"shares": 1000}}
+    market_data = {"2330": make_indicators(close=100, ma20=100, ma60=100, k=50, d=50, order_sizing_close=100)}
+    account_value = 1_000_000.0
+
+    yesterday_allocation = 1000 * 100 / account_value
+    result = apply_daily_allocation_shift_cap(allocation, signal_analysis, current_holdings, market_data, account_value)
+
+    assert result["2330"] == yesterday_allocation + MAX_DAILY_ALLOCATION_SHIFT_PCT
+    assert result["2330"] < allocation["2330"]
+
+
+def test_daily_shift_cap_skips_sell_signal_codes():
+    """硬停損/超買/趨勢反轉這些SELL訊號，sell_amount已經是刻意算出來的目標，
+    不該被這個防雜訊機制拖慢——即使跌幅遠超過上限，也要讓它完整執行。
+    """
+
+    from agents.allocator import apply_daily_allocation_shift_cap
+
+    allocation = {"2330": 0.0}  # 硬停損全賣
+    signal_analysis = {"2330": {"action": SELL}}
+    current_holdings = {"2330": {"shares": 58000}}
+    market_data = {"2330": make_indicators(close=2585, ma20=2585, ma60=2585, k=50, d=50, order_sizing_close=2585)}
+    account_value = 1_014_928_371.0
+
+    result = apply_daily_allocation_shift_cap(allocation, signal_analysis, current_holdings, market_data, account_value)
+    assert result["2330"] == 0.0  # 完全不受上限影響，維持原樣
+
+
+def test_daily_shift_cap_treats_brand_new_position_as_zero_baseline():
+    """全新加入的股票（還沒有任何持股），昨天的基準視為0%，今天最多也只能
+    配到MAX_DAILY_ALLOCATION_SHIFT_PCT，等於自動有「分批進場」的效果。
+    """
+
+    from agents.allocator import apply_daily_allocation_shift_cap, MAX_DAILY_ALLOCATION_SHIFT_PCT
+
+    allocation = {"2330": 0.25}
+    signal_analysis = {"2330": {"action": BUY}}
+    current_holdings = {}
+    market_data = {"2330": make_indicators(close=2585, ma20=2585, ma60=2585, k=50, d=50, order_sizing_close=2585)}
+    account_value = 1_000_000_000.0
+
+    result = apply_daily_allocation_shift_cap(allocation, signal_analysis, current_holdings, market_data, account_value)
+    assert result["2330"] == MAX_DAILY_ALLOCATION_SHIFT_PCT

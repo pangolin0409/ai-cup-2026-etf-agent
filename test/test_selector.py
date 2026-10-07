@@ -7,6 +7,7 @@ Selector 每日流程（Layer3輸出讀取、當日安全閥、候補遞補）�
 SEL-09 後面，不佔用 SEL 編號（不屬於原始 01_selector.txt 規格書涵蓋範圍）。
 """
 
+import csv
 import json
 
 from conftest import make_indicators
@@ -15,7 +16,10 @@ from config import settings
 from agents.selector import (
     SelectorAgent,
     apply_daily_avoidance_check,
+    apply_semiconductor_risk_off_swap,
     backfill_from_stage2_ranking,
+    build_layer2_only_backfill_ranking,
+    build_layer2_only_selection,
     calculate_crowdedness,
     calculate_credibility_weighted_return,
     is_excluded_by_avoidance_rules,
@@ -280,3 +284,165 @@ def test_selector_agent_backfills_from_full_stage2_pool_including_former_crowded
 
     assert "2330" in result["selected_stocks"]
     assert len(result["selected_stocks"]) == target_min
+
+
+# --- 軌道二B組（2026-09-29新增）：跳過Layer3，只用Layer2排序 ---
+
+
+def _write_layer2_candidates_fixture(tmp_path, monkeypatch, ranked_codes: list[str]) -> None:
+    path = tmp_path / "layer2_candidates.csv"
+    with open(path, "w", newline="", encoding="utf-8-sig") as f:
+        writer = csv.DictWriter(f, fieldnames=["rank", "code"])
+        writer.writeheader()
+        for i, code in enumerate(ranked_codes, start=1):
+            writer.writerow({"rank": i, "code": code})
+    monkeypatch.setattr(settings, "LAYER2_CANDIDATES_PATH", path)
+
+
+def test_build_layer2_only_selection_takes_top_n_by_rank(tmp_path, monkeypatch):
+    ranked_codes = [f"C{i}" for i in range(40)]
+    _write_layer2_candidates_fixture(tmp_path, monkeypatch, ranked_codes)
+
+    result = build_layer2_only_selection()
+    assert result["selected_codes"] == ranked_codes[: settings.SELECTOR_TARGET_MAX]
+
+
+def test_build_layer2_only_backfill_ranking_returns_full_ranked_list(tmp_path, monkeypatch):
+    ranked_codes = [f"C{i}" for i in range(40)]
+    _write_layer2_candidates_fixture(tmp_path, monkeypatch, ranked_codes)
+
+    assert build_layer2_only_backfill_ranking() == ranked_codes
+
+
+def test_selector_agent_injected_layer2_only_loaders_skip_layer3_entirely(tmp_path, monkeypatch):
+    """B組用注入的loader時，完全不該碰Layer3的檔案——把Layer3路徑指到不存在
+    的檔案，驗證SelectorAgent還是能正常跑完（沒有嘗試讀取它）。
+    """
+
+    target_min = settings.SELECTOR_TARGET_MIN
+    ranked_codes = [f"C{i}" for i in range(40)]
+    _write_layer2_candidates_fixture(tmp_path, monkeypatch, ranked_codes)
+    monkeypatch.setattr(settings, "LAYER3_FINAL_SELECTION_PATH", tmp_path / "does_not_exist.json")
+    monkeypatch.setattr(settings, "LAYER3_STAGE2_RESULT_PATH", tmp_path / "also_does_not_exist.json")
+
+    market_data = {code: make_indicators(close=100, ma20=100, ma60=100, k=50, d=50) for code in ranked_codes}
+    state = {"market_data": market_data, "decision_sources": {}}
+
+    agent = SelectorAgent(
+        selection_loader=build_layer2_only_selection,
+        backfill_ranking_loader=build_layer2_only_backfill_ranking,
+    )
+    result = agent.run(state)
+
+    assert result["selected_stocks"] == ranked_codes[: settings.SELECTOR_TARGET_MAX]
+    assert result["decision_sources"]["selector"] == "deterministic_layer2_only"
+    assert len(result["selected_stocks"]) >= target_min
+
+
+def test_selector_agent_layer2_only_backfills_from_layer2_ranking_not_layer3(tmp_path, monkeypatch):
+    """B組跌破下限時要從Layer2的完整排序遞補，不是Layer3 Stage2排序。"""
+
+    target_min = settings.SELECTOR_TARGET_MIN
+    ranked_codes = [f"C{i}" for i in range(target_min)] + [f"D{i}" for i in range(5)]
+    _write_layer2_candidates_fixture(tmp_path, monkeypatch, ranked_codes)
+    monkeypatch.setattr(settings, "SELECTOR_TARGET_MAX", target_min)  # 讓主名單剛好等於下限，方便測試遞補
+    monkeypatch.setattr(settings, "LAYER3_STAGE2_RESULT_PATH", tmp_path / "does_not_exist.json")
+
+    market_data = {code: make_indicators(close=100, ma20=100, ma60=100, k=50, d=50) for code in ranked_codes}
+    market_data["C0"] = make_indicators(close=100, ma20=100, ma60=100, k=95, d=80, k_90_percentile=90)  # 超買踢掉
+
+    state = {"market_data": market_data, "decision_sources": {}}
+    agent = SelectorAgent(
+        selection_loader=build_layer2_only_selection,
+        backfill_ranking_loader=build_layer2_only_backfill_ranking,
+    )
+    result = agent.run(state)
+
+    assert "C0" not in result["selected_stocks"]
+    assert "D0" in result["selected_stocks"]  # 從Layer2完整排序遞補進來
+    assert len(result["selected_stocks"]) == target_min
+
+
+# --- 半導體risk-off防禦換股（2026-10-04新增，見agents/selector.py模組說明）---
+
+
+def test_apply_semiconductor_risk_off_swap_replaces_weakest_semiconductor_first():
+    selected = ["2330", "3034", "2881"]
+    candidate_pool = [
+        {"code": "2330", "name": "台積電", "sector": "半導體業"},
+        {"code": "3034", "name": "聯詠", "sector": "半導體業"},
+        {"code": "2881", "name": "富邦金", "sector": "金融保險"},
+    ]
+    # stage2排序由好到壞：2330最好，2881中間，3034最差——3034該最先被換出
+    stage2_ranked_codes = ["2330", "2881", "3034"]
+
+    result = apply_semiconductor_risk_off_swap(selected, candidate_pool, stage2_ranked_codes)
+
+    assert "3034" in result["swapped_out"]
+    assert "2330" in result["swapped_out"]  # 兩檔半導體都被換掉（缺3檔電信，但只有2檔半導體可換）
+    assert set(result["swapped_in"]) == {"2412", "3045"}
+    assert result["swapped_out"].index("3034") < result["swapped_out"].index("2330")  # 最弱的先換
+    assert "2881" in result["selected"]  # 非半導體持股不受影響
+    assert len(result["selected"]) == len(selected)  # 總檔數不變
+
+
+def test_apply_semiconductor_risk_off_swap_noop_when_telecom_already_selected():
+    selected = ["2412", "3045", "4904", "2881"]
+    candidate_pool = [{"code": "2881", "name": "富邦金", "sector": "金融保險"}]
+
+    result = apply_semiconductor_risk_off_swap(selected, candidate_pool, selected)
+
+    assert result == {"selected": selected, "swapped_out": [], "swapped_in": []}
+
+
+def test_apply_semiconductor_risk_off_swap_stops_when_no_semiconductor_to_remove():
+    """選股清單裡沒有半導體持股可以換時，電信三雄不會被硬塞進去撐爆檔數。"""
+
+    selected = ["2881", "2887"]
+    candidate_pool = [
+        {"code": "2881", "name": "富邦金", "sector": "金融保險"},
+        {"code": "2887", "name": "台新金", "sector": "金融保險"},
+    ]
+
+    result = apply_semiconductor_risk_off_swap(selected, candidate_pool, selected)
+
+    assert result == {"selected": selected, "swapped_out": [], "swapped_in": []}
+
+
+def test_selector_agent_applies_risk_off_swap_when_active(tmp_path, monkeypatch):
+    target_min = settings.SELECTOR_TARGET_MIN
+    generic_codes = [f"C{i}" for i in range(target_min - 1)]
+    primary_codes = generic_codes + ["2330"]  # 2330是半導體，排在stage2排序最後（最弱）
+    _write_layer3_fixture(tmp_path, monkeypatch, selected_codes=primary_codes, stage2_codes=primary_codes)
+
+    market_data = {code: make_indicators(close=100, ma20=100, ma60=100, k=50, d=50) for code in primary_codes}
+    candidate_pool = [{"code": "2330", "name": "台積電", "sector": "半導體業"}]
+
+    state = {
+        "market_data": market_data,
+        "decision_sources": {},
+        "candidate_pool": candidate_pool,
+        "semiconductor_risk_off": {"active": True},
+    }
+    result = SelectorAgent().run(state)
+
+    assert "2330" not in result["selected_stocks"]
+    assert "2412" in result["selected_stocks"]
+    assert len(result["selected_stocks"]) == target_min
+    assert "半導體risk-off防禦換股" in result["stock_details"]["2412"]["reason"]
+    assert "半導體risk-off防禦換股" in result["selection_summary"]
+
+
+def test_selector_agent_skips_risk_off_swap_when_inactive(tmp_path, monkeypatch):
+    target_min = settings.SELECTOR_TARGET_MIN
+    generic_codes = [f"C{i}" for i in range(target_min - 1)]
+    primary_codes = generic_codes + ["2330"]
+    _write_layer3_fixture(tmp_path, monkeypatch, selected_codes=primary_codes, stage2_codes=primary_codes)
+
+    market_data = {code: make_indicators(close=100, ma20=100, ma60=100, k=50, d=50) for code in primary_codes}
+
+    state = {"market_data": market_data, "decision_sources": {}}
+    result = SelectorAgent().run(state)
+
+    assert "2330" in result["selected_stocks"]
+    assert result["selected_stocks"] == primary_codes

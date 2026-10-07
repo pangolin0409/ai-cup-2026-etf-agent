@@ -54,6 +54,7 @@ BUY, SELL, HOLD = "BUY", "SELL", "HOLD"
 
 STOCK_LIST_STARTER_ALLOCATION = settings.OTHER_STOCK_ALLOCATION_LIMIT * 0.3  # 新加入股票的起始配置，避免一次拉高風險
 SECTOR_CONCENTRATION_PENALTY_WEIGHT = 100  # 產業占比每 1% 換算成的得分扣分，數字越大越鼓勵分散
+MAX_DAILY_ALLOCATION_SHIFT_PCT = 0.05  # 非SELL訊號股票，單日配置變動上限（見apply_daily_allocation_shift_cap說明）
 
 
 def load_layer2_scores() -> dict[str, float]:
@@ -217,6 +218,99 @@ def apply_freed_cash_to_buy_signals(
             if signal.get("action") == HOLD and current_holdings.get(code, {}).get("shares", 0) > 0
         ]
         adjusted, remaining = _fill_pool_into_codes(adjusted, hold_codes, remaining)
+
+    return adjusted
+
+
+def apply_daily_allocation_shift_cap(
+    allocation: dict, signal_analysis: dict, current_holdings: dict, market_data: dict, account_value: float
+) -> dict:
+    """非SELL訊號的股票，今天目標配置跟昨天實際配置的差距，限制在
+    MAX_DAILY_ALLOCATION_SHIFT_PCT以內（2026-10-06新增，見對話中用軌道A
+    真實資料量化出的問題）。
+
+    根因：Allocator每天都是從Layer2分數+今天的信心度/訊號重新算一次配置，
+    完全不記得昨天的實際配置是多少——單純因為某檔股票的BUY/HOLD訊號翻轉
+    （不是基本面改變，只是K值剛好跨過一個百分位門檻），或其他股票的分數
+    變化稀釋/墊高了它在總分池裡的相對權重，當天配置就可能一次性跳動十幾
+    個百分點。實測台積電單日從15%摔到3.8%，逼出一筆44,000股、113萬元的
+    賣單，手續費燒掉50萬元，投資論點本身完全沒變。
+
+    SELL訊號（硬停損/超買/趨勢反轉）故意排除在這個上限之外——那些是
+    Strategist刻意算出來的風險控制決策，sell_amount已經是正確的目標，
+    不該被這個防雜訊機制拖慢執行。半導體risk-off的風控調整也在這個函式
+    執行之後才套用（見AllocatorAgent.run()的呼叫順序），同樣不受這個
+    上限限制。
+
+    「昨天實際配置」＝目前持股股數 x 前一日收盤價 ÷ 帳戶淨值，跟
+    apply_signal_adjustment()算current_allocation_pct用的是同一個基準，
+    維持全檔一致的時間點語意。
+    """
+
+    adjusted = dict(allocation)
+    for code, target in allocation.items():
+        if signal_analysis.get(code, {}).get("action") == SELL:
+            continue
+
+        indicators = market_data.get(code)
+        current_shares = current_holdings.get(code, {}).get("shares", 0)
+        if current_shares and indicators and account_value:
+            yesterday_allocation = current_shares * indicators["order_sizing_close"] / account_value
+        else:
+            yesterday_allocation = 0.0
+
+        lower_bound = max(yesterday_allocation - MAX_DAILY_ALLOCATION_SHIFT_PCT, 0.0)
+        upper_bound = yesterday_allocation + MAX_DAILY_ALLOCATION_SHIFT_PCT
+        adjusted[code] = min(max(target, lower_bound), upper_bound)
+
+    return adjusted
+
+
+def apply_semiconductor_risk_off_adjustment(allocation: dict, sector_by_code: dict) -> dict:
+    """半導體risk-off防禦模式觸發時的配置調整（見
+    utils/macro_risk_signals.py、agents/selector.py 的模組說明）：
+
+    1. 半導體持股的配置打 SEMICONDUCTOR_RISK_OFF_SCORE_MULTIPLIER 折扣。
+    2. 釋出的資金裡，先保底撥 TELECOM_DEFENSIVE_MINIMUM_WEIGHT_PCT 給電信
+       三雄（settings.TELECOM_DEFENSIVE_WHITELIST，均分；只處理Selector
+       已經換進selected_stocks的那幾檔，不在allocation裡的不處理）。
+    3. 剩下的部分按比例灌回其他非半導體、非電信三雄的持股——跟
+       stock_selection/semiconductor_risk_off_rebalance_backtest.py 校準
+       時用的調整公式一致，數字(0.5、5%)是從那份回測抓出來的保守初始值，
+       不是網格搜尋裡表現最好的邊緣值（同一份歷史資料拿來驗證訊號存在、
+       又拿來校準參數，magnitude本身就會比實際上線樂觀，保守值是刻意的
+       選擇）。
+
+    電信三雄即使保底，也不會超過半導體釋出的資金量——TELECOM_DEFENSIVE_
+    MINIMUM_WEIGHT_PCT(5%)遠小於典型半導體曝險打五折釋出的量，正常情況
+    不會發生「保底金額超過釋出金額」這種要另外防呆的邊界，維持跟回測
+    腳本一樣的簡單實作。
+    """
+
+    semiconductor_codes = [c for c in allocation if sector_by_code.get(c) == settings.SEMICONDUCTOR_SECTOR_NAME]
+    telecom_codes_present = [c for c in settings.TELECOM_DEFENSIVE_WHITELIST if c in allocation]
+    non_semi_non_telecom_codes = [
+        c for c in allocation if c not in semiconductor_codes and c not in telecom_codes_present
+    ]
+
+    adjusted = dict(allocation)
+    freed = sum(allocation[c] - allocation[c] * settings.SEMICONDUCTOR_RISK_OFF_SCORE_MULTIPLIER for c in semiconductor_codes)
+    for code in semiconductor_codes:
+        adjusted[code] = allocation[code] * settings.SEMICONDUCTOR_RISK_OFF_SCORE_MULTIPLIER
+
+    telecom_floor_total = 0.0
+    if telecom_codes_present:
+        floor_each = settings.TELECOM_DEFENSIVE_MINIMUM_WEIGHT_PCT / len(telecom_codes_present)
+        for code in telecom_codes_present:
+            adjusted[code] = floor_each
+        telecom_floor_total = floor_each * len(telecom_codes_present)
+
+    remaining_freed = freed - telecom_floor_total
+    non_semi_total = sum(adjusted[c] for c in non_semi_non_telecom_codes)
+    if non_semi_total > 0 and remaining_freed != 0:
+        scale_factor = (non_semi_total + remaining_freed) / non_semi_total
+        for code in non_semi_non_telecom_codes:
+            adjusted[code] *= scale_factor
 
     return adjusted
 
@@ -577,12 +671,24 @@ def build_allocation_plan(
 class AllocatorAgent(BaseAgent):
     name = "allocator"
 
+    def __init__(self, layer2_scores_loader=load_layer2_scores) -> None:
+        """layer2_scores_loader 預設走正式的 load_layer2_scores()（讀真實的
+        stock_selection/output/layer2_candidates.csv）。軌道二乾淨雙軌（見
+        run_dual_track.py）會注入一個讀自己重建結果的loader——不注入的話，
+        雙軌用的候選股（來自9/21重建）大半不在「今天真實」的layer2_candidates.csv
+        裡，calculate_layer2_score_weight()查不到分數會全部配0%，等於雙軌的
+        候選股大部分建不了倉（2026-09-29發現：track a第一天只有15/27檔真的
+        分配到股數，其餘查無Layer2分數被配0%）。
+        """
+
+        self._layer2_scores_loader = layer2_scores_loader
+
     def run(self, state: PipelineState) -> dict:
         signal_analysis = state["signal_analysis"]
         confidences = {code: s["confidence"] for code, s in signal_analysis.items()}
         selected_stocks = list(signal_analysis.keys())
 
-        layer2_scores = load_layer2_scores()
+        layer2_scores = self._layer2_scores_loader()
         return_weights = {code: calculate_layer2_score_weight(code, layer2_scores) for code in selected_stocks}
         allocation = calculate_base_allocation(return_weights, selected_stocks)
         allocation = apply_confidence_adjustment(allocation, confidences)
@@ -595,11 +701,23 @@ class AllocatorAgent(BaseAgent):
         allocation = apply_freed_cash_to_buy_signals(
             pre_signal_allocation, allocation, signal_analysis, state["current_holdings"]
         )
+        # 防止非賣出訊號的股票單日配置跳動過大（見apply_daily_allocation_shift_cap說明），
+        # 要在SELL訊號/風控override都套用完「目標」之後，但在那些機制本身的執行之前，
+        # 所以放在這裡——SELL的股票已經在上面apply_signal_adjustment算完目標，這裡跳過它們。
+        allocation = apply_daily_allocation_shift_cap(
+            allocation, signal_analysis, state["current_holdings"], state["market_data"], state["account_value"]
+        )
+
+        risk_off_active = state.get("semiconductor_risk_off", {}).get("active", False)
+        if risk_off_active:
+            sector_by_code = {c["code"]: c.get("sector", "未分類") for c in state["candidate_pool"]}
+            allocation = apply_semiconductor_risk_off_adjustment(allocation, sector_by_code)
 
         adjustment_history = {
             "initial_allocation": True,
             "risk_adjusted": False,
             "compliance_adjusted": False,
+            "semiconductor_risk_off_applied": risk_off_active,
             "retry_count": 0,
         }
 

@@ -42,6 +42,7 @@ is_excluded_by_avoidance_rules、calculate_credibility_weighted_return）是
 return）依賴，不能刪或搬走。
 """
 
+import csv
 import json
 
 from config import settings
@@ -67,19 +68,19 @@ def calculate_selection_score(ma20: float, ma60: float, k: float, d: float) -> f
 
 
 def calculate_crowdedness(code: str, active_etf_holdings: dict) -> dict:
-    """這檔股票在幾檔主動型 ETF 前十大出現過、平均權重多少（Active Share 的
+    """這檔股票在幾檔主動型 ETF 前N大出現過、平均權重多少（Active Share 的
     預防性提示，不是精確驗證）。
 
     跟 Compliance Checker 的 check_active_share() 用同一份
-    data/active_etf_top10_holdings.json，但目的不同：這裡只是選股/裁切
+    data/active_etf_holdings.json，但目的不同：這裡只是選股/裁切
     當下的粗略提示（還沒有配置權重，算不出真正的 Active Share），真正精確
     的數字要等 Allocator 配完權重後才能驗證。
     """
 
     etf_count = 0
     weight_sum = 0.0
-    for etf_top10 in active_etf_holdings.values():
-        weight = etf_top10.get(code)
+    for etf_top_n in active_etf_holdings.values():
+        weight = etf_top_n.get(code)
         if weight is not None:
             etf_count += 1
             weight_sum += weight
@@ -156,6 +157,29 @@ def load_layer3_stage2_ranking() -> list[str]:
         stage2_result = json.load(f)
     ranked_entries = sorted(stage2_result["final_ranking"], key=lambda entry: entry["adjusted_priority"])
     return [entry["code"] for entry in ranked_entries]
+
+
+def build_layer2_only_selection() -> dict:
+    """軌道二B組專用（2026-09-29新增）：跳過Layer3的AI總經/法說會判斷，直接
+    用Layer2量化排序前 SELECTOR_TARGET_MAX 檔當基準名單，用來隔離出Layer3
+    對前瞻表現的邊際貢獻——跟 load_layer3_final_selection() 回傳同樣的
+    {"selected_codes": [...]} 形狀，讓 SelectorAgent 剩下的邏輯（當日安全閥、
+    跌破下限遞補）完全不用改，只換候選名單的來源。
+    """
+
+    with open(settings.LAYER2_CANDIDATES_PATH, encoding="utf-8-sig") as f:
+        ranked_codes = [row["code"] for row in csv.DictReader(f)]
+    return {"selected_codes": ranked_codes[: settings.SELECTOR_TARGET_MAX]}
+
+
+def build_layer2_only_backfill_ranking() -> list[str]:
+    """軌道二B組專用：當日安全閥踢掉太多檔時的候補來源，用Layer2完整排序
+    （layer2_candidates.csv 前40檔，比SELECTOR_TARGET_MAX大，有緩衝空間），
+    不是Layer3 Stage2排序——B組全程不能碰到任何Layer3的判斷。
+    """
+
+    with open(settings.LAYER2_CANDIDATES_PATH, encoding="utf-8-sig") as f:
+        return [row["code"] for row in csv.DictReader(f)]
 
 
 def load_layer3_stage1_rationale() -> dict:
@@ -236,7 +260,14 @@ def backfill_from_stage2_ranking(
     return {"selected": selected, "backfilled": backfilled}
 
 
-def _build_stock_reason(code: str, stage1_rationale: dict, backfilled_codes: set[str]) -> str:
+def _build_stock_reason(
+    code: str, stage1_rationale: dict, backfilled_codes: set[str], telecom_swapped_in_codes: set[str]
+) -> str:
+    if code in telecom_swapped_in_codes:
+        return (
+            "【半導體risk-off防禦換股】美股費半近期累積跌幅觸發風控訊號，"
+            "換入電信防禦股，見 utils/macro_risk_signals.py 的訊號說明"
+        )
     stage1_result = stage1_rationale.get(code)
     base_reason = (
         stage1_result["rationale"]
@@ -246,6 +277,49 @@ def _build_stock_reason(code: str, stage1_rationale: dict, backfilled_codes: set
     if code in backfilled_codes:
         return f"【本日候補遞補】{base_reason}"
     return base_reason
+
+
+def apply_semiconductor_risk_off_swap(
+    selected: list[str], candidate_pool: list[dict], stage2_ranked_codes: list[str]
+) -> dict:
+    """半導體risk-off防禦模式觸發時，把目前選股清單裡排名最弱的半導體持股，
+    換成電信三雄（settings.TELECOM_DEFENSIVE_WHITELIST）裡還沒選進來的——
+    一換一進，總檔數不變。見 utils/macro_risk_signals.py 的模組說明：電信
+    三雄是150檔候選池裡驗證過，真正跟半導體風險脫鉤的防禦股，不能用
+    sector_main/sector_sub整個分類篩，只能用個股白名單。
+
+    「排名最弱」用 stage2_ranked_codes（Layer3 Stage2 的完整跨股排序，由
+    看好到不看好）反過來找——越晚出現在排序裡的半導體持股，越優先被換出。
+
+    如果目前選股清單裡的半導體持股數量，比缺少的電信三雄檔數還少，換到
+    沒半導體可換就停手，電信股不會硬塞進去撐爆檔數上限。
+    """
+
+    sector_by_code = {c["code"]: c.get("sector", "未分類") for c in candidate_pool}
+    missing_telecom = [c for c in settings.TELECOM_DEFENSIVE_WHITELIST if c not in selected]
+    if not missing_telecom:
+        return {"selected": list(selected), "swapped_out": [], "swapped_in": []}
+
+    selected_set = set(selected)
+    weakest_semiconductor_first = [
+        code
+        for code in reversed(stage2_ranked_codes)
+        if code in selected_set and sector_by_code.get(code) == settings.SEMICONDUCTOR_SECTOR_NAME
+    ]
+
+    updated = list(selected)
+    swapped_out: list[str] = []
+    swapped_in: list[str] = []
+    for telecom_code in missing_telecom:
+        if not weakest_semiconductor_first:
+            break
+        weakest_semiconductor = weakest_semiconductor_first.pop(0)
+        updated.remove(weakest_semiconductor)
+        updated.append(telecom_code)
+        swapped_out.append(weakest_semiconductor)
+        swapped_in.append(telecom_code)
+
+    return {"selected": updated, "swapped_out": swapped_out, "swapped_in": swapped_in}
 
 
 def _build_selection_summary(selected: list, daily_excluded: dict, backfill_result: dict) -> str:
@@ -271,18 +345,35 @@ def _build_risk_notes(daily_excluded: dict, target_min: int, final_count: int) -
 class SelectorAgent(BaseAgent):
     name = "selector"
 
+    def __init__(
+        self,
+        selection_loader=load_layer3_final_selection,
+        backfill_ranking_loader=load_layer3_stage2_ranking,
+    ) -> None:
+        """selection_loader / backfill_ranking_loader 預設走正式的Layer3流程；
+        軌道二B組（隔離Layer3邊際價值用）注入 build_layer2_only_selection /
+        build_layer2_only_backfill_ranking，讓B組全程不接觸Layer3的判斷，
+        其餘當日安全閥/遞補邏輯完全共用，不用複製一份。
+        """
+
+        self._selection_loader = selection_loader
+        self._backfill_ranking_loader = backfill_ranking_loader
+
     def run(self, state: PipelineState) -> dict:
         market_data = state["market_data"]
 
-        final_selection = load_layer3_final_selection()
+        final_selection = self._selection_loader()
         stage1_rationale = load_layer3_stage1_rationale()
 
         avoidance_result = apply_daily_avoidance_check(final_selection["selected_codes"], market_data)
         daily_excluded = avoidance_result["excluded"]
 
         backfill_result = {"selected": avoidance_result["passed"], "backfilled": []}
-        if len(avoidance_result["passed"]) < settings.SELECTOR_TARGET_MIN:
-            stage2_ranked_codes = load_layer3_stage2_ranking()
+        needs_stage2_ranking = len(avoidance_result["passed"]) < settings.SELECTOR_TARGET_MIN
+        risk_off_active = state.get("semiconductor_risk_off", {}).get("active", False)
+        stage2_ranked_codes = self._backfill_ranking_loader() if (needs_stage2_ranking or risk_off_active) else []
+
+        if needs_stage2_ranking:
             backfill_result = backfill_from_stage2_ranking(
                 avoidance_result["passed"],
                 stage2_ranked_codes,
@@ -292,18 +383,37 @@ class SelectorAgent(BaseAgent):
             )
 
         selected = backfill_result["selected"]
+        telecom_swap_result = {"selected": selected, "swapped_out": [], "swapped_in": []}
+        if risk_off_active:
+            telecom_swap_result = apply_semiconductor_risk_off_swap(
+                selected, state["candidate_pool"], stage2_ranked_codes
+            )
+            selected = telecom_swap_result["selected"]
+
         backfilled_set = set(backfill_result["backfilled"])
+        telecom_swapped_in_set = set(telecom_swap_result["swapped_in"])
         stock_details = {
-            code: {"reason": _build_stock_reason(code, stage1_rationale, backfilled_set)} for code in selected
+            code: {"reason": _build_stock_reason(code, stage1_rationale, backfilled_set, telecom_swapped_in_set)}
+            for code in selected
         }
 
         decision_sources = dict(state.get("decision_sources", {}))
-        decision_sources["selector"] = "deterministic_layer3"
+        decision_sources["selector"] = (
+            "deterministic_layer3" if self._selection_loader is load_layer3_final_selection
+            else "deterministic_layer2_only"
+        )
+
+        selection_summary = _build_selection_summary(selected, daily_excluded, backfill_result)
+        if telecom_swap_result["swapped_in"]:
+            selection_summary += (
+                f"；半導體risk-off防禦換股：換出{telecom_swap_result['swapped_out']}，"
+                f"換入{telecom_swap_result['swapped_in']}"
+            )
 
         return {
             "selected_stocks": selected,
             "stock_details": stock_details,
-            "selection_summary": _build_selection_summary(selected, daily_excluded, backfill_result),
+            "selection_summary": selection_summary,
             "risk_notes": _build_risk_notes(daily_excluded, settings.SELECTOR_TARGET_MIN, len(selected)),
             "selector_attempt": state.get("selector_attempt", 0),
             "decision_sources": decision_sources,
