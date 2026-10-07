@@ -7,9 +7,29 @@
 不是假裝有分數（比照第一層「查無資料一律不通過」的既定政策）。
 """
 
-MOMENTUM_BASE_SCORE = 20  # 基礎門檻（股價>60MA 且 20天報酬>0，兩個都過才給）
-MOMENTUM_VOLUME_BONUS_SCORE = 20  # 攻擊量加分（5日均量比 > VOLUME_RATIO_THRESHOLD）
-VOLUME_RATIO_THRESHOLD = 1.2
+# 【2026-09-28 改版】原本動能因子是「60MA+20天報酬 AND門檻（20分）+ 量能二元
+# 加分（20分）」，過門檻才給量能分，回測發現這個AND邏輯反而拖累表現：
+# - 用n=6歷史回測，價格動能（60MA+20天報酬）單獨測是負向訊號（平均百分位僅
+#   32-34%，低於50%隨機基準），量能比單獨測表現很好（67.2%）；但n=15補測後，
+#   價格動能單獨測其實也有62-63%水準，跟n=6的結論矛盾——n=6的「價格動能沒用」
+#   是小樣本雜訊，不是真的。
+# - 但即使價格動能單獨測不差，「兩者都保留、都連續分級」的v2版本（20天報酬
+#   20分+量能比20分相加）在n=15綜合測試反而比「純量能」的v1版本差（v1贏0050
+#   12/15 vs v2只有9/15）——代表兩個訊號混合計分有負面交互作用，不是簡單相加
+#   更好。v1（純量能連續分級）在n=6、n=15兩次測試都是表現最穩定、最好的版本，
+#   所以採用v1：動能因子只看5日均量比，不看價格（60MA、20天報酬），也不用
+#   AND門檻鎖住。20天報酬還是保留在 compute_layer2_score() 的同分遞補依據裡
+#   （見 sort_key()），只是不再影響動能因子本身的分數。
+#
+# 連續分級（不是原本二元的0/20），讓量能比自己的區分度能發揮出來——原本
+# 二元門檻太粗糙，很多股票會卡在同一個分數，見對話紀錄「權重搜索」那次的
+# 發現（法人籌碼/營收因子太粗糙，容易打結，量能比不該重蹈覆轍）。
+VOLUME_RATIO_TIER_2_THRESHOLD = 2.0  # ratio > 此值 得滿分40
+VOLUME_RATIO_TIER_2_SCORE = 40
+VOLUME_RATIO_TIER_1_THRESHOLD = 1.6  # 1.6 < ratio <= 2.0 得30分
+VOLUME_RATIO_TIER_1_SCORE = 30
+VOLUME_RATIO_TIER_0_THRESHOLD = 1.2  # 1.2 < ratio <= 1.6 得20分
+VOLUME_RATIO_TIER_0_SCORE = 20
 
 TRUST_BUY_DAYS_HIGH_THRESHOLD = 3  # 投信近5日連買天數 >= 此值 得高分
 TRUST_BUY_DAYS_HIGH_SCORE = 15
@@ -30,7 +50,7 @@ REVENUE_ACCELERATION_STILL_STRONG_YOY_MAX = 29.0
 # 每個因子「滿分」是多少，算 score_pct（見 compute_layer2_score）要用——某項
 # 因子資料不足時，不能算它0分還硬算進分母，那樣等於變相認定「資料不足=一定
 # 不合格」；改成該項不計入滿分，用「在能測量的項目裡拿了多少比例」來比較。
-MOMENTUM_MAX_SCORE = MOMENTUM_BASE_SCORE + MOMENTUM_VOLUME_BONUS_SCORE
+MOMENTUM_MAX_SCORE = VOLUME_RATIO_TIER_2_SCORE
 INSTITUTIONAL_MAX_SCORE = TRUST_BUY_DAYS_HIGH_SCORE + FOREIGN_TRUST_RATIO_HIGH_SCORE
 REVENUE_ACCELERATION_MAX_SCORE = REVENUE_ACCELERATION_SCORE
 
@@ -73,45 +93,28 @@ def calculate_volume_ratio_5d(daily_history: list[dict]) -> float | None:
     return latest_volume / baseline_avg
 
 
-def score_momentum_factor(
-    latest_close: float | None,
-    ma60: float | None,
-    return_20d_pct: float | None,
-    volume_ratio_5d: float | None,
-) -> dict:
-    """40% 動能技術因子。
+def score_momentum_factor(volume_ratio_5d: float | None) -> dict:
+    """40% 動能技術因子（2026-09-28改版，只看5日均量比，連續分級）。
 
-    基礎門檻（股價>60MA 且 近20天累積報酬>0%）兩項要同時滿足才有20分；只要
-    有一項沒過，整個40分（含量能加分）都是0分，不是只扣基礎分——規格原文
-    「不符基礎門檻則整項0分」講的是整個40分的「項」，不是20分的子項。
+    原本還看「股價>60MA 且 20天報酬>0」這組AND門檻，回測證實這組門檻混進來
+    計分反而拖累表現（見上方 VOLUME_RATIO_TIER_* 常數的說明），改版後動能
+    因子完全只看量能比，不看價格本身——20天報酬還是有算，只是移到
+    compute_layer2_score() 的同分遞補依據，不影響這裡的分數。
     """
 
-    if latest_close is None or ma60 is None or return_20d_pct is None:
-        return {"score": 0, "base_passed": False, "volume_bonus": False, "reason": "股價/季線/20天報酬資料不足"}
+    if volume_ratio_5d is None:
+        return {"score": 0, "reason": "5日均量比資料不足"}
 
-    above_ma60 = latest_close > ma60
-    positive_return = return_20d_pct > 0
-    base_passed = above_ma60 and positive_return
+    if volume_ratio_5d > VOLUME_RATIO_TIER_2_THRESHOLD:
+        score = VOLUME_RATIO_TIER_2_SCORE
+    elif volume_ratio_5d > VOLUME_RATIO_TIER_1_THRESHOLD:
+        score = VOLUME_RATIO_TIER_1_SCORE
+    elif volume_ratio_5d > VOLUME_RATIO_TIER_0_THRESHOLD:
+        score = VOLUME_RATIO_TIER_0_SCORE
+    else:
+        score = 0
 
-    if not base_passed:
-        return {
-            "score": 0,
-            "base_passed": False,
-            "volume_bonus": False,
-            "above_ma60": above_ma60,
-            "return_20d_pct": round(return_20d_pct, 2),
-        }
-
-    volume_bonus = volume_ratio_5d is not None and volume_ratio_5d > VOLUME_RATIO_THRESHOLD
-    score = MOMENTUM_BASE_SCORE + (MOMENTUM_VOLUME_BONUS_SCORE if volume_bonus else 0)
-    return {
-        "score": score,
-        "base_passed": True,
-        "volume_bonus": volume_bonus,
-        "above_ma60": above_ma60,
-        "return_20d_pct": round(return_20d_pct, 2),
-        "volume_ratio_5d": round(volume_ratio_5d, 2) if volume_ratio_5d is not None else None,
-    }
+    return {"score": score, "volume_ratio_5d": round(volume_ratio_5d, 2)}
 
 
 def score_institutional_factor(trust_buy_days_5d: int | None, foreign_trust_net_buy_ratio: float | None) -> dict:
@@ -176,15 +179,13 @@ def score_revenue_acceleration_factor(current_month_yoy_pct: float | None, last_
 
 def compute_layer2_score(
     stock: dict,
-    latest_close: float | None,
-    ma60: float | None,
-    return_20d_pct: float | None,
     volume_ratio_5d: float | None,
     trust_buy_days_5d: int | None,
     foreign_trust_net_buy_ratio: float | None,
     trust_net_buy_shares_5d: float | None,
     current_month_yoy_pct: float | None,
     last_month_yoy_pct: float | None,
+    return_20d_pct: float | None = None,
 ) -> dict:
     """把一支股票的原始資料套上三因子，回傳逐因子明細 + 總分 + 得分比例。
 
@@ -193,9 +194,13 @@ def compute_layer2_score(
     score_pct（在「能測量的項目」裡拿了多少比例），不是直接比 total_score，
     不然資料不足的項目形同被扣分，變相懲罰資料本來就比較難拿到的股票（目前
     主要是上櫃股的法人籌碼因子，見 data_sources.py 對應的說明）。
+
+    return_20d_pct（選填）：2026-09-28改版後不影響動能因子分數（見
+    score_momentum_factor()），只用在 sort_key() 的同分遞補規則③，這裡
+    單純存起來供排序用，不參與 total_score/max_possible_score 計算。
     """
 
-    momentum = score_momentum_factor(latest_close, ma60, return_20d_pct, volume_ratio_5d)
+    momentum = score_momentum_factor(volume_ratio_5d)
     institutional = score_institutional_factor(trust_buy_days_5d, foreign_trust_net_buy_ratio)
     revenue_acceleration = score_revenue_acceleration_factor(current_month_yoy_pct, last_month_yoy_pct)
 

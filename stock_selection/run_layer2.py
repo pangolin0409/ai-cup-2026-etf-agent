@@ -18,7 +18,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import data_sources as ds  # noqa: E402
 from layer2_filter import (  # noqa: E402
-    calculate_ma60,
     calculate_return_20d_pct,
     calculate_volume_ratio_5d,
     compute_layer2_score,
@@ -45,9 +44,6 @@ CSV_FIELDNAMES = [
     "total_score",
     "max_possible_score",
     "momentum_score",
-    "momentum_base_passed",
-    "momentum_volume_bonus",
-    "momentum_above_ma60",
     "momentum_return_20d_pct",
     "momentum_volume_ratio_5d",
     "momentum_reason",
@@ -93,10 +89,10 @@ def _flatten(result: dict) -> dict:
         "total_score": result["total_score"],
         "max_possible_score": result["max_possible_score"],
         "momentum_score": momentum["score"],
-        "momentum_base_passed": momentum.get("base_passed"),
-        "momentum_volume_bonus": momentum.get("volume_bonus"),
-        "momentum_above_ma60": momentum.get("above_ma60"),
-        "momentum_return_20d_pct": momentum.get("return_20d_pct"),
+        # 2026-09-28改版後20天報酬不影響動能分數，只當同分遞補參考（見
+        # layer2_filter.compute_layer2_score() 的說明），所以從頂層的
+        # tiebreak_return_20d_pct 取，不是從 momentum 這個子dict裡拿。
+        "momentum_return_20d_pct": result.get("tiebreak_return_20d_pct"),
         "momentum_volume_ratio_5d": momentum.get("volume_ratio_5d"),
         "momentum_reason": momentum.get("reason", ""),
         "institutional_score": institutional["score"],
@@ -135,8 +131,9 @@ def run() -> list[dict]:
             print(f"跳過（{exc}）")
             continue
 
-        latest_close = price_history[-1]["close"] if price_history else None
-        ma60 = calculate_ma60(price_history)
+        # 2026-09-28改版：動能因子不再需要latest_close/ma60（見
+        # layer2_filter.score_momentum_factor() 的說明），20天報酬還是算，
+        # 只是改當同分遞補依據，不影響動能分數本身。
         return_20d_pct = calculate_return_20d_pct(price_history)
         volume_ratio_5d = calculate_volume_ratio_5d(price_history)
         daily_volumes_5d = [day["shares_traded"] for day in price_history[-5:]]
@@ -148,15 +145,13 @@ def run() -> list[dict]:
 
         result = compute_layer2_score(
             stock,
-            latest_close=latest_close,
-            ma60=ma60,
-            return_20d_pct=return_20d_pct,
             volume_ratio_5d=volume_ratio_5d,
             trust_buy_days_5d=flow["trust_buy_days_5d"],
             foreign_trust_net_buy_ratio=flow["foreign_trust_net_buy_ratio"],
             trust_net_buy_shares_5d=flow["trust_net_buy_shares_5d"],
             current_month_yoy_pct=current_yoy,
             last_month_yoy_pct=last_yoy,
+            return_20d_pct=return_20d_pct,
         )
         results.append(result)
         print(f"得分比例 {result['score_pct']}%（{result['total_score']}/{result['max_possible_score']}分）")

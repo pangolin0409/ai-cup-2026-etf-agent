@@ -47,31 +47,25 @@ def find_earnings_call_memo(code: str) -> Path | None:
 
 
 def _format_momentum_block(row: dict) -> str:
-    """動能因子有三種狀態，缺一不可：
+    """動能因子（2026-09-28改版）只看5日均量比連續分級，不再有「基礎門檻」
+    這個概念（回測證實原本60MA+20天報酬那組AND門檻混進計分反而拖累表現，
+    見 layer2_filter.py 的模組說明）。20天報酬還是顯示出來給AI當參考情境，
+    只是不影響動能分數本身。
 
-    1. 股價/季線/20天報酬資料本身不足 → momentum_reason 非空，above_ma60 等
-       欄位全部沒有意義（layer2_filter.score_momentum_factor 連算都沒算）。
-    2. 資料齊全，但基礎門檻（站上60MA 且 20日報酬>0）沒有同時成立 → 兩個
-       欄位都在，但 volume_ratio_5d 是空的（量能加碼分數不會被評估）。
-    3. 基礎門檻通過 → 全部欄位都在。
+    兩種狀態：
+    1. 均量比資料不足 → momentum_reason 非空。
+    2. 資料齊全 → 直接顯示分數 + 均量比 + 20天報酬（僅供參考，不影響分數）。
     """
 
     if row["momentum_reason"]:
         return f"- 動能技術：0分（滿分40）\n  資料不足，原因：{row['momentum_reason']}"
 
-    above_ma60 = "是" if row["momentum_above_ma60"] == "True" else "否"
-    return_20d = f"{float(row['momentum_return_20d_pct']):+.2f}%"
-
-    if row["momentum_base_passed"] != "True":
-        return (
-            "- 動能技術：0分（滿分40，基礎門檻未同時成立：需站上60MA且20日報酬>0）\n"
-            f"  站上60MA：{above_ma60}｜20日報酬率：{return_20d}"
-        )
-
     volume_ratio = f"{float(row['momentum_volume_ratio_5d']):.2f}"
+    return_20d_raw = row.get("momentum_return_20d_pct")
+    return_20d = f"{float(return_20d_raw):+.2f}%" if return_20d_raw not in (None, "") else "資料不足"
     return (
-        f"- 動能技術：{row['momentum_score']}分（滿分40，基礎門檻已通過）\n"
-        f"  站上60MA：{above_ma60}｜20日報酬率：{return_20d}｜5日均量比：{volume_ratio}"
+        f"- 動能技術：{row['momentum_score']}分（滿分40，依5日均量比連續分級）\n"
+        f"  5日均量比：{volume_ratio}｜20日報酬率（僅供參考，不計分）：{return_20d}"
     )
 
 

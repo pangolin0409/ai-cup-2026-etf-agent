@@ -24,9 +24,6 @@ def _sample_row(**overrides) -> dict:
         "total_score": "55",
         "max_possible_score": "100",
         "momentum_score": "40",
-        "momentum_base_passed": "True",
-        "momentum_volume_bonus": "True",
-        "momentum_above_ma60": "True",
         "momentum_return_20d_pct": "4.12",
         "momentum_volume_ratio_5d": "1.6",
         "momentum_reason": "",
@@ -73,35 +70,17 @@ def test_build_stock_facts_block_includes_key_numbers():
     assert "+4.12%" in block  # momentum_return_20d_pct
 
 
-def test_build_stock_facts_block_handles_momentum_base_gate_failed():
-    """基礎門檻沒過時，volume_ratio_5d 欄位是空字串，不該讓格式化直接爆掉。"""
-
-    row = _sample_row(
-        momentum_score="0",
-        momentum_base_passed="False",
-        momentum_volume_bonus="False",
-        momentum_above_ma60="False",
-        momentum_return_20d_pct="-3.5",
-        momentum_volume_ratio_5d="",
-        momentum_reason="",
-    )
-    block = build_stock_facts_block(row)
-    assert "基礎門檻未同時成立" in block
-    assert "-3.50%" in block
-
-
 def test_build_stock_facts_block_handles_momentum_data_insufficient():
+    """5日均量比資料不足時，momentum_reason 非空，不該讓格式化直接爆掉。"""
+
     row = _sample_row(
         momentum_score="0",
-        momentum_base_passed="",
-        momentum_volume_bonus="",
-        momentum_above_ma60="",
         momentum_return_20d_pct="",
         momentum_volume_ratio_5d="",
-        momentum_reason="股價/季線/20天報酬資料不足",
+        momentum_reason="5日均量比資料不足",
     )
     block = build_stock_facts_block(row)
-    assert "股價/季線/20天報酬資料不足" in block
+    assert "5日均量比資料不足" in block
 
 
 def test_build_stock_facts_block_shows_institutional_data_gap_reason():

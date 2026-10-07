@@ -194,14 +194,18 @@ def fetch_all_monthly_revenue() -> dict[str, dict]:
 def _fetch_twse_margin_balance(date_str: str) -> dict[str, float]:
     """date_str 格式 YYYYMMDD。回傳 {code: 今日融資餘額(張)}。"""
 
-    response = requests.get(
-        TWSE_MARGIN_BALANCE_URL,
-        params={"response": "json", "date": date_str, "selectType": "ALL"},
-        timeout=REQUEST_TIMEOUT_SECONDS,
-        headers=NO_COMPRESSION_HEADERS,
-    )
-    response.raise_for_status()
-    payload = response.json()
+    try:
+        response = requests.get(
+            TWSE_MARGIN_BALANCE_URL,
+            params={"response": "json", "date": date_str, "selectType": "ALL"},
+            timeout=REQUEST_TIMEOUT_SECONDS,
+            headers=NO_COMPRESSION_HEADERS,
+        )
+        response.raise_for_status()
+        payload = response.json()
+    except (requests.RequestException, ValueError):
+        # 見 _fetch_twse_institutional_flow_for_date() 同樣的防呆說明。
+        return {}
     if payload.get("stat") != "OK":
         return {}
 
@@ -271,6 +275,33 @@ def fetch_all_margin_balance() -> dict[str, float]:
     combined.update(_fetch_tpex_margin_balance())
 
     _write_cache("margin_balance", combined)
+    return combined
+
+
+def fetch_twse_margin_balance_as_of(as_of_date: str, lookback_days: int = MARGIN_BALANCE_LOOKBACK_DAYS) -> dict[str, float]:
+    """回傳 {code: 融資餘額(張)}，往回找 as_of_date（含）以前最近一個有資料的
+    交易日——只有TWSE（上市），供回測用（見 stock_selection/layer1_backtest.py）。
+
+    TPEx（上櫃）的融資餘額API沒有date參數、永遠只給「今天」，回測時上櫃股這項
+    只能算資料不足，是資料源本身的限制，跟法人籌碼因子同一種缺口（見
+    fetch_institutional_flow() 的說明），不在這個函數的範圍內處理。
+    """
+
+    cache_key = f"margin_balance_twse_as_of_{as_of_date}"
+    cached = _read_cache(cache_key)
+    if cached is not None:
+        return cached
+
+    anchor = date_cls.fromisoformat(as_of_date)
+    combined: dict[str, float] = {}
+    for days_back in range(lookback_days):
+        query_date = (anchor - timedelta(days=days_back)).strftime("%Y%m%d")
+        combined = dict(_fetch_twse_margin_balance(query_date))
+        time.sleep(REQUEST_PACING_SECONDS)
+        if combined:
+            break
+
+    _write_cache(cache_key, combined)
     return combined
 
 
@@ -349,6 +380,62 @@ def fetch_fundamentals_yfinance(code: str, market_type: str) -> dict:
     return result
 
 
+EARNINGS_HISTORY_LOOKBACK_QUARTERS_FOR_BACKTEST = 16  # 回測用，抓夠深才能在任意歷史T之前還湊得到4季
+
+
+def fetch_quarterly_eps_as_of(code: str, market_type: str, as_of_date: str, quarters: int = 4) -> list[float]:
+    """回傳「T當下已公告」的近quarters季EPS（最新在前），供 Layer1 歷史回測用。
+
+    ticker.get_earnings_dates() 的index本身就是「財報公告日」，這裡直接篩選
+    公告日<=T的那些，不是用「財報所屬季度」去猜——避免用到T當下還沒公告的
+    數字（財報公告本身就有落後於季度結束日1.5~3個月的時間差，見
+    layer1_backtest.py 的說明）。
+    """
+
+    cache_key = f"eps_history_{code}"
+    cached = _read_cache(cache_key)
+    if cached is None:
+        symbol = yfinance_ticker_symbol(code, market_type)
+        try:
+            earnings = yf.Ticker(symbol).get_earnings_dates(limit=EARNINGS_HISTORY_LOOKBACK_QUARTERS_FOR_BACKTEST)
+            if earnings is not None and "Reported EPS" in earnings.columns:
+                earnings = earnings.dropna(subset=["Reported EPS"])
+                cached = [
+                    {"date": idx.date().isoformat(), "eps": float(row["Reported EPS"])}
+                    for idx, row in earnings.iterrows()
+                ]
+            else:
+                cached = []
+        except Exception:  # noqa: BLE001
+            cached = []
+        _write_cache(cache_key, cached)
+
+    target_date = date_cls.fromisoformat(as_of_date)
+    published_by_t = [row for row in cached if date_cls.fromisoformat(row["date"]) <= target_date]
+    return [row["eps"] for row in published_by_t[:quarters]]
+
+
+def approximate_market_cap_as_of(code: str, market_type: str, close_price_as_of: float | None) -> float | None:
+    """市值沒有直接的歷史查詢端點，用「現在的股數 x 當時收盤價」近似——股數
+    變動（增資/減資/庫藏股）相對緩慢，短期近似誤差可以接受，見對話紀錄的
+    可行性確認。"""
+
+    if close_price_as_of is None:
+        return None
+    cache_key = f"shares_outstanding_{code}"
+    shares = _read_cache(cache_key)
+    if shares is None:
+        symbol = yfinance_ticker_symbol(code, market_type)
+        try:
+            shares = float(yf.Ticker(symbol).fast_info.get("shares"))
+        except Exception:  # noqa: BLE001
+            shares = None
+        _write_cache(cache_key, shares)
+    if not shares:
+        return None
+    return shares * close_price_as_of
+
+
 # ---------------------------------------------------------------------------
 # 第二層專用：延長價格歷史（60MA、20天報酬、5日均量比要用）
 # ---------------------------------------------------------------------------
@@ -404,14 +491,20 @@ def _fetch_twse_institutional_flow_for_date(date_str: str) -> dict[str, dict]:
     「外資買賣超」headline數字，沒有疊加「外資自營商」那個較小的子分類。
     """
 
-    response = requests.get(
-        TWSE_INSTITUTIONAL_FLOW_URL,
-        params={"response": "json", "date": date_str, "selectType": "ALL"},
-        timeout=REQUEST_TIMEOUT_SECONDS,
-        headers=NO_COMPRESSION_HEADERS,
-    )
-    response.raise_for_status()
-    payload = response.json()
+    try:
+        response = requests.get(
+            TWSE_INSTITUTIONAL_FLOW_URL,
+            params={"response": "json", "date": date_str, "selectType": "ALL"},
+            timeout=REQUEST_TIMEOUT_SECONDS,
+            headers=NO_COMPRESSION_HEADERS,
+        )
+        response.raise_for_status()
+        payload = response.json()
+    except (requests.RequestException, ValueError):
+        # 偶發的暫時性網路問題／TWSE回傳非JSON內容（例如維護中的錯誤頁面），
+        # 不該讓整個回測/每日流程掛掉——回傳空字典，呼叫端本來就會自動往前
+        # 找下一天湊齊天數，跟「非交易日」的處理方式一致。
+        return {}
     if payload.get("stat") != "OK":
         return {}
 
@@ -436,13 +529,21 @@ def _fetch_twse_institutional_flow_for_date(date_str: str) -> dict[str, dict]:
     return result
 
 
-def fetch_all_institutional_flow_twse(trading_days: int = INSTITUTIONAL_FLOW_LOOKBACK_DAYS) -> dict[str, dict]:
+def fetch_all_institutional_flow_twse(
+    trading_days: int = INSTITUTIONAL_FLOW_LOOKBACK_DAYS, as_of_date: str | None = None
+) -> dict[str, dict]:
     """回傳 {日期YYYYMMDD: {code: {...}}}，近 trading_days 個「有資料」的交易日
     （遇到假日/尚未公告的日期會跳過，往前多找幾天湊齊）。一次打完存快取，不會
     每支股票各打一次（150檔共用同一份，跟第一層的月營收/融資餘額同一個模式）。
+
+    as_of_date（YYYY-MM-DD，選填）：往前找的錨點日期，預設 today()（每日流程
+    正常用法）。回測（見 stock_selection/layer2_backtest.py）需要「只用歷史
+    某天以前的資料」，不能用 today() 當錨點，所以開放外部指定——T86本身就支援
+    指定日期查詢，只是這裡原本寫死錨點是今天，不是資料源限制。
     """
 
-    cache_key = "institutional_flow_twse"
+    anchor = date_cls.fromisoformat(as_of_date) if as_of_date else date_cls.today()
+    cache_key = "institutional_flow_twse" if as_of_date is None else f"institutional_flow_twse_as_of_{as_of_date}"
     cached = _read_cache(cache_key)
     if cached is not None:
         return cached
@@ -451,7 +552,7 @@ def fetch_all_institutional_flow_twse(trading_days: int = INSTITUTIONAL_FLOW_LOO
     calendar_days_checked = 0
     max_calendar_days_to_check = trading_days * 3  # 遇到假日會跳過，多留一點餘裕
     while len(result) < trading_days and calendar_days_checked < max_calendar_days_to_check:
-        query_date = (date_cls.today() - timedelta(days=calendar_days_checked)).strftime("%Y%m%d")
+        query_date = (anchor - timedelta(days=calendar_days_checked)).strftime("%Y%m%d")
         calendar_days_checked += 1
         day_data = _fetch_twse_institutional_flow_for_date(query_date)
         if day_data:
@@ -521,7 +622,9 @@ def _get_institutional_flow_series_tpex(code: str) -> list[dict]:
     return series[-INSTITUTIONAL_FLOW_LOOKBACK_DAYS:]
 
 
-def fetch_institutional_flow(code: str, market_type: str, daily_volumes_5d: list[float] | None) -> dict:
+def fetch_institutional_flow(
+    code: str, market_type: str, daily_volumes_5d: list[float] | None, as_of_date: str | None = None
+) -> dict:
     """回傳 {"trust_buy_days_5d": int|None, "trust_net_buy_shares_5d": float|None,
     "foreign_trust_net_buy_ratio": float|None}，天數不足5天一律回傳 None（由
     layer2_filter.py 的 score_institutional_factor() 判定資料不足、算0分）。
@@ -531,10 +634,14 @@ def fetch_institutional_flow(code: str, market_type: str, daily_volumes_5d: list
     投信淨買超總股數) ÷ 近5日總成交量。daily_volumes_5d 要傳跟法人資料同一段
     近5個交易日的每日成交量（呼叫端從 daily_history 的最後5筆按順序取），只
     取尾端5筆做加總，長度只要 >=5 筆就好，不用跟法人資料的日期逐筆對齊。
+
+    as_of_date（選填）：見 fetch_all_institutional_flow_twse() 的說明，回測用。
+    上櫃股沒有這個選項（TPEx沒有歷史查詢，見 _get_institutional_flow_series_tpex()），
+    傳了也不會生效，一律回傳資料不足。
     """
 
     if market_type == MARKET_TYPE_TWSE:
-        flow_by_date = fetch_all_institutional_flow_twse()
+        flow_by_date = fetch_all_institutional_flow_twse(as_of_date=as_of_date)
         sorted_dates = sorted(flow_by_date.keys())
         series = [flow_by_date[d][code] for d in sorted_dates if code in flow_by_date[d]]
     else:
@@ -575,7 +682,14 @@ MOPS_MONTHLY_REVENUE_ARCHIVE_URL = "https://mopsov.twse.com.tw/nas/t21/{market}/
 
 
 def fetch_monthly_revenue_for_period(year_roc: int, month: int, market_type: str) -> dict[str, dict]:
-    """解析MOPS歷史月報封存，回傳 {code: {"current_revenue": float, "yoy_pct": float}}。"""
+    """解析MOPS歷史月報封存，回傳
+    {code: {"current_revenue": float, "yoy_pct": float, "cumulative_yoy_pct": float|None}}。
+
+    cumulative_yoy_pct（累計營收YoY）是 Layer1 景氣循環股用的替代指標（見
+    layer1_filter.py 的 REVENUE_YOY_CUMULATIVE_SECTORS），2026-09-27 實測確認
+    歷史封存的表格裡確實有這個欄位（"累計營業收入前期比較 增減(%)"），可以
+    正常回溯到任意歷史年月，不是只有即時快照API才有。
+    """
 
     market_path = "sii" if market_type == MARKET_TYPE_TWSE else "otc"
     cache_key = f"mops_revenue_{market_path}_{year_roc}_{month}"
@@ -602,6 +716,7 @@ def fetch_monthly_revenue_for_period(year_roc: int, month: int, market_type: str
         code_col = next((c for c in table.columns if "代號" in c), None)
         yoy_col = next((c for c in table.columns if "去年同月" in c and "增減" in c), None)
         revenue_col = next((c for c in table.columns if c.endswith("當月營收")), None)
+        cumulative_yoy_col = next((c for c in table.columns if "累計" in c and "增減" in c), None)
         if code_col is None or yoy_col is None:
             continue
         for _, row in table.iterrows():
@@ -616,7 +731,15 @@ def fetch_monthly_revenue_for_period(year_roc: int, month: int, market_type: str
                 current_revenue = float(row[revenue_col]) if revenue_col else None
             except (ValueError, TypeError):
                 current_revenue = None
-            result[code] = {"current_revenue": current_revenue, "yoy_pct": yoy_pct}
+            try:
+                cumulative_yoy_pct = float(row[cumulative_yoy_col]) if cumulative_yoy_col else None
+            except (ValueError, TypeError):
+                cumulative_yoy_pct = None
+            result[code] = {
+                "current_revenue": current_revenue,
+                "yoy_pct": yoy_pct,
+                "cumulative_yoy_pct": cumulative_yoy_pct,
+            }
 
     _write_cache(cache_key, result)
     return result

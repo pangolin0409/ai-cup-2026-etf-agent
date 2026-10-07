@@ -51,46 +51,41 @@ def test_calculate_volume_ratio_5d_needs_6_days():
 
 
 # --- score_momentum_factor ---------------------------------------------------
+# 2026-09-28改版：動能因子只看5日均量比，連續分級（0/20/30/40），不再有
+# 60MA+20天報酬的AND門檻，也不區分「基礎分」跟「量能加分」。
 
 
-def test_momentum_both_base_conditions_met_gives_20_points():
-    result = score_momentum_factor(latest_close=110.0, ma60=100.0, return_20d_pct=5.0, volume_ratio_5d=1.0)
-    assert result["base_passed"] is True
-    assert result["volume_bonus"] is False
-    assert result["score"] == 20
-
-
-def test_momentum_base_and_volume_bonus_gives_40_points():
-    result = score_momentum_factor(latest_close=110.0, ma60=100.0, return_20d_pct=5.0, volume_ratio_5d=1.5)
-    assert result["volume_bonus"] is True
+def test_momentum_volume_ratio_above_tier2_gives_40():
+    result = score_momentum_factor(volume_ratio_5d=2.5)
     assert result["score"] == 40
 
 
-def test_momentum_only_price_above_ma60_still_zero():
-    # 股價>60MA但20天報酬<=0，基礎門檻沒有「兩項都過」，整項（含量能加分）0分
-    result = score_momentum_factor(latest_close=110.0, ma60=100.0, return_20d_pct=-1.0, volume_ratio_5d=2.0)
-    assert result["base_passed"] is False
-    assert result["score"] == 0
+def test_momentum_volume_ratio_above_tier1_gives_30():
+    result = score_momentum_factor(volume_ratio_5d=1.8)
+    assert result["score"] == 30
 
 
-def test_momentum_only_return_positive_still_zero():
-    # 20天報酬>0但股價<=60MA，同樣整項0分
-    result = score_momentum_factor(latest_close=90.0, ma60=100.0, return_20d_pct=5.0, volume_ratio_5d=2.0)
-    assert result["base_passed"] is False
-    assert result["score"] == 0
-
-
-def test_momentum_volume_ratio_exactly_threshold_no_bonus():
-    # 條件是「> 1.2」，剛好等於1.2不算過
-    result = score_momentum_factor(latest_close=110.0, ma60=100.0, return_20d_pct=5.0, volume_ratio_5d=1.2)
-    assert result["volume_bonus"] is False
+def test_momentum_volume_ratio_above_tier0_gives_20():
+    result = score_momentum_factor(volume_ratio_5d=1.4)
     assert result["score"] == 20
 
 
-def test_momentum_missing_price_data_fails_safely():
-    result = score_momentum_factor(latest_close=None, ma60=None, return_20d_pct=None, volume_ratio_5d=None)
+def test_momentum_volume_ratio_at_or_below_tier0_gives_zero():
+    result = score_momentum_factor(volume_ratio_5d=1.0)
     assert result["score"] == 0
-    assert result["base_passed"] is False
+
+
+def test_momentum_volume_ratio_exactly_tier_thresholds_no_bonus():
+    # 條件是「> 門檻」，剛好等於門檻不算過該級距
+    assert score_momentum_factor(volume_ratio_5d=2.0)["score"] == 30
+    assert score_momentum_factor(volume_ratio_5d=1.6)["score"] == 20
+    assert score_momentum_factor(volume_ratio_5d=1.2)["score"] == 0
+
+
+def test_momentum_missing_volume_data_fails_safely():
+    result = score_momentum_factor(volume_ratio_5d=None)
+    assert result["score"] == 0
+    assert "reason" in result
 
 
 # --- score_institutional_factor ----------------------------------------------
@@ -174,15 +169,13 @@ def test_compute_layer2_score_sums_three_factors():
     stock = {"code": "TEST", "name": "測試股", "market_type": "上市", "sector_main": "測試業"}
     result = compute_layer2_score(
         stock,
-        latest_close=110.0,
-        ma60=100.0,
-        return_20d_pct=5.0,
-        volume_ratio_5d=1.5,  # 動能 40
+        volume_ratio_5d=2.5,  # 動能 40
         trust_buy_days_5d=3,
         foreign_trust_net_buy_ratio=0.12,  # 法人 30
         trust_net_buy_shares_5d=500_000.0,
         current_month_yoy_pct=20.0,
         last_month_yoy_pct=10.0,  # 營收加速度 30
+        return_20d_pct=5.0,
     )
     assert result["total_score"] == 100
     assert result["max_possible_score"] == 100  # 三項都有資料，滿分100
@@ -195,15 +188,13 @@ def test_compute_layer2_score_missing_institutional_data_excludes_it_from_max():
     stock = {"code": "TEST", "name": "測試股", "market_type": "上櫃", "sector_main": "測試業"}
     result = compute_layer2_score(
         stock,
-        latest_close=110.0,
-        ma60=100.0,
-        return_20d_pct=5.0,
-        volume_ratio_5d=1.5,  # 動能 40
+        volume_ratio_5d=2.5,  # 動能 40
         trust_buy_days_5d=None,
         foreign_trust_net_buy_ratio=None,  # 法人資料不足
         trust_net_buy_shares_5d=None,
         current_month_yoy_pct=20.0,
         last_month_yoy_pct=10.0,  # 營收加速度 30
+        return_20d_pct=5.0,
     )
     assert result["total_score"] == 70
     assert result["max_possible_score"] == 70
