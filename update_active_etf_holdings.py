@@ -36,7 +36,7 @@ import requests
 
 from config import settings
 
-FUNDMEOW_DATA_URL = "https://act-etf.fundmeow.com/data.json"
+FUNDMEOW_DATA_URL = settings.ACTIVE_ETF_HOLDINGS_SOURCE_URL
 
 
 def fetch_fundmeow_holdings(top_n: int) -> dict[str, dict]:

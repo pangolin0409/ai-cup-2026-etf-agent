@@ -1,6 +1,6 @@
 """D-Plan 每日繳交 JSON 產生器
 
-對應 official_doc/D-Plan_撰寫指南.md（schema_version 4.0）。這裡刻意不重寫任何
+對應 official_doc/D-Plan_撰寫指南_v4.2.md 與 D-Plan.schema_v4.2.json（schema_version 4.2）。這裡刻意不重寫任何
 Agent 的決策邏輯，只從 pipeline 跑完的 final_state（Selector/Strategist/
 Allocator/Risk/Compliance/MetaAgent 已經算出來的東西）機械式組出 sources→
 observations→market_view→inferences→decisions/no_trade_decisions→orders→
@@ -17,15 +17,19 @@ funding_for（資金調度型賣出標記）這次刻意不做：指南明講「
 標記」，在單一現金池記帳模型下要精確判斷「拿掉這筆賣出重算現金會不會真的跌破
 宣告下限」容易做出似是而非的標記，寧可先留白，符合指南的安全預設。
 
-沒有官方 D-Plan.schema.json 可以跑正式結構驗證，validate_dplan() 只能先把
-指南裡明講「會被拒收」的規則（引用鏈完整、持股覆蓋完整、超賣）寫成程式碼
-把關；拿到官方 schema/驗證器後應該再對照一次。
+validate_dplan() 分兩層把關：結構層直接拿主辦方官方 schema 驗（時間格式、
+values 只收數字、字數上下限、ticker 格式…這些手寫很容易漏）；語意層再把指南裡
+明講「會被拒收」但 schema 表達不了的規則（引用鏈完整、持股覆蓋完整、超賣）寫成
+程式碼把關。主辦方若釋出 verify_dplan.py，應再接進來對照一次。
 """
 
 import hashlib
 import json
+from functools import lru_cache
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+from jsonschema import Draft202012Validator
 
 from agents.allocator import load_layer2_scores
 from agents.compliance_checker import check_cash_ratio, check_single_stock_limit, check_stock_count
@@ -39,20 +43,32 @@ TAIPEI_TZ = timezone(timedelta(hours=8))
 BUY, ADD, TRIM, SELL_ALL = "BUY", "ADD", "TRIM", "SELL_ALL"
 ORDER_BUY, ORDER_SELL = "BUY", "SELL"
 
+# 官方 schema 的字數限制：太短/太長都會被結構層拒收
+INFERENCE_LOGIC_MIN_LENGTH = 20
+INFERENCE_LOGIC_MAX_LENGTH = 1000
+SHORT_TEXT_MAX_LENGTH = 300  # no_trade_decision.reason、decision.risk_check、order.derivation_detail
+
 
 class DPlanValidationError(Exception):
     """D-Plan 送出前驗證沒過時拋出，列出每一條沒通過的原因。"""
 
 
+def _to_iso(moment: datetime) -> str:
+    """官方 timestamp 格式要求 offset 帶冒號（+08:00）；strftime 的 %z 只會給 +0800，
+    會被 schema 拒收，所以一律走 isoformat。"""
+
+    return moment.isoformat(timespec="seconds")
+
+
 def now_taipei_iso() -> str:
-    return datetime.now(TAIPEI_TZ).strftime("%Y-%m-%dT%H:%M:%S%z")
+    return _to_iso(datetime.now(TAIPEI_TZ))
 
 
 def _iso_at_taipei(date: str, time_str: str = "13:30:00") -> str:
     """交易日 + 台北時間某個時刻，組成官方要求的 ISO 格式（含 +08:00 offset）。"""
 
     naive = datetime.strptime(f"{date} {time_str}", "%Y-%m-%d %H:%M:%S")
-    return naive.replace(tzinfo=TAIPEI_TZ).strftime("%Y-%m-%dT%H:%M:%S%z")
+    return _to_iso(naive.replace(tzinfo=TAIPEI_TZ))
 
 
 def _file_mtime_iso(path: Path) -> str:
@@ -60,7 +76,7 @@ def _file_mtime_iso(path: Path) -> str:
         mtime = datetime.fromtimestamp(path.stat().st_mtime, tz=TAIPEI_TZ)
     except OSError:
         return now_taipei_iso()
-    return mtime.strftime("%Y-%m-%dT%H:%M:%S%z")
+    return _to_iso(mtime)
 
 
 def _read_active_etf_as_of_date() -> str:
@@ -103,8 +119,8 @@ def build_sources(date: str) -> list[dict]:
         {
             "source_id": "S3",
             "authority": "fininst",
-            "name": "主動型 ETF 前 N 大持股權重（內部彙整，每日自動更新，見 update_active_etf_holdings.py）",
-            "url": "data/active_etf_holdings.json",
+            "name": "主動型 ETF 前 N 大持股權重（Fundmeow 公開資料，每日由 update_active_etf_holdings.py 彙整）",
+            "url": settings.ACTIVE_ETF_HOLDINGS_SOURCE_URL,
             "content_as_of": _iso_at_taipei(etf_as_of_date, "00:00:00"),
             "fetched_at": now_taipei_iso(),
         },
@@ -112,7 +128,7 @@ def build_sources(date: str) -> list[dict]:
             "source_id": "S4",
             "authority": "other",
             "name": "內部歷史回測報酬率與交易次數（自產資料，非官方/外部來源，過去 6 年回測結果）",
-            "url": "data/historical_return.json",
+            "url": f"{settings.PROJECT_REPO_BLOB_URL}/data/historical_return.json",
             "content_as_of": _file_mtime_iso(settings.HISTORICAL_RETURN_PATH),
             "fetched_at": now_taipei_iso(),
         },
@@ -122,6 +138,18 @@ def build_sources(date: str) -> list[dict]:
 # ---------------------------------------------------------------------------
 # ② observations
 # ---------------------------------------------------------------------------
+
+
+def _numeric_values(raw_values: dict) -> dict:
+    """官方 schema 的 values 只收數字：bool、字串、缺值（None）都會被拒收。
+    非數字的資訊已經寫在 statement 裡，這裡直接濾掉，不硬轉成假數字。
+    """
+
+    return {
+        key: value
+        for key, value in raw_values.items()
+        if isinstance(value, (int, float)) and not isinstance(value, bool)
+    }
 
 
 def _build_market_observation(obs_id: str, market_condition: dict) -> dict:
@@ -137,11 +165,8 @@ def _build_market_observation(obs_id: str, market_condition: dict) -> dict:
         "source_ref": ["S2"],
         "topic": "tw_market",
         "statement": statement,
-        "values": {
-            "index_change_pct": change_pct,
-            "is_large_decline": is_large_decline,
-            "volatility_level": volatility,
-        },
+        # 波動度等級、是否大跌日不是數字，已寫在 statement，不放進 values
+        "values": _numeric_values({"index_change_pct": change_pct}),
     }
 
 
@@ -213,7 +238,13 @@ def _build_stock_observation(obs_id: str, code: str, indicators: dict, has_scori
         }
         source_ref = ["S2"]
 
-    return {"obs_id": obs_id, "source_ref": source_ref, "topic": "stock", "statement": statement, "values": values}
+    return {
+        "obs_id": obs_id,
+        "source_ref": source_ref,
+        "topic": "stock",
+        "statement": statement,
+        "values": _numeric_values(values),
+    }
 
 
 def build_observations(
@@ -297,15 +328,16 @@ def build_market_view(market_condition: dict, market_obs_id: str, allocation_sum
     net_exposure_intent = determine_net_exposure_intent(allocation_summary, account_value)
     cash_ratio = allocation_summary.get("cash_ratio", 0.0)
     cash_band = 0.015  # 圍繞實際現金比例的小緩衝，反映記帳/整股捨入的正常誤差
-    # 故意不夾在 CASH_RATIO_MAX（25%）以內：這欄位是「事後反推」，如果實際現金比
-    # 已經超過官方上限（多半是 Compliance 重試用完、降級成 FAIL_BUT_PROCEED 放行
-    # 的情況），範圍就該誠實顯示超標的樣子，不能為了「看起來合規」硬夾出一個
-    # 下界比上界還大的無效區間——這個真的發生過，見 utils/dplan_writer.py 對應
-    # 的 DPLAN 測試案例。真正的合規判定看 Compliance 那一段的 violations，不是
-    # 這裡。只夾 [0, 1] 避免出現負數或超過 100% 這種明顯壞資料。
+    # 官方 schema 規定區間每個值都要在 [0, 0.25]。現金合規時上界夾在 CASH_RATIO_MAX，
+    # 避免例如現金 24% 加緩衝變成 25.5% 被結構層拒收。
+    # 現金已經超標時（多半是 Compliance 重試用完、降級成 FAIL_BUT_PROCEED 放行）
+    # 則故意不夾：硬夾會做出「下界 > 上界」的無效區間（2026-09-14 真的發生過），
+    # 而且就算夾進去也只是從 schema 拒收變成 C12 拒收。誠實照寫，交給
+    # validate_dplan() 擋下來不寫檔。
+    upper_cap = settings.CASH_RATIO_MAX if cash_ratio <= settings.CASH_RATIO_MAX else 1.0
     target_cash_pct_range = [
         round(max(cash_ratio - cash_band, 0.0), 4),
-        round(min(cash_ratio + cash_band, 1.0), 4),
+        round(min(cash_ratio + cash_band, upper_cap), 4),
     ]
 
     change_pct = market_condition.get("index_change_pct", 0.0)
@@ -340,7 +372,13 @@ def build_market_view(market_condition: dict, market_obs_id: str, allocation_sum
 # ---------------------------------------------------------------------------
 
 
-def _build_inference_logic(code: str, stock_detail: dict | None, signal: dict | None) -> str:
+def _truncate(text: str, max_length: int) -> str:
+    if len(text) <= max_length:
+        return text
+    return text[: max_length - 1] + "…"
+
+
+def _build_inference_logic(code: str, stock_detail: dict | None, signal: dict | None, stock_obs_id: str) -> str:
     parts = []
     if stock_detail and stock_detail.get("reason"):
         parts.append(stock_detail["reason"])
@@ -348,7 +386,13 @@ def _build_inference_logic(code: str, stock_detail: dict | None, signal: dict | 
         parts.append(signal["reasoning"])
     if not parts:
         return f"{code}：無額外評分/訊號說明（查無 stock_details 或 signal_analysis 推理文字）。"
-    return "；".join(parts)
+
+    logic = "；".join(parts)
+    if len(logic) < INFERENCE_LOGIC_MIN_LENGTH:
+        # 規則版 fallback 的推理常只有一句（例如「（規則版）K 值超買且已持股」14 字），
+        # 不到官方 20 字下限；補上它依據的事實出處，不另外編造推理內容
+        logic += f"（{code} 依據 {stock_obs_id} 所列技術指標數值判斷）"
+    return _truncate(logic, INFERENCE_LOGIC_MAX_LENGTH)
 
 
 def _build_inference_counter_evidence(facts: dict) -> str | None:
@@ -385,7 +429,7 @@ def build_inferences(
             {
                 "inf_id": inf_id,
                 "premise_refs": [market_obs_id, obs_id_by_code[code]],
-                "logic": _build_inference_logic(code, stock_detail, signal),
+                "logic": _build_inference_logic(code, stock_detail, signal, obs_id_by_code[code]),
                 "counter_evidence": _build_inference_counter_evidence(facts_by_code.get(code, {})),
                 "confidence": signal.get("confidence", 0.5) if signal else 0.5,
             }
@@ -443,7 +487,7 @@ def build_decisions_and_no_trade(
                 {
                     "ticker": code,
                     "reason_refs": [inf_id],
-                    "reason": item.get("reasoning", "配置比例與目前持股一致，維持不動"),
+                    "reason": _truncate(item.get("reasoning", "配置比例與目前持股一致，維持不動"), SHORT_TEXT_MAX_LENGTH),
                 }
             )
             continue
@@ -504,7 +548,7 @@ def build_orders(
                 "side": side,
                 "shares": abs(shares_to_trade),
                 "decision_ref": decision_id,
-                "derivation_detail": derivation_detail,
+                "derivation_detail": _truncate(derivation_detail, SHORT_TEXT_MAX_LENGTH),
             }
         )
     return orders
@@ -603,7 +647,7 @@ def build_dplan(final_state: dict, team_id: str, run_started_at: str) -> dict:
     agent_metadata = build_agent_metadata(run_started_at, now_taipei_iso())
 
     return {
-        "schema_version": "4.0",
+        "schema_version": settings.DPLAN_SCHEMA_VERSION,
         "doc_type": "D-Plan",
         "team_id": team_id,
         "trade_date": date,
@@ -618,9 +662,28 @@ def build_dplan(final_state: dict, team_id: str, run_started_at: str) -> dict:
     }
 
 
+@lru_cache(maxsize=1)
+def _official_schema_validator() -> Draft202012Validator:
+    with open(settings.DPLAN_SCHEMA_PATH, encoding="utf-8") as f:
+        schema = json.load(f)
+    return Draft202012Validator(schema, format_checker=Draft202012Validator.FORMAT_CHECKER)
+
+
+def check_official_schema(dplan: dict) -> list[str]:
+    """用主辦方官方 schema 做結構層驗證，回傳每一條錯誤（含出錯欄位路徑）。"""
+
+    validator = _official_schema_validator()
+    errors = sorted(validator.iter_errors(dplan), key=lambda error: list(error.absolute_path))
+    return [
+        f"[schema] {'/'.join(str(part) for part in error.absolute_path) or '(root)'}：{error.message}"
+        for error in errors
+    ]
+
+
 def validate_dplan(dplan: dict, current_holdings: dict, allocation_plan: dict, allocation_summary: dict) -> None:
     """送出前的自我檢查，對應指南「提交前自我檢查」裡機械可查的項目。
 
+    第一步先跑官方 schema（結構層），再做 schema 表達不了的語意檢查。
     全部檢查完才一次丟出，不是抓到第一個問題就停，這樣每次修正能看到全貌。
     有問題就丟 DPlanValidationError，呼叫端（main.py）不應該把沒過檢查的
     檔案寫到硬碟。
@@ -632,7 +695,7 @@ def validate_dplan(dplan: dict, current_holdings: dict, allocation_plan: dict, a
     「處理過」就假設沒事，一定要在送出前自己再檢查一次官方硬規則。
     """
 
-    problems: list[str] = []
+    problems: list[str] = check_official_schema(dplan)
 
     cash_lo, cash_hi = dplan["market_view"]["posture"]["target_cash_pct_range"]
     if cash_lo > cash_hi:
@@ -699,8 +762,8 @@ def validate_dplan(dplan: dict, current_holdings: dict, allocation_plan: dict, a
         problems.append(f"以下目前持股沒有出現在 decisions 或 no_trade_decisions：{sorted(missing)}")
 
     # 超賣檢查（C13：賣出股數超過實際持有股數，整份 D-Plan 被拒收）。
-    # 官方結算 API 還沒接上（見 utils/holdings_reconciliation.py），先用內部
-    # 帳本當上限；拿到真資料後這裡會自動改用官方數字，呼叫端不用改。
+    # v4.2 起官方不提供持股查詢 API（見 utils/holdings_reconciliation.py），
+    # 這裡用內部帳本當上限；繳交前仍須人工到參賽者後台「庫存明細」核對。
     official_holdings = fetch_official_holdings(dplan["trade_date"])
     holdings_shares = (
         {code: shares for code, shares in official_holdings.items()}

@@ -226,6 +226,9 @@ def main() -> int:
     print(f"日誌：{log_path}")
     print(f"報告書：{report_path}")
     print(f"D-Plan：{dplan_path or '（未產生，詳見日誌——多半是 TEAM_ID 未設定或驗證沒過）'}")
+    if dplan_path:
+        # 官方不提供持股查詢 API，超賣檢查只能用內部帳本，系統結算可能跟帳本對不上
+        print("⚠️ 繳交前請到參賽者後台「庫存明細」核對每筆賣出股數，避免超賣（C13 整份拒收）。")
     if final_state.get("errors"):
         print(f"執行過程有 {len(final_state['errors'])} 筆錯誤，詳見日誌。")
 

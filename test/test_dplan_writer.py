@@ -29,13 +29,13 @@ def _indicators(code, price=100.0):
 
 
 def _final_state():
-    """A：新買進（BUY）。B：股數不變（no_trade）。C：全部出清（SELL_ALL），
+    """1101(A)：新買進（BUY）。1102(B)：股數不變（no_trade）。1103(C)：全部出清（SELL_ALL），
     刻意不給 stock_details，模擬「既有持股但今天不在候選池評分內」的孤兒持股。
     """
 
-    market_data = {"A": _indicators("A", 100.0), "B": _indicators("B", 50.0), "C": _indicators("C", 30.0)}
+    market_data = {"1101": _indicators("1101", 100.0), "1102": _indicators("1102", 50.0), "1103": _indicators("1103", 30.0)}
     stock_details = {
-        "A": {
+        "1101": {
             "ma20_ma60_ratio": 1.0,
             "k_value": 60,
             "d_value": 50,
@@ -47,7 +47,7 @@ def _final_state():
             "historical_return": {"return_pct": 30.0, "trades": 20},
             "credibility_weighted_return": 30.0,
         },
-        "B": {
+        "1102": {
             "ma20_ma60_ratio": 1.0,
             "k_value": 55,
             "d_value": 50,
@@ -59,12 +59,12 @@ def _final_state():
             "historical_return": {"return_pct": 10.0, "trades": 15},
             "credibility_weighted_return": 7.5,
         },
-        # "C" 故意不放：模擬孤兒持股（今天不在候選池評分內）
+        # "1103" 故意不放：模擬孤兒持股（今天不在候選池評分內）
     }
     signal_analysis = {
-        "A": {"action": "BUY", "confidence": 0.8, "reasoning": "MA金叉且K>D，訊號轉強"},
-        "B": {"action": "HOLD", "confidence": 0.6, "reasoning": "訊號中性，維持觀望"},
-        "C": {
+        "1101": {"action": "BUY", "confidence": 0.8, "reasoning": "MA金叉且K>D，訊號轉強"},
+        "1102": {"action": "HOLD", "confidence": 0.6, "reasoning": "訊號中性，維持觀望"},
+        "1103": {
             "action": "SELL",
             "confidence": 0.9,
             "reasoning": "硬停損強制執行，損益 -7.5%",
@@ -72,11 +72,11 @@ def _final_state():
         },
     }
     current_holdings = {
-        "B": {"shares": 2000, "avg_cost": 45.0, "holding_days": 5},
-        "C": {"shares": 3000, "avg_cost": 35.0, "holding_days": 10},
+        "1102": {"shares": 2000, "avg_cost": 45.0, "holding_days": 5},
+        "1103": {"shares": 3000, "avg_cost": 35.0, "holding_days": 10},
     }
     allocation_plan = {
-        "A": {
+        "1101": {
             "final_allocation": 0.10,
             "target_shares": 1000,
             "current_holding": 0,
@@ -86,7 +86,7 @@ def _final_state():
             "transaction_fee": 142.5,
             "reasoning": "6年報酬率高，技術面強勢",
         },
-        "B": {
+        "1102": {
             "final_allocation": 0.05,
             "target_shares": 2000,
             "current_holding": 2000,
@@ -96,7 +96,7 @@ def _final_state():
             "transaction_fee": 0.0,
             "reasoning": "報酬中等，維持觀望",
         },
-        "C": {
+        "1103": {
             "final_allocation": 0.0,
             "target_shares": 0,
             "current_holding": 3000,
@@ -108,10 +108,10 @@ def _final_state():
         },
     }
     # validate_dplan() 現在會獨立覆核持股檔數（20-30檔）跟現金比例（<25%）——
-    # A/B/C 三檔不夠撐過這兩個檢查，補 18 檔沒有交易動作的填充持股（F01~F18），
+    # A/B/C 三檔不夠撐過這兩個檢查，補 18 檔沒有交易動作的填充持股（2001~2018，官方 schema 要求 ticker 是 4 位數字），
     # 湊到 20 檔、現金比例壓到合規範圍，才不會讓其他只在意 A/B/C 行為的測試
     # 意外被新加的獨立覆核擋下來。
-    filler_codes = [f"F{i:02d}" for i in range(1, 19)]
+    filler_codes = [f"{2000 + i}" for i in range(1, 19)]
     for code in filler_codes:
         market_data[code] = _indicators(code, 20.0)
         current_holdings[code] = {"shares": 500, "avg_cost": 18.0, "holding_days": 3}
@@ -152,7 +152,7 @@ def _final_state():
 # DPLAN-01: 從 final_state 組出的 D-Plan，引用鏈完整，驗證不該報錯
 def test_dplan01_build_and_validate_happy_path():
     state = _final_state()
-    dplan = build_dplan(state, "TEAM_TEST", "2026-09-18T08:00:00+0800")
+    dplan = build_dplan(state, "TEAM_TEST", "2026-09-18T08:00:00+08:00")
     validate_dplan(dplan, state["current_holdings"], state["allocation_plan"], state["allocation_summary"])  # 不該拋例外
 
     assert dplan["team_id"] == "TEAM_TEST"
@@ -164,42 +164,42 @@ def test_dplan01_build_and_validate_happy_path():
 # DPLAN-02: 沒有 stock_details 的孤兒持股（C），觀察只能引用 S2，不能假裝有候選池評分依據
 def test_dplan02_orphan_holding_gets_fallback_observation_source():
     state = _final_state()
-    dplan = build_dplan(state, "TEAM_TEST", "2026-09-18T08:00:00+0800")
+    dplan = build_dplan(state, "TEAM_TEST", "2026-09-18T08:00:00+08:00")
 
-    c_observation = next(o for o in dplan["observations"] if o["statement"].startswith("C："))
+    c_observation = next(o for o in dplan["observations"] if o["statement"].startswith("1103："))
     assert c_observation["source_ref"] == ["S2"]
 
-    a_observation = next(o for o in dplan["observations"] if o["statement"].startswith("A："))
+    a_observation = next(o for o in dplan["observations"] if o["statement"].startswith("1101："))
     assert set(a_observation["source_ref"]) == {"S2", "S3", "S4"}
 
 
 # DPLAN-03: 每檔目前持股（B、C）都要出現在 decisions 或 no_trade_decisions 恰好一次
 def test_dplan03_every_current_holding_covered_exactly_once():
     state = _final_state()
-    dplan = build_dplan(state, "TEAM_TEST", "2026-09-18T08:00:00+0800")
+    dplan = build_dplan(state, "TEAM_TEST", "2026-09-18T08:00:00+08:00")
 
     decision_tickers = [d["ticker"] for d in dplan["decisions"]]
     no_trade_tickers = [n["ticker"] for n in dplan["no_trade_decisions"]]
 
-    assert "B" in no_trade_tickers and "B" not in decision_tickers  # 股數沒變 -> no_trade
-    assert "C" in decision_tickers and "C" not in no_trade_tickers  # 全部出清 -> decisions
-    assert "A" in decision_tickers  # 新買進 -> decisions
+    assert "1102" in no_trade_tickers and "1102" not in decision_tickers  # 股數沒變 -> no_trade
+    assert "1103" in decision_tickers and "1103" not in no_trade_tickers  # 全部出清 -> decisions
+    assert "1101" in decision_tickers  # 新買進 -> decisions
 
 
 # DPLAN-04: 新買進、全部出清的 decision action 判斷正確
 def test_dplan04_decision_actions_classified_correctly():
     state = _final_state()
-    dplan = build_dplan(state, "TEAM_TEST", "2026-09-18T08:00:00+0800")
+    dplan = build_dplan(state, "TEAM_TEST", "2026-09-18T08:00:00+08:00")
 
     by_ticker = {d["ticker"]: d for d in dplan["decisions"]}
-    assert by_ticker["A"]["action"] == BUY
-    assert by_ticker["C"]["action"] == SELL_ALL
+    assert by_ticker["1101"]["action"] == BUY
+    assert by_ticker["1103"]["action"] == SELL_ALL
 
 
 # DPLAN-05: ★ 引用不存在的節點，validate_dplan 要抓出來（防反例 TEAM_043 那種孤兒引用）
 def test_dplan05_broken_reference_is_rejected():
     state = _final_state()
-    dplan = build_dplan(state, "TEAM_TEST", "2026-09-18T08:00:00+0800")
+    dplan = build_dplan(state, "TEAM_TEST", "2026-09-18T08:00:00+08:00")
     dplan["inferences"][0]["premise_refs"].append("O999")  # 引用不存在的 observation
 
     try:
@@ -212,9 +212,9 @@ def test_dplan05_broken_reference_is_rejected():
 # DPLAN-06: ★ 超賣（委託賣出股數超過實際持有股數）要被擋下，不能讓 C13 拒收的檔案生出來
 def test_dplan06_oversell_is_rejected():
     state = _final_state()
-    dplan = build_dplan(state, "TEAM_TEST", "2026-09-18T08:00:00+0800")
+    dplan = build_dplan(state, "TEAM_TEST", "2026-09-18T08:00:00+08:00")
 
-    c_order = next(o for o in dplan["orders"] if o["ticker"] == "C")
+    c_order = next(o for o in dplan["orders"] if o["ticker"] == "1103")
     c_order["shares"] = 99_000  # C 只有 3000 股，這裡故意超賣
 
     try:
@@ -227,14 +227,14 @@ def test_dplan06_oversell_is_rejected():
 # DPLAN-07: 持股覆蓋不完整（少了一檔目前持股）要被擋下
 def test_dplan07_missing_holding_coverage_is_rejected():
     state = _final_state()
-    dplan = build_dplan(state, "TEAM_TEST", "2026-09-18T08:00:00+0800")
-    dplan["no_trade_decisions"] = [n for n in dplan["no_trade_decisions"] if n["ticker"] != "B"]
+    dplan = build_dplan(state, "TEAM_TEST", "2026-09-18T08:00:00+08:00")
+    dplan["no_trade_decisions"] = [n for n in dplan["no_trade_decisions"] if n["ticker"] != "1102"]
 
     try:
         validate_dplan(dplan, state["current_holdings"], state["allocation_plan"], state["allocation_summary"])
         assert False, "應該要拋出 DPlanValidationError"
     except DPlanValidationError as exc:
-        assert "B" in str(exc)
+        assert "1102" in str(exc)
 
 
 # DPLAN-15: ★ 獨立覆核——現金比例超過官方25%上限要被擋下，即使上游 Compliance
@@ -242,7 +242,7 @@ def test_dplan07_missing_holding_coverage_is_rejected():
 # （這正是這項檢查存在的理由：不能因為上游「處理過」就假設沒事）。
 def test_dplan15_independent_recheck_rejects_cash_over_ceiling():
     state = _final_state()
-    dplan = build_dplan(state, "TEAM_TEST", "2026-09-18T08:00:00+0800")
+    dplan = build_dplan(state, "TEAM_TEST", "2026-09-18T08:00:00+08:00")
     over_ceiling_summary = dict(state["allocation_summary"], cash_ratio=0.30)
 
     try:
@@ -255,7 +255,7 @@ def test_dplan15_independent_recheck_rejects_cash_over_ceiling():
 # DPLAN-16: ★ 獨立覆核——持股檔數不在 20-30 檔範圍要被擋下
 def test_dplan16_independent_recheck_rejects_stock_count_out_of_range():
     state = _final_state()
-    dplan = build_dplan(state, "TEAM_TEST", "2026-09-18T08:00:00+0800")
+    dplan = build_dplan(state, "TEAM_TEST", "2026-09-18T08:00:00+08:00")
     # 拔掉大部分填充持股，讓持股檔數跌到 20 檔以下
     too_few = dict(list(state["allocation_plan"].items())[:5])
 
@@ -269,9 +269,9 @@ def test_dplan16_independent_recheck_rejects_stock_count_out_of_range():
 # DPLAN-17: ★ 獨立覆核——單股配置超過上限（台積電25%、其他10%）要被擋下
 def test_dplan17_independent_recheck_rejects_single_stock_over_limit():
     state = _final_state()
-    dplan = build_dplan(state, "TEAM_TEST", "2026-09-18T08:00:00+0800")
+    dplan = build_dplan(state, "TEAM_TEST", "2026-09-18T08:00:00+08:00")
     over_limit_plan = dict(state["allocation_plan"])
-    over_limit_plan["A"] = dict(over_limit_plan["A"], final_allocation=0.30)  # 超過其他股票10%上限
+    over_limit_plan["1101"] = dict(over_limit_plan["1101"], final_allocation=0.30)  # 超過其他股票10%上限
 
     try:
         validate_dplan(dplan, state["current_holdings"], over_limit_plan, state["allocation_summary"])
@@ -283,7 +283,7 @@ def test_dplan17_independent_recheck_rejects_single_stock_over_limit():
 # DPLAN-08: write_dplan 沒有 team_id 就該拒絕寫檔，不能生出一份 team_id 是空字串的 D-Plan
 def test_dplan08_write_dplan_requires_team_id():
     state = _final_state()
-    dplan = build_dplan(state, "", "2026-09-18T08:00:00+0800")
+    dplan = build_dplan(state, "", "2026-09-18T08:00:00+08:00")
 
     try:
         write_dplan(dplan)
@@ -296,7 +296,7 @@ def test_dplan08_write_dplan_requires_team_id():
 def test_dplan09_write_dplan_uses_official_filename_convention(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "REPORTS_DIR", tmp_path)
     state = _final_state()
-    dplan = build_dplan(state, "TEAM_TEST", "2026-09-18T08:00:00+0800")
+    dplan = build_dplan(state, "TEAM_TEST", "2026-09-18T08:00:00+08:00")
 
     path = write_dplan(dplan)
     assert path.name == "D-Plan_TEAM_TEST_2026-09-18.json"
@@ -348,7 +348,7 @@ def test_dplan13_cash_range_stays_valid_when_actual_cash_exceeds_ceiling():
 # DPLAN-14: validate_dplan 也要把「下界>上界」這種壞資料擋下來，不能只靠建構端不出錯
 def test_dplan14_validator_rejects_invalid_cash_range():
     state = _final_state()
-    dplan = build_dplan(state, "TEAM_TEST", "2026-09-18T08:00:00+0800")
+    dplan = build_dplan(state, "TEAM_TEST", "2026-09-18T08:00:00+08:00")
     dplan["market_view"]["posture"]["target_cash_pct_range"] = [0.5, 0.1]
 
     try:
@@ -361,8 +361,85 @@ def test_dplan14_validator_rejects_invalid_cash_range():
 # DPLAN-12: market_view 的 basis_refs 一定要指向真的存在的大盤 observation
 def test_dplan12_market_view_basis_refs_points_to_real_observation():
     state = _final_state()
-    dplan = build_dplan(state, "TEAM_TEST", "2026-09-18T08:00:00+0800")
+    dplan = build_dplan(state, "TEAM_TEST", "2026-09-18T08:00:00+08:00")
 
     obs_ids = {o["obs_id"] for o in dplan["observations"]}
     assert set(dplan["market_view"]["basis_refs"]).issubset(obs_ids)
     assert dplan["market_view"]["regime"] in {"risk_on", "neutral", "risk_off"}
+
+
+# DPLAN-18: ★ 產出的 D-Plan 要通過主辦方官方 schema v4.2（結構層），版本號照抄 4.2
+def test_dplan18_output_passes_official_schema():
+    from utils.dplan_writer import check_official_schema
+
+    state = _final_state()
+    dplan = build_dplan(state, "TEAM_TEST", "2026-09-18T08:00:00+08:00")
+
+    assert dplan["schema_version"] == "4.2"
+    assert check_official_schema(dplan) == []
+
+
+# DPLAN-19: ★ 時間戳一律 +08:00（帶冒號）；舊版 strftime %z 產生的 +0800 會被 schema 拒收
+def test_dplan19_timestamps_use_colon_offset():
+    state = _final_state()
+    dplan = build_dplan(state, "TEAM_TEST", "2026-09-18T08:00:00+08:00")
+
+    timestamps = [s["content_as_of"] for s in dplan["sources"]] + [s["fetched_at"] for s in dplan["sources"]]
+    timestamps.append(dplan["agent_metadata"]["run_completed_at"])
+    assert all(ts.endswith("+08:00") for ts in timestamps)
+
+
+# DPLAN-20: ★ observation.values 只收數字——bool（is_large_decline）、字串（volatility_level）、
+# 缺值（None）都不能出現（2026-09-14 真實檔案因此不符 schema）
+def test_dplan20_observation_values_are_numbers_only():
+    state = _final_state()
+    state["market_condition"]["is_large_decline"] = True
+    state["market_data"]["1103"]["K"] = None  # 孤兒持股缺 K 值
+
+    dplan = build_dplan(state, "TEAM_TEST", "2026-09-18T08:00:00+08:00")
+
+    for observation in dplan["observations"]:
+        for value in observation["values"].values():
+            assert isinstance(value, (int, float)) and not isinstance(value, bool)
+    market_observation = dplan["observations"][0]
+    assert "大跌日" in market_observation["statement"]  # 非數字資訊改寫在 statement
+
+
+# DPLAN-21: ★ 規則版 fallback 的推理文字太短（<20 字）要補上事實出處，不能被 schema 拒收
+def test_dplan21_short_inference_logic_padded_to_minimum_length():
+    state = _final_state()
+    state["stock_details"]["1101"]["reason"] = "K 值超買"
+    state["signal_analysis"]["1101"]["reasoning"] = ""
+
+    dplan = build_dplan(state, "TEAM_TEST", "2026-09-18T08:00:00+08:00")
+
+    for inference in dplan["inferences"]:
+        assert 20 <= len(inference["logic"]) <= 1000
+
+
+# DPLAN-22: 現金合規但接近上限（24%）時，區間上界加緩衝後不能超過 schema 的 0.25
+def test_dplan22_cash_range_capped_at_ceiling_when_compliant():
+    from utils.dplan_writer import build_market_view
+
+    near_ceiling_summary = {"total_buy_cost": 0.0, "total_sell_proceeds": 0.0, "cash_ratio": 0.24}
+    market_view = build_market_view(
+        {"index_change_pct": 0.0, "is_large_decline": False, "volatility_level": "NORMAL"},
+        "O1",
+        near_ceiling_summary,
+        1_000_000.0,
+    )
+    lo, hi = market_view["posture"]["target_cash_pct_range"]
+    assert lo <= hi <= 0.25
+
+
+# DPLAN-23: ★ 不符官方 schema 的 D-Plan（例如 ticker 不是 4 位數字）validate_dplan 要擋下
+def test_dplan23_validator_rejects_schema_violation():
+    state = _final_state()
+    dplan = build_dplan(state, "TEAM_TEST", "2026-09-18T08:00:00+08:00")
+    dplan["orders"][0]["ticker"] = "ABCD"
+
+    try:
+        validate_dplan(dplan, state["current_holdings"], state["allocation_plan"], state["allocation_summary"])
+        assert False, "應該要拋出 DPlanValidationError"
+    except DPlanValidationError as exc:
+        assert "[schema]" in str(exc)

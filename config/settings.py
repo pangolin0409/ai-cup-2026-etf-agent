@@ -94,6 +94,7 @@ CANDIDATE_POOL_PATH = DATA_DIR / "candidate_pool.json"
 CURRENT_PORTFOLIO_PATH = _DATA_DIR_ACTIVE / "current_portfolio.json"
 PORTFOLIO_HISTORY_DIR = _DATA_DIR_ACTIVE / "portfolio_history"  # 每日持倉快照存檔，供事後查核/回測用
 ACTIVE_ETF_HOLDINGS_PATH = DATA_DIR / "active_etf_holdings.json"
+ACTIVE_ETF_HOLDINGS_SOURCE_URL = "https://act-etf.fundmeow.com/data.json"  # S3 原始外部來源（公開不需認證）
 ACTIVE_ETF_HOLDINGS_TOP_N = 15  # 見update_active_etf_holdings.py、agents/compliance_checker.py的Active Share比較範圍
 
 # 單股超限5天寬限期追蹤（比賽辦法第六節第(十三)點註3）：股價波動（不是加碼）造成單股
@@ -127,6 +128,11 @@ LAYER3_STAGE2_RESULT_PATH = STOCK_SELECTION_OUTPUT_DIR / "layer3_stage2_result.j
 
 OFFICIAL_DOC_DIR = PROJECT_ROOT / "official_doc"
 OFFICIAL_STOCK_LIST_PATH = OFFICIAL_DOC_DIR / "stock_150_list.csv"  # 主辦方公告的 150 檔可交易名單
+DPLAN_SCHEMA_VERSION = "4.2"  # 主辦方 schema 用 const 鎖死版本號，不一致直接拒收
+DPLAN_SCHEMA_PATH = OFFICIAL_DOC_DIR / "D-Plan.schema_v4.2.json"
+# D-Plan sources 的 url 必須是絕對 URI；內部自產資料（回測結果）指向 repo 上的對應檔案，
+# 配合 agent_metadata.code_version 對帳
+PROJECT_REPO_BLOB_URL = "https://github.com/pangolin0409/ai-cup-2026-etf-agent/blob/main"
 
 
 # ---------------------------------------------------------------------------
