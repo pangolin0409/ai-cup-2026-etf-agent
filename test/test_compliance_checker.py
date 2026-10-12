@@ -63,14 +63,22 @@ def test_comp04_negative_cash_is_critical():
     assert result["status"] == "CRITICAL"
 
 
-# COMP-05: 所有股票都必須在候選清單內
+# COMP-05: 交易後仍持有的股票都必須在官方 150 檔名單內
 def test_comp05_stock_range_check():
-    candidate_pool = [{"code": "2330"}]
-    ok = check_stock_range(_plan(**{"2330": 0.10}), candidate_pool)
-    bad = check_stock_range(_plan(**{"2330": 0.10, "9999": 0.05}), candidate_pool)
+    official_universe = {"2330": {"name": "台積電"}, "2412": {"name": "中華電"}}
+    ok = check_stock_range(_plan(**{"2330": 0.10}), official_universe)
+    bad = check_stock_range(_plan(**{"2330": 0.10, "9999": 0.05}), official_universe)
     assert ok["status"] == "PASS"
     assert bad["status"] == "FAIL"
     assert bad["out_of_range_codes"] == ["9999"]
+
+
+# COMP-05b: ★ 2026-10-12 練習帳本實例：比對的是官方 150 檔（不是 40 檔候選池），
+# 而且今天要賣光（target_shares=0）的股票不算持有——原本兩點都錯，13 檔合法持股被誤判
+def test_comp05b_stock_range_ignores_stocks_being_sold_out():
+    official_universe = {"2330": {"name": "台積電"}, "1605": {"name": "華新"}}
+    plan = _plan(**{"2330": 0.10, "1605": (0.0, 0), "9999": (0.0, 0)})  # 1605、9999 今天出清
+    assert check_stock_range(plan, official_universe)["status"] == "PASS"
 
 
 # COMP-06: ★ 整股交易：股數必須是1000的倍數
@@ -122,10 +130,14 @@ def test_comp10_active_share_uses_official_formula_not_shortcut():
 
 # COMP-11: 6項檢查全部通過才算完全合規
 def test_comp11_all_checks_pass_gives_pass_status():
-    allocation_plan = _plan(**{f"c{i}": (0.87 / 25, 1000) for i in range(25)})
+    from utils.official_universe import load_official_stock_universe
+
+    # 持股名單檢查對照官方 150 檔，這裡要用真的代號（假代號 c0~c24 會被判定名單外）
+    official_codes = sorted(code for code in load_official_stock_universe() if code != "2330")[:25]
+    allocation_plan = _plan(**{code: (0.87 / 25, 1000) for code in official_codes})
     state = {
         "allocation_plan": allocation_plan,
-        "candidate_pool": [{"code": f"c{i}"} for i in range(25)],
+        "candidate_pool": [{"code": code} for code in official_codes],
         "active_etf_holdings": {"ETF": {"UNRELATED": 0.5}},
         "allocation_summary": {"cash_ratio": 0.13},
     }

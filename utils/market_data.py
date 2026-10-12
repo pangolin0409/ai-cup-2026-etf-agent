@@ -212,7 +212,7 @@ class MarketDataLoader:
                 寫 D-Plan（main.py，T-1 晚上到 T 開盤前）時傳 False：T 的價格
                 還不存在，average_price 與 close 一律用前日收盤價，跟主辦方 C12
                 用 T-1 收盤價估算淨買賣、現金比的基準一致。回放已收盤日子並且
-                當場結算的雙軌實驗才傳 True。
+                當場結算的實驗回放（run_shadow_b.py）才傳 True。
 
         Returns:
             {stock_code: indicators_dict}，抓取失敗的股票會被跳過並記錄在

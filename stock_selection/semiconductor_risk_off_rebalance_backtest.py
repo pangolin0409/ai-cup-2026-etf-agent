@@ -54,7 +54,7 @@ def load_current_holding_weights() -> dict[str, float]:
     import json
 
     holdings = json.loads(
-        (PROJECT_ROOT / "data" / "dual_a" / "current_portfolio.json").read_text(encoding="utf-8")
+        (PROJECT_ROOT / "data" / "test" / "current_portfolio.json").read_text(encoding="utf-8")
     )["holdings"]
 
     market_value_by_code = {}

@@ -17,7 +17,7 @@ Layer1→Layer2→Layer3 全流程「假裝是某一天」重建（2026-09-29，
 Layer3的LLM。這裡是真的把Layer1→Layer2→Layer3（含Stage1逐股、Stage2跨股，
 兩者都是真實LLM呼叫）串起來跑一次，產生一份可以實際拿去餵給SelectorAgent的
 候選名單——這一步只需要跑一次（Layer3本來就是週更頻率，不是每天重算），
-之後雙軌模擬每天只需要重跑Strategist的技術指標判斷（見run_dual_track.py）。
+之後雙軌模擬每天只需要重跑Strategist的技術指標判斷（見已退役的 run_dual_track.py，A 組資料現在在 data/test）。
 
 輸出（都在 stock_selection/output/dual_track/）：
 - layer2_ranked_{date}.csv：Layer1通過股 x Layer2完整排序，B軌道直接拿這份

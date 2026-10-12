@@ -39,6 +39,7 @@ Selector 階段那種「整檔踢掉」的粗略預防措施更精準，也不�
 
 from config import settings
 from agents.base_agent import BaseAgent
+from utils.official_universe import load_official_stock_universe
 from utils.single_stock_overage import evaluate_single_stock_overage
 from utils.state_manager import PipelineState
 
@@ -115,11 +116,21 @@ def check_cash_ratio(cash_ratio: float) -> dict:
     return {"required": required, "actual": round(cash_ratio, 4), "status": "PASS"}
 
 
-def check_stock_range(allocation_plan: dict, candidate_pool: list[dict]) -> dict:
-    """檢查 4️⃣：所有股票都在候選清單內。"""
+def check_stock_range(allocation_plan: dict, official_universe: dict) -> dict:
+    """檢查 4️⃣：交易後仍持有的股票都在主辦方公告的 150 檔名單內（比賽辦法：持有非150檔個股記警告）。
 
-    valid_codes = {c["code"] for c in candidate_pool}
-    out_of_range = [code for code in allocation_plan if code not in valid_codes]
+    【2026-10-12 修正】原本比對的是 data/candidate_pool.json（Layer3 篩出的 40 檔，
+    只是 150 檔的子集合），而且連今天要賣光的股票也算進去——Layer3 名單一更新，
+    還在 150 檔內、只是掉出候選池的舊持股，賣出當天就被誤判成「持有非150檔」，
+    除了誤記警告，反饋還會逼 Allocator 把它們全部剔除，練習帳本 10/12 因此
+    現金衝到 31.6%。現在只看 target_shares > 0 的股票，對照官方 150 檔。
+    """
+
+    out_of_range = [
+        code
+        for code, item in allocation_plan.items()
+        if item.get("target_shares", 0) > 0 and code not in official_universe
+    ]
     return {
         "all_in_list": not out_of_range,
         "out_of_range_codes": out_of_range,
@@ -305,14 +316,13 @@ def build_feedback_to_allocator(checks: dict) -> dict:
             "action": "降低超過上限的股票占比到限額以內",
         }
 
-    # 之前完全沒處理：候選池目前固定 40 檔，這條規則實務上不會觸發，但候選池
-    # 一旦更新（例如定期換股），舊持股可能被排除在新池子外，這條就會真的違規，
-    # 沒有這段的話 Allocator 收到反饋也不知道要做什麼，2 次重試都是空轉。
+    # 正常流程不會觸發（Selector／Allocator 只會碰官方 150 檔），留著當最後防線：
+    # 真的出現名單外的股票時，Allocator 才知道要移除哪幾檔，不會 2 次重試都空轉。
     stock_range_check = checks["stock_range"]
     if stock_range_check["status"] == "FAIL":
         feedback["stock_range_adjustment"] = {
             "out_of_range_codes": stock_range_check["out_of_range_codes"],
-            "action": f"移除不在候選池內的股票：{stock_range_check['out_of_range_codes']}",
+            "action": f"移除不在官方150檔名單內的股票：{stock_range_check['out_of_range_codes']}",
         }
 
     active_share_check = checks["active_share"]
@@ -357,7 +367,6 @@ class ComplianceCheckerAgent(BaseAgent):
 
     def run(self, state: PipelineState) -> dict:
         allocation_plan = state["allocation_plan"]
-        candidate_pool = state["candidate_pool"]
         active_etf_holdings = state.get("active_etf_holdings", {})
         cash_ratio = state["allocation_summary"].get("cash_ratio", 0.0)
 
@@ -365,7 +374,7 @@ class ComplianceCheckerAgent(BaseAgent):
             "stock_count": check_stock_count(allocation_plan),
             "single_stock_limit": check_single_stock_limit(allocation_plan),
             "cash_ratio": check_cash_ratio(cash_ratio),
-            "stock_range": check_stock_range(allocation_plan, candidate_pool),
+            "stock_range": check_stock_range(allocation_plan, load_official_stock_universe()),
             "active_share": check_active_share(allocation_plan, active_etf_holdings),
             "trading_restriction": check_trading_restriction(allocation_plan),
             "single_stock_overage": check_single_stock_overage(

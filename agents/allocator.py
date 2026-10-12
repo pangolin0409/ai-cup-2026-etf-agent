@@ -48,6 +48,7 @@ import csv
 from config import settings
 from agents.base_agent import BaseAgent
 from agents.selector import calculate_selection_score
+from utils.single_stock_overage import limit_for
 from utils.state_manager import PipelineState
 
 BUY, SELL, HOLD = "BUY", "SELL", "HOLD"
@@ -586,6 +587,97 @@ def allocate_shares_with_shared_pool(
     return target_shares
 
 
+NO_TRADE_BAND_NOTE = "調整金額小於淨值 {band:.0%}（容忍區間），維持原股數，省手續費"
+DEFERRED_CHANGE_NOTE = "當日調整超過 {limit} 檔（D-Plan 上限），重要性較低，延到之後再調整"
+
+
+def _is_over_single_stock_limit(code: str, current_shares: int, price: float, account_value: float) -> bool:
+    return account_value > 0 and current_shares * price / account_value > limit_for(code) + settings.ROUNDING_TOLERANCE
+
+
+def apply_no_trade_band(
+    target_shares_by_code: dict[str, int],
+    current_holdings: dict,
+    market_data: dict,
+    account_value: float,
+    sell_signal_codes: set[str],
+) -> tuple[dict[str, int], list[str]]:
+    """容忍區間：已持有、只是加減碼、調整金額 < 淨值 × NO_TRADE_BAND_PCT 的股票維持原股數。
+
+    一律照做、不受容忍區間限制的例外：新買（原本 0 股）、出清（目標 0 股）、
+    Strategist 的賣出訊號（停損／趨勢反轉／超買減碼是策略決定，不是權重漂移）、
+    目前部位已超過單股上限（要減回來，不能因為差額小就放著）。
+
+    Returns:
+        (調整後的目標股數, 因容忍區間維持原股數的代號)
+    """
+
+    adjusted = dict(target_shares_by_code)
+    held_codes: list[str] = []
+    band_amount = settings.NO_TRADE_BAND_PCT * account_value
+    for code, target_shares in target_shares_by_code.items():
+        current_shares = current_holdings.get(code, {}).get("shares", 0)
+        if current_shares == 0 or target_shares == 0 or target_shares == current_shares:
+            continue
+        if code in sell_signal_codes:
+            continue
+        price = market_data.get(code, {}).get("order_sizing_close")
+        if not price or account_value <= 0:
+            continue
+        if _is_over_single_stock_limit(code, current_shares, price, account_value):
+            continue
+        if abs(target_shares - current_shares) * price < band_amount:
+            adjusted[code] = current_shares
+            held_codes.append(code)
+    return adjusted, held_codes
+
+
+def cap_daily_changes(
+    target_shares_by_code: dict[str, int],
+    current_holdings: dict,
+    market_data: dict,
+    account_value: float,
+    sell_signal_codes: set[str],
+) -> tuple[dict[str, int], list[str]]:
+    """當天要動的股票超過 DPLAN_MAX_DAILY_CHANGES 檔時，重要性低的維持原股數、延到之後。
+
+    重要性由高到低：Strategist 賣出訊號 → 修正單股超限 → 出清 → 新買 → 加減碼；
+    同一類裡調整金額大的優先（影響大的先做）。
+
+    Returns:
+        (調整後的目標股數, 被延後的代號)
+    """
+
+    def current_shares_of(code: str) -> int:
+        return current_holdings.get(code, {}).get("shares", 0)
+
+    changed_codes = [code for code, target in target_shares_by_code.items() if target != current_shares_of(code)]
+    if len(changed_codes) <= settings.DPLAN_MAX_DAILY_CHANGES:
+        return dict(target_shares_by_code), []
+
+    def priority(code: str) -> tuple[int, float]:
+        current_shares, target_shares = current_shares_of(code), target_shares_by_code[code]
+        price = market_data.get(code, {}).get("order_sizing_close") or 0.0
+        if code in sell_signal_codes:
+            category = 0
+        elif _is_over_single_stock_limit(code, current_shares, price, account_value):
+            category = 1
+        elif target_shares == 0:
+            category = 2
+        elif current_shares == 0:
+            category = 3
+        else:
+            category = 4
+        return category, -abs(target_shares - current_shares) * price
+
+    ranked_codes = sorted(changed_codes, key=priority)
+    deferred_codes = ranked_codes[settings.DPLAN_MAX_DAILY_CHANGES :]
+    adjusted = dict(target_shares_by_code)
+    for code in deferred_codes:
+        adjusted[code] = current_shares_of(code)
+    return adjusted, deferred_codes
+
+
 def calculate_transaction_fee(trade_action: str, trade_value: float) -> float:
     """交易成本：手續費買賣雙邊都收，證交稅只有賣出收（主辦方用牌告費率算 NAV，
     見 settings.BROKERAGE_FEE_RATE / SECURITIES_TRANSACTION_TAX_RATE）。
@@ -605,8 +697,13 @@ def build_allocation_plan(
     account_value: float,
     current_cash: float,
     stock_details: dict,
+    sell_signal_codes: set[str] | None = None,
 ) -> tuple[dict, dict]:
     """把最終配置百分比換算成股數與交易方向，回傳 (allocation_plan, summary)。
+
+    股數換算完先套容忍區間（apply_no_trade_band），再套每日調整上限
+    （cap_daily_changes）。被維持原股數的股票，final_allocation 改記實際持股權重
+    （前日收盤價計），合規檢查與 D-Plan 看到的才是真的持股，不是沒執行的目標。
 
     這裡刻意分兩種價格用，時間點不同、不能混用：
     - order_sizing_price（前一日收盤價）：算 target_shares，即 D-Plan 要送出去
@@ -623,7 +720,18 @@ def build_allocation_plan(
     total_sell_proceeds = 0.0
     total_transaction_fees = 0.0
 
+    sell_signal_codes = sell_signal_codes or set()
     target_shares_by_code = allocate_shares_with_shared_pool(final_allocation, market_data, account_value)
+    target_shares_by_code, band_held_codes = apply_no_trade_band(
+        target_shares_by_code, current_holdings, market_data, account_value, sell_signal_codes
+    )
+    target_shares_by_code, deferred_codes = cap_daily_changes(
+        target_shares_by_code, current_holdings, market_data, account_value, sell_signal_codes
+    )
+    policy_notes = {code: NO_TRADE_BAND_NOTE.format(band=settings.NO_TRADE_BAND_PCT) for code in band_held_codes}
+    policy_notes.update(
+        {code: DEFERRED_CHANGE_NOTE.format(limit=settings.DPLAN_MAX_DAILY_CHANGES) for code in deferred_codes}
+    )
 
     for code, allocation_pct in final_allocation.items():
         indicators = market_data.get(code)
@@ -636,6 +744,8 @@ def build_allocation_plan(
         trade_action = BUY if shares_to_trade > 0 else SELL if shares_to_trade < 0 else HOLD
         trade_value = abs(shares_to_trade) * settlement_price
         transaction_fee = calculate_transaction_fee(trade_action, trade_value)
+        if code in policy_notes and account_value:
+            allocation_pct = current_shares * indicators["order_sizing_close"] / account_value
 
         if trade_action == BUY:
             total_buy_cost += trade_value
@@ -651,7 +761,7 @@ def build_allocation_plan(
             "trade_action": trade_action,
             "trade_cost": round(trade_value, 2),
             "transaction_fee": round(transaction_fee, 2),
-            "reasoning": stock_details.get(code, {}).get("reason", "依配置公式計算"),
+            "reasoning": policy_notes.get(code) or stock_details.get(code, {}).get("reason", "依配置公式計算"),
         }
 
     total_final_allocation = sum(item["final_allocation"] for item in allocation_plan.values())
@@ -664,6 +774,8 @@ def build_allocation_plan(
         "total_transaction_fees": round(total_transaction_fees, 2),
         "final_cash": round(final_cash, 2),
         "cash_ratio": round(final_cash / account_value, 4) if account_value else 0.0,
+        "no_trade_band_codes": sorted(band_held_codes),
+        "deferred_codes": sorted(deferred_codes),
     }
     return allocation_plan, summary
 
@@ -673,12 +785,8 @@ class AllocatorAgent(BaseAgent):
 
     def __init__(self, layer2_scores_loader=load_layer2_scores) -> None:
         """layer2_scores_loader 預設走正式的 load_layer2_scores()（讀真實的
-        stock_selection/output/layer2_candidates.csv）。軌道二乾淨雙軌（見
-        run_dual_track.py）會注入一個讀自己重建結果的loader——不注入的話，
-        雙軌用的候選股（來自9/21重建）大半不在「今天真實」的layer2_candidates.csv
-        裡，calculate_layer2_score_weight()查不到分數會全部配0%，等於雙軌的
-        候選股大部分建不了倉（2026-09-29發現：track a第一天只有15/27檔真的
-        分配到股數，其餘查無Layer2分數被配0%）。
+        stock_selection/output/layer2_candidates.csv）；測試注入假分數用。
+        （2026-09-29 為軌道二乾淨雙軌加入，雙軌已於 2026-10-12 退役。）
         """
 
         self._layer2_scores_loader = layer2_scores_loader
@@ -798,6 +906,9 @@ class AllocatorAgent(BaseAgent):
             state["account_value"],
             state["current_cash"],
             state["stock_details"],
+            sell_signal_codes={
+                code for code, signal in state.get("signal_analysis", {}).items() if signal.get("action") == SELL
+            },
         )
 
         basic_check = {

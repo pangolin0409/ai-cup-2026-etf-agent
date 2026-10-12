@@ -72,19 +72,17 @@ PROMPTS_DIR = PROJECT_ROOT / "prompts"
 # Layer3、只用Layer2排序」的平行實驗持倉（見run_shadow_b.py、
 # agents/selector.py 的 build_layer2_only_selection()），用真實市場資料跑，
 # 不是像TEST_MODE那樣的練習期回放，所以獨立一個旗標，不是TEST_MODE的子情境。
+# 兩者理論上不該同時開，優先權：SHADOW_B_MODE > TEST_MODE。
 #
-# DUAL_TRACK_SUBDIR（2026-09-29再新增，軌道二「乾淨雙軌」用，見
-# run_dual_track.py）：比SHADOW_B_MODE更通用，直接給任意子目錄名稱（例如
-# "dual_a"/"dual_b"），不是只有一個固定的shadow_b——乾淨雙軌實驗需要兩個
-# 都是「從頭重建、不是複製自真實持倉」的獨立軌道，各自要有自己的子目錄，
-# 用同一個布林旗標(SHADOW_B_MODE)區分不了兩個。三者理論上不該同時開，
-# 優先權：DUAL_TRACK_SUBDIR > SHADOW_B_MODE > TEST_MODE。
+# 2026-10-12：軌道二「乾淨雙軌」（run_dual_track.py、DUAL_TRACK_SUBDIR）退役，
+# A 組 9/21–10/8 的資料搬進 data/test 當練習資料，之後的練習改用正式流程
+# （TEST_MODE=true 跑 settle.py → main.py）；舊的 9/8–9/21 練習資料封存在
+# data/test_archive_0921（logs、reports 同名）。B 組沒有資料，直接移除。
 # utils/submission_tracker.py 故意不吃這裡的 REPORTS_DIR（見該檔案模組
 # 說明），這些實驗性軌道都不會被誤判成官方繳交。
 TEST_MODE = os.getenv("TEST_MODE", "false").lower() == "true"
 SHADOW_B_MODE = os.getenv("SHADOW_B_MODE", "false").lower() == "true"
-DUAL_TRACK_SUBDIR = os.getenv("DUAL_TRACK_SUBDIR", "")
-_ACTIVE_SUBDIR = DUAL_TRACK_SUBDIR or ("shadow_b" if SHADOW_B_MODE else ("test" if TEST_MODE else None))
+_ACTIVE_SUBDIR = "shadow_b" if SHADOW_B_MODE else ("test" if TEST_MODE else None)
 _DATA_DIR_ACTIVE = (DATA_DIR / _ACTIVE_SUBDIR) if _ACTIVE_SUBDIR else DATA_DIR
 LOGS_DIR = (PROJECT_ROOT / "logs" / _ACTIVE_SUBDIR) if _ACTIVE_SUBDIR else LOGS_DIR
 REPORTS_DIR = (PROJECT_ROOT / "reports" / _ACTIVE_SUBDIR) if _ACTIVE_SUBDIR else REPORTS_DIR
@@ -126,6 +124,20 @@ LAYER2_CANDIDATES_PATH = STOCK_SELECTION_OUTPUT_DIR / "layer2_candidates.csv"
 LAYER3_FINAL_SELECTION_PATH = STOCK_SELECTION_OUTPUT_DIR / "layer3_final_selection.json"
 LAYER3_STAGE1_RESULT_PATH = STOCK_SELECTION_OUTPUT_DIR / "layer3_stage1_result.json"
 LAYER3_STAGE2_RESULT_PATH = STOCK_SELECTION_OUTPUT_DIR / "layer3_stage2_result.json"
+
+# 練習模式暫時沿用 9/21 重建的選股（2026-10-12）：練習帳本（原雙軌 A 組）的持股是照
+# 9/21 名單買的，跟正式 Layer3 名單只重疊一半；直接換成正式名單，第一天就要出清十幾檔、
+# 決策超過 D-Plan 的 30 筆上限。名單、Stage1/Stage2、Layer2 分數、候選池五樣要一起換，
+# 只換名單的話，9/21 的股票在正式的 Layer2 分數檔查不到，會被配 0%。
+# 只在 TEST_MODE 生效；設成空字串（PRACTICE_SELECTION_AS_OF=）就改用正式名單練習。
+PRACTICE_SELECTION_AS_OF = os.getenv("PRACTICE_SELECTION_AS_OF", "2026-09-21")
+if TEST_MODE and PRACTICE_SELECTION_AS_OF:
+    _practice_selection_dir = STOCK_SELECTION_OUTPUT_DIR / "dual_track"
+    LAYER2_CANDIDATES_PATH = _practice_selection_dir / f"layer2_ranked_{PRACTICE_SELECTION_AS_OF}.csv"
+    LAYER3_FINAL_SELECTION_PATH = _practice_selection_dir / f"layer3_final_selection_{PRACTICE_SELECTION_AS_OF}.json"
+    LAYER3_STAGE1_RESULT_PATH = _practice_selection_dir / f"layer3_stage1_{PRACTICE_SELECTION_AS_OF}.json"
+    LAYER3_STAGE2_RESULT_PATH = _practice_selection_dir / f"layer3_stage2_{PRACTICE_SELECTION_AS_OF}.json"
+    CANDIDATE_POOL_PATH = _practice_selection_dir / f"candidate_pool_{PRACTICE_SELECTION_AS_OF}.json"
 
 OFFICIAL_DOC_DIR = PROJECT_ROOT / "official_doc"
 OFFICIAL_STOCK_LIST_PATH = OFFICIAL_DOC_DIR / "stock_150_list.csv"  # 主辦方公告的 150 檔可交易名單
@@ -215,6 +227,15 @@ CASH_SAFETY_TARGET_MIN = 0.10
 CASH_SAFETY_TARGET_MAX = 0.15
 CASH_SAFETY_TARGET_MID = (CASH_SAFETY_TARGET_MIN + CASH_SAFETY_TARGET_MAX) / 2
 CASH_SAFETY_BUFFER = CASH_SAFETY_TARGET_MID - CASH_SAFETY_TARGET_MIN  # 現金反饋的目標一律抓「門檻 + 這個緩衝」，不卡在門檻邊界上
+
+# 容忍區間（2026-10-12）：已持有、只是加減碼的股票，調整金額小於淨值的這個比例就不動。
+# 原本每天幾乎每檔都微調（練習資料 11 天平均 27.4 檔／天，10/8 剛好撞到 30），
+# 白付手續費又逼近 D-Plan 決策 30 筆上限。用同一段資料試算：1% 時平均降到 5.9 檔／天、
+# 最多 12 檔，交易成本少 34%，現金與單股上限都沒有因此超標。
+NO_TRADE_BAND_PCT = 0.01
+# D-Plan schema 的 decisions／orders 都是 maxItems 30：持股上限也是 30 檔，但「當天有動到的
+# 股票」包含賣出的，換股日（出清＋新買＋加減碼）可能超過，超過整份 D-Plan 結構驗證不過。
+DPLAN_MAX_DAILY_CHANGES = 30
 
 
 # ---------------------------------------------------------------------------

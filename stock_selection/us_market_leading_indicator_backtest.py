@@ -108,8 +108,8 @@ def run_long_term_index_level_validation() -> None:
         summarize_conditional_relationship(merged, "us_return_pct")
 
 
-def load_dual_track_a_daily_returns() -> pd.Series:
-    history_dir = PROJECT_ROOT / "data" / "dual_a" / "portfolio_history"
+def load_practice_track_daily_returns() -> pd.Series:
+    history_dir = PROJECT_ROOT / "data" / "test" / "portfolio_history"
     snapshots = sorted(history_dir.glob("portfolio_*.json"))
 
     dates, account_values = [], []
@@ -122,12 +122,12 @@ def load_dual_track_a_daily_returns() -> pd.Series:
     return account_value_series.pct_change().dropna() * 100
 
 
-def run_dual_track_a_direction_cross_check() -> None:
+def run_practice_track_direction_cross_check() -> None:
     print("\n" + "=" * 70)
     print("第2段：這組投組實際8個交易日，報酬方向 vs 美股SOX隔夜報酬方向（樣本小，只看方向，不算顯著性）")
     print("=" * 70)
 
-    portfolio_return_pct = load_dual_track_a_daily_returns()
+    portfolio_return_pct = load_practice_track_daily_returns()
     sox_return_pct = fetch_daily_returns("^SOX", LOOKBACK_YEARS_FOR_LONG_TERM_TEST)
     merged = align_us_prior_day_to_tw_next_trading_day(sox_return_pct, portfolio_return_pct.rename("twii_return_pct"))
     merged = merged.rename(columns={"twii_return_pct": "portfolio_return_pct"})
@@ -144,7 +144,7 @@ def load_current_holding_codes_and_sectors() -> dict[str, str]:
     """
 
     holdings = json.loads(
-        (PROJECT_ROOT / "data" / "dual_a" / "current_portfolio.json").read_text(encoding="utf-8")
+        (PROJECT_ROOT / "data" / "test" / "current_portfolio.json").read_text(encoding="utf-8")
     )["holdings"]
     sector_by_code = load_universe_sector_map()
     return {code: sector_by_code.get(code, "未知產業") for code in holdings}
@@ -283,6 +283,6 @@ def run_candidate_defensive_sector_resilience_check(existing_holdings_df: pd.Dat
 
 if __name__ == "__main__":
     run_long_term_index_level_validation()
-    run_dual_track_a_direction_cross_check()
+    run_practice_track_direction_cross_check()
     existing_holdings_df = run_existing_holdings_sector_resilience_check()
     run_candidate_defensive_sector_resilience_check(existing_holdings_df)

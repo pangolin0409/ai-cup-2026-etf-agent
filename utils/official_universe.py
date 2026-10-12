@@ -17,9 +17,11 @@ class OfficialUniverseError(Exception):
 
 
 def load_official_stock_universe() -> dict[str, dict]:
-    """讀 official_doc/stock_150_list.csv，回傳 {code: {"name": str, "market_type": "上市"|"上櫃"}}。
+    """讀 official_doc/stock_150_list.csv，回傳
+    {code: {"name": str, "market_type": "上市"|"上櫃", "sector": str}}。
 
-    CSV 欄位：stock_code, stock_name, market_type。同一代碼若重複出現，後面的
+    CSV 欄位：stock_code, stock_name, market_type, sector_main（sector 給儀表板的產業分布用，
+    缺欄位時是空字串）。同一代碼若重複出現，後面的
     列會覆蓋前面（名單本身有 1 筆重複，資料以主辦方檔案為準，不在這裡去重複
     報錯，避免每次主辦方名單有小瑕疵就讓 pipeline 掛掉）。
     """
@@ -31,6 +33,7 @@ def load_official_stock_universe() -> dict[str, dict]:
                 row["stock_code"].strip(): {
                     "name": row["stock_name"].strip(),
                     "market_type": row["market_type"].strip(),
+                    "sector": (row.get("sector_main") or "").strip(),
                 }
                 for row in reader
                 if row.get("stock_code", "").strip()

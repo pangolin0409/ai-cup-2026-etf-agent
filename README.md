@@ -96,6 +96,11 @@ Checker / Meta Agent，外加 Orchestrator）串成一條可執行的每日決�
 
 `settle.py` 執行完會更新 `data/current_portfolio.json`，並存一份到 `data/portfolio_history/`。
 
+```bash
+# 唯讀儀表板（持股明細、淨值走勢、產業分布、當日 D-Plan、合規追蹤；練習／正式分開）
+/Users/gordonfang/opt/anaconda3/envs/profolio/bin/streamlit run dashboard/app.py
+```
+
 ### 目錄
 
 ```
@@ -105,6 +110,7 @@ utils/       市場數據、Gemini 客戶端、日誌、驗證器
 orchestrator.py   LangGraph 流程編排（含 Layer 1/2/3 反饋迴圈）
 main.py            每日寫 D-Plan（T 開盤前）
 settle.py          每日結算（T 收盤後）
+dashboard/         唯讀儀表板（Streamlit）
 data/              候選股池、歷史夏普值、目前持倉（目前是 placeholder）
 prompts/           7 個 Agent 的原始需求 prompt（agents/ 的邏輯依此轉譯）
 ```

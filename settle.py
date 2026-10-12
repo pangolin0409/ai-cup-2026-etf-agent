@@ -74,7 +74,8 @@ def settle(date: str, force: bool = False) -> dict:
     new_holdings, new_cash, new_account_value, unfilled_codes = settle_positions(
         old_holdings, record["current_cash"], target_plan, SUBMITTED_ORDERS, record["signal_analysis"], settlement_prices
     )
-    snapshot = write_current_portfolio(date, new_holdings, new_cash, new_account_value)
+    closing_prices = {code: prices["close"] for code, prices in settlement_prices.items()}
+    snapshot = write_current_portfolio(date, new_holdings, new_cash, new_account_value, closing_prices)
     return {
         "snapshot": snapshot,
         "dplan_submitted": record["dplan_submitted"],

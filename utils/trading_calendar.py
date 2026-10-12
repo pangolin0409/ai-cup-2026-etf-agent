@@ -82,3 +82,12 @@ def is_on_or_after_competition_start(date_str: str) -> bool:
     """
 
     return date_str >= settings.COMPETITION_START
+
+
+def next_trading_day(date_str: str) -> str:
+    """date_str 之後最近的一個官方交易日（不含 date_str 本身）。"""
+
+    current = date_cls.fromisoformat(date_str) + timedelta(days=1)
+    while not is_trading_day(current.isoformat()):
+        current += timedelta(days=1)
+    return current.isoformat()

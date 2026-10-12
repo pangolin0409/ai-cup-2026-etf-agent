@@ -256,7 +256,7 @@ def test_calculate_layer2_score_weight_converts_percent_to_fraction():
     assert calculate_layer2_score_weight("2317", layer2_scores) == 0.55
 
 
-# --- 2026-09-29：AllocatorAgent 注入式 layer2_scores_loader（軌道二乾淨雙軌用） ---
+# --- 2026-09-29：AllocatorAgent 注入式 layer2_scores_loader（原為軌道二乾淨雙軌，現供測試注入） ---
 
 
 def test_allocator_agent_default_loader_is_load_layer2_scores():
@@ -696,3 +696,76 @@ def test_daily_shift_cap_treats_brand_new_position_as_zero_baseline():
 
     result = apply_daily_allocation_shift_cap(allocation, signal_analysis, current_holdings, market_data, account_value)
     assert result["2330"] == MAX_DAILY_ALLOCATION_SHIFT_PCT
+
+
+# --- 2026-10-12：容忍區間（NO_TRADE_BAND_PCT）＋每日調整上限（DPLAN_MAX_DAILY_CHANGES） ---
+
+
+def _band_market_data(prices: dict[str, float]) -> dict:
+    return {code: make_indicators(close=p, ma20=p, ma60=p, k=50, d=50, order_sizing_close=p) for code, p in prices.items()}
+
+
+def test_no_trade_band_holds_small_adjustments_only():
+    """淨值 1 億、容忍 1%＝100 萬：A 只差 5 張×100 元＝50 萬→不動；B 差 20 張＝200 萬→照做；
+    新買 C、出清 D 不受容忍區間限制。"""
+
+    from agents.allocator import apply_no_trade_band
+
+    holdings = {"A": {"shares": 50_000}, "B": {"shares": 50_000}, "D": {"shares": 10_000}}
+    targets = {"A": 55_000, "B": 70_000, "C": 1_000, "D": 0}
+    market_data = _band_market_data({"A": 100.0, "B": 100.0, "C": 100.0, "D": 100.0})
+
+    adjusted, held = apply_no_trade_band(targets, holdings, market_data, 100_000_000.0, sell_signal_codes=set())
+
+    assert held == ["A"]
+    assert adjusted == {"A": 50_000, "B": 70_000, "C": 1_000, "D": 0}
+
+
+def test_no_trade_band_never_blocks_sell_signal_or_over_limit_trim():
+    """★ Strategist 賣出訊號、單股超過 10% 上限的減碼，差額再小都要照做。"""
+
+    from agents.allocator import apply_no_trade_band
+
+    account_value = 100_000_000.0
+    holdings = {"S": {"shares": 50_000}, "X": {"shares": 105_000}}  # X 市值 1,050 萬＝10.5%，超限
+    targets = {"S": 46_000, "X": 100_000}  # 兩檔差額都只有 40～50 萬，小於容忍區間
+    market_data = _band_market_data({"S": 100.0, "X": 100.0})
+
+    adjusted, held = apply_no_trade_band(targets, holdings, market_data, account_value, sell_signal_codes={"S"})
+
+    assert held == []
+    assert adjusted == targets
+
+
+def test_cap_daily_changes_defers_lowest_priority_beyond_limit(monkeypatch):
+    """★ 超過上限時，依「賣出訊號→出清→新買→加減碼（金額大優先）」保留，其餘維持原股數。"""
+
+    from agents.allocator import cap_daily_changes
+
+    monkeypatch.setattr(settings, "DPLAN_MAX_DAILY_CHANGES", 3)
+    holdings = {"SIG": {"shares": 2_000}, "OUT": {"shares": 1_000}, "BIG": {"shares": 10_000}, "SMALL": {"shares": 10_000}}
+    targets = {"SIG": 0, "OUT": 0, "NEW": 1_000, "BIG": 20_000, "SMALL": 11_000}
+    market_data = _band_market_data({code: 100.0 for code in targets})
+
+    adjusted, deferred = cap_daily_changes(targets, holdings, market_data, 100_000_000.0, sell_signal_codes={"SIG"})
+
+    assert sorted(deferred) == ["BIG", "SMALL"]  # 3 個名額給 SIG、OUT、NEW，加減碼全部延後
+    assert adjusted["SIG"] == 0 and adjusted["OUT"] == 0 and adjusted["NEW"] == 1_000
+    assert adjusted["BIG"] == 10_000 and adjusted["SMALL"] == 10_000
+
+
+def test_build_allocation_plan_records_actual_weight_and_reason_for_held_stock():
+    """被容忍區間擋下的股票：不產生交易、配置比例改記實際持股權重、理由寫明原因（D-Plan 會引用）。"""
+
+    market_data = {"A": make_indicators(close=100, ma20=100, ma60=100, k=50, d=50, average_price=100, order_sizing_close=100)}
+    holdings = {"A": {"shares": 50_000, "avg_cost": 90.0, "holding_days": 3}}
+
+    allocation_plan, summary = build_allocation_plan(
+        {"A": 0.054}, market_data, holdings, 100_000_000.0, 95_000_000.0, {"A": {"reason": "原本理由"}}
+    )
+
+    item = allocation_plan["A"]
+    assert item["shares_to_trade"] == 0
+    assert item["final_allocation"] == 0.05  # 5 萬股×100 元÷1 億，不是沒執行的 5.4%
+    assert "容忍區間" in item["reasoning"]
+    assert summary["no_trade_band_codes"] == ["A"]

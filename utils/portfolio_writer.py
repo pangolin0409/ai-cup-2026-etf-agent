@@ -10,7 +10,7 @@ data/portfolio_history/，供事後查核用。
   main.py 在 T 開盤前留下的計畫紀錄。寫 D-Plan 與結算分兩次執行，因為
   T 開盤前 T 的均價根本還不存在（2026-10-12 發現原本一次跑完的設計，在
   正式時程下會用 T-1 收盤價當成交價回寫，帳本每天偏離主辦方結算）。
-- roll_forward_portfolio()（雙軌實驗）：回放已收盤的日子，pipeline 跑完當場
+- roll_forward_portfolio()（實驗回放，run_shadow_b.py）：回放已收盤的日子，pipeline 跑完當場
   用 final_state 裡的 T 日價格結算。
 
 現金一律依「實際成交」重算（成交股數 × 均價 ± 手續費／證交稅），不沿用
@@ -18,7 +18,7 @@ Allocator 的 final_cash 預估；當日沒有成交均價的股票委託視為�
 委託未必全部成交，例如個股當日無成交價）。
 
 FALLBACK_TO_CASH（Meta Agent 判定配置有關鍵缺陷、降級為 100% 現金）是特例：
-雙軌實驗的 roll_forward_portfolio() 把它換算成「舊持股全部賣出」（見
+實驗回放的 roll_forward_portfolio() 把它換算成「舊持股全部賣出」（見
 build_executed_plan()）。settle.py 不看這個狀態，只照實際繳交的 D-Plan
 委託結算——主辦方執行的是 D-Plan 的 orders，不是我們內部的決策狀態。
 
@@ -167,8 +167,18 @@ def compute_next_account_value(new_cash: float, new_holdings: dict, market_data:
     return new_cash + holdings_value
 
 
-def write_current_portfolio(date: str, new_holdings: dict, new_cash: float, new_account_value: float) -> dict:
-    """寫回 data/current_portfolio.json，同時存一份歷史快照到 data/portfolio_history/。"""
+def write_current_portfolio(
+    date: str,
+    new_holdings: dict,
+    new_cash: float,
+    new_account_value: float,
+    closing_prices: dict[str, float] | None = None,
+) -> dict:
+    """寫回 data/current_portfolio.json，同時存一份歷史快照到 data/portfolio_history/。
+
+    closing_prices：算淨值用的 T 日收盤價（只留持股），存進快照讓儀表板查歷史日期時
+    不用重抓——TPEx 只給最新一天，事後抓不到上櫃股的歷史收盤價。
+    """
 
     snapshot = {
         "_readme": f"由 utils/portfolio_writer.py 在 {date} 收盤後結算回寫，反映當天實際成交後的持倉。",
@@ -177,6 +187,8 @@ def write_current_portfolio(date: str, new_holdings: dict, new_cash: float, new_
         "cash": round(new_cash, 2),
         "holdings": new_holdings,
     }
+    if closing_prices is not None:
+        snapshot["closing_prices"] = {code: closing_prices[code] for code in new_holdings if code in closing_prices}
 
     settings.CURRENT_PORTFOLIO_PATH.write_text(
         json.dumps(snapshot, ensure_ascii=False, indent=2), encoding="utf-8"
@@ -238,7 +250,7 @@ def ensure_not_already_settled(date: str, force: bool = False) -> None:
 
 
 def roll_forward_portfolio(final_state: dict, force: bool = False) -> dict:
-    """雙軌實驗用：回放已收盤的日子，用 final_state 裡的 T 日價格當場結算並寫回硬碟。
+    """實驗回放用（run_shadow_b.py）：回放已收盤的日子，用 final_state 裡的 T 日價格當場結算並寫回硬碟。
 
     重複執行同一天的防呆：這個函式會把「今天執行完交易後」的結果直接覆寫
     current_portfolio.json，如果同一個日期不小心被執行第二次（cron 重跑、
@@ -263,4 +275,5 @@ def roll_forward_portfolio(final_state: dict, force: bool = False) -> dict:
         final_state.get("signal_analysis", {}),
         settlement_prices,
     )
-    return write_current_portfolio(date, new_holdings, new_cash, new_account_value)
+    closing_prices = {code: prices["close"] for code, prices in settlement_prices.items() if prices.get("close") is not None}
+    return write_current_portfolio(date, new_holdings, new_cash, new_account_value, closing_prices)

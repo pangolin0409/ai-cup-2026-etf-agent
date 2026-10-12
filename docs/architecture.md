@@ -223,10 +223,8 @@ D-Plan 驗證失敗時仍會留下計畫紀錄（委託為空），結算後持�
 | Meta Agent | `agents/meta_agent.py` | 敘述文字才用 | 最終決策、報告書 |
 | D-Plan writer | `utils/dplan_writer.py` | 否 | 組出引用鏈，以官方 schema 驗證 |
 
-### 實驗入口（不走正式繳交）
+### 練習與實驗（不走正式繳交）
 
-- `run_shadow_b.py`：B 組跳過 Layer3、只用 Layer2 排序，和正式持倉（A 組）每天平行對照。
-- `run_dual_track.py`：以 9/21 重建的選股為固定基準，A／B 兩組都從現金開始，乾淨地對照 Layer3 的邊際價值。
-
-兩者都是透過 `run_pipeline()` 的 `selector_agent`／`allocator_agent`／`candidate_pool_override` 參數，注入不同的選股來源，Strategist 以後的流程完全相同。
-兩者回放的是已收盤的日子，傳 `settle_immediately=True`：寫完 D-Plan 當場用 T 日均價結算，不走 `settle.py`。
+- **練習**：`TEST_MODE=true` 跑同一套 `settle.py` → `main.py`，資料在 `data/test`（含 9/21–10/8 原雙軌 A 組的持倉，可在儀表板「練習」模式查看）。舊的 9/8–9/21 練習資料封存在 `data/test_archive_0921`。
+- `run_shadow_b.py`：B 組跳過 Layer3、只用 Layer2 排序，和正式持倉每天平行對照。透過 `run_pipeline()` 的 `selector_agent` 注入選股來源，Strategist 以後的流程完全相同；回放的是已收盤的日子，傳 `settle_immediately=True` 當場結算。
+- `run_dual_track.py`（乾淨雙軌）已於 2026-10-12 退役。
