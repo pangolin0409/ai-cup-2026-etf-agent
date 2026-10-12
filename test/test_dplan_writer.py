@@ -157,8 +157,8 @@ def test_dplan01_build_and_validate_happy_path():
 
     assert dplan["team_id"] == "TEAM_TEST"
     assert dplan["trade_date"] == "2026-09-18"
-    assert len(dplan["sources"]) == 4
-    assert {s["source_id"] for s in dplan["sources"]} == {"S1", "S2", "S3", "S4"}
+    assert len(dplan["sources"]) == 5
+    assert {s["source_id"] for s in dplan["sources"]} == {"S1", "S2", "S3", "S4", "S5"}
 
 
 # DPLAN-02: 沒有 stock_details 的孤兒持股（C），觀察只能引用 S2，不能假裝有候選池評分依據
@@ -443,3 +443,24 @@ def test_dplan23_validator_rejects_schema_violation():
         assert False, "應該要拋出 DPlanValidationError"
     except DPlanValidationError as exc:
         assert "[schema]" in str(exc)
+
+
+# DPLAN-24: ★ 前日收盤價（委託股數公式用的價格）要寫進 observation，並引用實際出處：
+# 上市→S1（TWSE）、上櫃→S5（TPEx）、交易所查不到退回 yfinance→S2；
+# 交易所來源的 content_as_of 是前日（T-1）收盤，不是 T
+def test_dplan24_previous_close_cites_exchange_source():
+    state = _final_state()
+    state["market_data"]["1101"].update(order_sizing_close_source="twse", order_sizing_date="2026-09-17")
+    state["market_data"]["1102"].update(order_sizing_close_source="tpex", order_sizing_date="2026-09-17")
+    for code, indicators in state["market_data"].items():
+        indicators.setdefault("order_sizing_date", "2026-09-17")
+
+    dplan = build_dplan(state, "TEAM_TEST", "2026-09-18T08:00:00+08:00")
+    observation_by_code = {o["statement"][:4]: o for o in dplan["observations"][1:]}
+
+    assert "S1" in observation_by_code["1101"]["source_ref"]
+    assert "S5" in observation_by_code["1102"]["source_ref"]
+    assert "S2" in observation_by_code["1103"]["source_ref"]  # 沒標出處＝yfinance
+    assert observation_by_code["1101"]["values"]["previous_close"] == 100.0
+    source_by_id = {s["source_id"]: s for s in dplan["sources"]}
+    assert source_by_id["S1"]["content_as_of"].startswith("2026-09-17")

@@ -29,7 +29,11 @@ import requests
 
 TWSE_STOCK_DAY_URL = "https://www.twse.com.tw/exchangeReport/STOCK_DAY"
 TWSE_AFTER_HOURS_FIXED_PRICE_URL = "https://www.twse.com.tw/exchangeReport/BFT41U"
+TWSE_DAILY_CLOSE_ALL_URL = "https://www.twse.com.tw/exchangeReport/MI_INDEX"
 REQUEST_TIMEOUT_SECONDS = 10
+DAILY_CLOSE_TABLE_FIRST_FIELD = "證券代號"  # MI_INDEX 一次回傳十幾張表，個股收盤行情那張的第一欄
+DAILY_CLOSE_CODE_COLUMN = 0
+DAILY_CLOSE_PRICE_COLUMN = 8  # fields: 證券代號, 證券名稱, 成交股數, 成交筆數, 成交金額, 開盤價, 最高價, 最低價, 收盤價, ...
 
 
 def _fetch_month_data(stock_code: str, date: str) -> list[list[str]]:
@@ -154,3 +158,49 @@ def load_average_prices(stock_codes: list[str], date: str) -> dict[str, float]:
         if price is not None:
             prices[code] = price
     return prices
+
+
+def load_closing_prices(date: str) -> dict[str, float]:
+    """指定交易日全部上市股票的官方收盤價，回傳 {代號: 收盤價}。
+
+    D-Plan 委託股數的官方公式用「交易所公布的前日收盤價」（主辦方 C2 用它重算），
+    所以這個價格不能用 yfinance 代替——2026-10-12 用 9/1~10/8 真實資料比對過，
+    yfinance 在除權息／股票分割前後會回溯調整（2890 永豐金連續 6 天低 0.33 元、
+    6669 緯穎分割前一天差 5,185 元），即使 auto_adjust=False 也一樣。
+
+    用 MI_INDEX（每日收盤行情）一次查全市場，不是 STOCK_DAY 逐檔逐月查。
+    當天沒有成交的股票收盤價欄位是「--」，不放進結果；查詢失敗或該日沒有
+    資料（休市、還沒公布）回傳空字典，呼叫端自行決定 fallback。
+    """
+
+    try:
+        response = requests.get(
+            TWSE_DAILY_CLOSE_ALL_URL,
+            params={"response": "json", "date": date.replace("-", ""), "type": "ALLBUT0999"},
+            timeout=REQUEST_TIMEOUT_SECONDS,
+        )
+        response.raise_for_status()
+        payload = response.json()
+    except (requests.RequestException, ValueError):
+        return {}
+    if payload.get("stat") != "OK":
+        return {}
+
+    daily_close_table = next(
+        (
+            table
+            for table in payload.get("tables", [])
+            if table.get("fields") and table["fields"][0] == DAILY_CLOSE_TABLE_FIRST_FIELD
+        ),
+        None,
+    )
+    if daily_close_table is None:
+        return {}
+
+    closing_prices: dict[str, float] = {}
+    for row in daily_close_table.get("data", []):
+        try:
+            closing_prices[row[DAILY_CLOSE_CODE_COLUMN]] = float(row[DAILY_CLOSE_PRICE_COLUMN].replace(",", ""))
+        except (ValueError, IndexError, AttributeError):
+            continue  # 「--」＝當天無成交
+    return closing_prices

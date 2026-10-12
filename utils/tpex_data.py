@@ -30,9 +30,24 @@ import requests
 TPEX_DAILY_CLOSE_QUOTES_URL = "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes"
 TPEX_AFTER_HOURS_FIXED_PRICE_URL = "https://www.tpex.org.tw/openapi/v1/tpex_off_market"
 REQUEST_TIMEOUT_SECONDS = 10
+ROC_YEAR_OFFSET = 1911
 
 
-def _fetch_after_hours_fixed_price_data() -> dict[str, tuple[float, float]]:
+def to_roc_compact_date(date: str) -> str:
+    """西元 YYYY-MM-DD 轉成 TPEx OpenAPI 的 Date 欄位格式（民國 yyyMMdd，例如 1151008）。"""
+
+    year, month, day = date.split("-")
+    return f"{int(year) - ROC_YEAR_OFFSET}{month}{day}"
+
+
+def _is_row_on_date(row: dict, expected_date: str | None) -> bool:
+    """端點只給「最新一天」，呼叫端指定日期時要逐列核對，不能假設最新就是要的那天
+    （例如 T-1 是休市日、或結算時當天資料還沒公布，最新一筆會是更早的日子）。"""
+
+    return expected_date is None or row.get("Date") == to_roc_compact_date(expected_date)
+
+
+def _fetch_after_hours_fixed_price_data(expected_date: str | None = None) -> dict[str, tuple[float, float]]:
     """盤後定價交易是獨立報表（tpex_off_market），回傳 {代號: (成交股數, 成交金額)}
     （已經把張換算成股）；當天沒有盤後定價交易成交的股票不會出現在這份資料裡。
 
@@ -50,6 +65,8 @@ def _fetch_after_hours_fixed_price_data() -> dict[str, tuple[float, float]]:
 
     result: dict[str, tuple[float, float]] = {}
     for row in rows:
+        if not _is_row_on_date(row, expected_date):
+            continue
         code = row.get("SecuritiesCompanyCode")
         try:
             lots = float(row["TradeVolume"])  # 單位是「張」，不是「股」（見模組說明的單位陷阱）
@@ -61,13 +78,14 @@ def _fetch_after_hours_fixed_price_data() -> dict[str, tuple[float, float]]:
     return result
 
 
-def load_average_prices(stock_codes: list[str]) -> dict[str, float]:
+def load_average_prices(stock_codes: list[str], expected_date: str | None = None) -> dict[str, float]:
     """回傳「今天」的成交均價 =
     (一般盤成交股數 + 盤後定價交易成交股數) / (一般盤成交金額 + 盤後定價交易成交金額)，
     {code: average_price}，查不到的股票不在結果裡。
 
-    只接受今天，沒有 date 參數（見模組說明的資料源限制）；呼叫端
-    （utils/market_data.py）只會在抓當天資料時用到這個函數，不影響實際用途。
+    端點沒有日期參數，只能拿最新一天（見模組說明的資料源限制）。給
+    expected_date 時只採用該日的資料，最新一天不是 expected_date 就回傳空字典——
+    結算（settle.py）一定要給，避免收盤資料還沒公布時拿前一天的均價當成交價。
     """
 
     if not stock_codes:
@@ -80,13 +98,13 @@ def load_average_prices(stock_codes: list[str]) -> dict[str, float]:
     except (requests.RequestException, ValueError):
         return {}
 
-    after_hours_data = _fetch_after_hours_fixed_price_data()
+    after_hours_data = _fetch_after_hours_fixed_price_data(expected_date)
 
     wanted_codes = set(stock_codes)
     prices: dict[str, float] = {}
     for row in rows:
         code = row.get("SecuritiesCompanyCode")
-        if code not in wanted_codes:
+        if code not in wanted_codes or not _is_row_on_date(row, expected_date):
             continue
         try:
             regular_shares = float(row["TradingShares"])
@@ -100,3 +118,31 @@ def load_average_prices(stock_codes: list[str]) -> dict[str, float]:
         total_amount = regular_amount + after_hours_amount
         prices[code] = round(total_amount / total_shares, 2)
     return prices
+
+
+def load_closing_prices(expected_date: str) -> dict[str, float]:
+    """expected_date 當天全部上櫃股票的官方收盤價，回傳 {代號: 收盤價}。
+
+    跟 utils/twse_data.py load_closing_prices() 同一個目的（D-Plan 委託股數要用
+    交易所公布的前日收盤價），但 TPEx 端點只給最新一天：最新一天不是
+    expected_date 時回傳空字典，呼叫端退回 yfinance 並記錄警告——回放過去
+    日期時一定會走到這條路，正式比賽 T-1 晚上執行時最新一天正好是 T-1。
+    當天無成交的股票（Close 不是數字）不放進結果。
+    """
+
+    try:
+        response = requests.get(TPEX_DAILY_CLOSE_QUOTES_URL, timeout=REQUEST_TIMEOUT_SECONDS)
+        response.raise_for_status()
+        rows = response.json()
+    except (requests.RequestException, ValueError):
+        return {}
+
+    closing_prices: dict[str, float] = {}
+    for row in rows:
+        if not _is_row_on_date(row, expected_date):
+            continue
+        try:
+            closing_prices[row["SecuritiesCompanyCode"]] = float(str(row["Close"]).replace(",", ""))
+        except (KeyError, ValueError, TypeError):
+            continue
+    return closing_prices

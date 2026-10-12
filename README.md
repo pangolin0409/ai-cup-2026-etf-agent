@@ -80,13 +80,21 @@ Checker / Meta Agent，外加 Orchestrator）串成一條可執行的每日決�
 # 開發環境：conda profolio（dev_requirement.txt 指定）
 /Users/gordonfang/opt/anaconda3/envs/profolio/bin/python3 -m pip install -r requirements.txt
 
-# 執行一次每日決策 pipeline
-/Users/gordonfang/opt/anaconda3/envs/profolio/bin/python3 main.py --date 2026-10-26
+# 每天晚上：先結算今天（T），再寫明天（T+1）的 D-Plan
+/Users/gordonfang/opt/anaconda3/envs/profolio/bin/python3 settle.py --date 2026-10-27   # T 收盤後
+/Users/gordonfang/opt/anaconda3/envs/profolio/bin/python3 main.py --date 2026-10-28     # T+1 開盤前
 ```
 
-執行完會產生：
+寫 D-Plan 與結算分兩支執行：D-Plan 必須在 T 開盤前繳交，用 T-1 交易所收盤價算委託股數；
+主辦方以 T 日成交均價撮合，這個價格 T 收盤後才存在。`main.py` 執行前會檢查持倉已經結算到前一個交易日。
+
+`main.py` 執行完會產生：
 - `logs/daily_log_{date}.json`：每個 Agent 的執行記錄、每次反饋迴圈
 - `reports/decision_report_{date}.txt`：8 個部分的決策報告書
+- `reports/D-Plan_{team_id}_{date}.json`：每日繳交物（通過官方 schema v4.2 驗證才寫出）
+- `data/plan_records/plan_{date}.json`：留給 `settle.py` 結算用的計畫紀錄
+
+`settle.py` 執行完會更新 `data/current_portfolio.json`，並存一份到 `data/portfolio_history/`。
 
 ### 目錄
 
@@ -95,7 +103,8 @@ config/      設定與規則常數（config/settings.py）
 agents/      7 個 Agent（純函數 + Agent 類別）
 utils/       市場數據、Gemini 客戶端、日誌、驗證器
 orchestrator.py   LangGraph 流程編排（含 Layer 1/2/3 反饋迴圈）
-main.py            每日執行入口
+main.py            每日寫 D-Plan（T 開盤前）
+settle.py          每日結算（T 收盤後）
 data/              候選股池、歷史夏普值、目前持倉（目前是 placeholder）
 prompts/           7 個 Agent 的原始需求 prompt（agents/ 的邏輯依此轉譯）
 ```

@@ -25,6 +25,12 @@ class MarketDataError(Exception):
     """市場資料加載失敗時拋出。"""
 
 
+# order_sizing_close 的出處：交易所官方收盤價才跟主辦方 C2 重算委託股數的基準一致
+ORDER_SIZING_SOURCE_TWSE = "twse"
+ORDER_SIZING_SOURCE_TPEX = "tpex"
+ORDER_SIZING_SOURCE_YFINANCE = "yfinance"
+
+
 class MarketDataLoader:
     def __init__(self) -> None:
         self._candidate_pool_cache: list | None = None
@@ -109,6 +115,7 @@ class MarketDataLoader:
 
         latest = -1
         order_sizing_close = float(close_price.iloc[latest])
+        order_sizing_date = indicator_basis.index[latest].date().isoformat()
 
         settlement_basis = up_to_and_including_date["Close"] if not up_to_and_including_date.empty else close_price
         settlement_close = float(settlement_basis.iloc[-1])
@@ -116,6 +123,8 @@ class MarketDataLoader:
         return {
             "close": round(settlement_close, 2),
             "order_sizing_close": round(order_sizing_close, 2),
+            "order_sizing_date": order_sizing_date,
+            "order_sizing_close_source": ORDER_SIZING_SOURCE_YFINANCE,
             "MA20": round(float(ma_short.iloc[latest]), 2),
             "MA60": round(float(ma_long.iloc[latest]), 2),
             "K": round(float(k_line.iloc[latest]), 2),
@@ -154,12 +163,56 @@ class MarketDataLoader:
         suffix = ".TWO" if market_type == "上櫃" else ".TW"
         return f"{code}{suffix}"
 
-    def load_market_data(self, stock_codes: list[str], date: str) -> dict:
+    @staticmethod
+    def _apply_exchange_order_sizing_close(market_data: dict, official_universe: dict, errors: list[str]) -> None:
+        """把 order_sizing_close（前日收盤價）換成交易所官方數字。
+
+        技術指標繼續用 yfinance 的K線，但委託股數 = floor(權重 × 淨值 ÷ 前日收盤價
+        ÷ 1000) × 1000 的「前日收盤價」，主辦方 C2 用交易所公布值重算——yfinance
+        在除權息／分割前後會回溯調整，即使 auto_adjust=False（2026-10-12 真實比對：
+        2890、6669），算出來的股數會跟主辦方差好幾張。查不到交易所數字才保留
+        yfinance 值，並記進 errors 提醒這檔可能跟 C2 對不上。
+
+        前日是哪一天以 yfinance K線實際用到的最後一根為準（order_sizing_date），
+        不另外推算交易日曆，兩者才不會指向不同天。
+        """
+
+        twse_closes_by_date: dict[str, dict[str, float]] = {}
+        tpex_closes_by_date: dict[str, dict[str, float]] = {}
+        for code, indicators in market_data.items():
+            sizing_date = indicators["order_sizing_date"]
+            is_otc = official_universe.get(code, {}).get("market_type") == "上櫃"
+            if is_otc:
+                if sizing_date not in tpex_closes_by_date:
+                    tpex_closes_by_date[sizing_date] = tpex_data.load_closing_prices(sizing_date)
+                exchange_close = tpex_closes_by_date[sizing_date].get(code)
+                source = ORDER_SIZING_SOURCE_TPEX
+            else:
+                if sizing_date not in twse_closes_by_date:
+                    twse_closes_by_date[sizing_date] = twse_data.load_closing_prices(sizing_date)
+                exchange_close = twse_closes_by_date[sizing_date].get(code)
+                source = ORDER_SIZING_SOURCE_TWSE
+
+            if exchange_close is None:
+                errors.append(
+                    f"{code}: 查不到交易所 {sizing_date} 收盤價，委託股數改用 yfinance 的 "
+                    f"{indicators['order_sizing_close']}，可能跟主辦方 C2 重算結果不一致"
+                )
+                continue
+            indicators["order_sizing_close"] = exchange_close
+            indicators["order_sizing_close_source"] = source
+
+    def load_market_data(self, stock_codes: list[str], date: str, include_trade_date_prices: bool = True) -> dict:
         """加載一批股票在指定日期（含）之前的技術面數據。
 
         Args:
             stock_codes: 股票代碼清單（不含 .TW/.TWO 後綴），例如 ["2330", "3293"]。
             date: 交易日，格式 YYYY-MM-DD；抓取的歷史資料會截止到這一天。
+            include_trade_date_prices: 要不要抓 date 當天的成交均價／收盤價。
+                寫 D-Plan（main.py，T-1 晚上到 T 開盤前）時傳 False：T 的價格
+                還不存在，average_price 與 close 一律用前日收盤價，跟主辦方 C12
+                用 T-1 收盤價估算淨買賣、現金比的基準一致。回放已收盤日子並且
+                當場結算的雙軌實驗才傳 True。
 
         Returns:
             {stock_code: indicators_dict}，抓取失敗的股票會被跳過並記錄在
@@ -193,6 +246,16 @@ class MarketDataLoader:
                 market_data[code] = self._calculate_indicators(price_history, date)
             except Exception as exc:  # noqa: BLE001 - 對外統一包裝成資料錯誤清單
                 errors.append(f"{code}: {exc}")
+
+        self._apply_exchange_order_sizing_close(market_data, official_universe, errors)
+
+        if not include_trade_date_prices:
+            for indicators in market_data.values():
+                indicators["average_price"] = indicators["order_sizing_close"]
+                indicators["close"] = indicators["order_sizing_close"]
+            if errors:
+                market_data["_errors"] = errors
+            return market_data
 
         # 初賽官方規則：當日交易的成交價格用「當日成交均價」，不是收盤價
         # （收盤價只用在算 NAV，見 agents/allocator.py、utils/portfolio_writer.py）。

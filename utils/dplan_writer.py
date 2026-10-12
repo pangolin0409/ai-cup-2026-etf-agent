@@ -35,7 +35,8 @@ from agents.allocator import load_layer2_scores
 from agents.compliance_checker import check_cash_ratio, check_single_stock_limit, check_stock_count
 from agents.selector import calculate_crowdedness
 from config import settings
-from utils import twse_data
+from utils import tpex_data, twse_data
+from utils.market_data import ORDER_SIZING_SOURCE_TPEX, ORDER_SIZING_SOURCE_TWSE
 from utils.holdings_reconciliation import fetch_official_holdings
 
 TAIPEI_TZ = timezone(timedelta(hours=8))
@@ -92,9 +93,18 @@ def _read_active_etf_as_of_date() -> str:
 # ---------------------------------------------------------------------------
 
 
-def build_sources(date: str) -> list[dict]:
-    """列出這次 pipeline 實際用到的資料源。固定 4 筆，S1~S4 順序固定，
+# 前日收盤價的出處 → source_id；查不到交易所數字時退回 yfinance（S2）
+SOURCE_ID_BY_PRICE_SOURCE = {ORDER_SIZING_SOURCE_TWSE: "S1", ORDER_SIZING_SOURCE_TPEX: "S5"}
+YFINANCE_SOURCE_ID = "S2"
+
+
+def build_sources(date: str, price_basis_date: str) -> list[dict]:
+    """列出這次 pipeline 實際用到的資料源。固定 5 筆，S1~S5 順序固定，
     對應到後面 observations 的 source_ref。
+
+    price_basis_date 是前日收盤價（委託股數公式用的價格）所屬的交易日，
+    S1/S2/S5 的 content_as_of 都是這天收盤——T 開盤前寫 D-Plan 時，資料
+    描述的是 T-1，不是 T。
     """
 
     etf_as_of_date = _read_active_etf_as_of_date() or date
@@ -103,17 +113,17 @@ def build_sources(date: str) -> list[dict]:
         {
             "source_id": "S1",
             "authority": "twse",
-            "name": "TWSE 盤後個股日成交資訊（當日成交均價 = 成交金額 ÷ 成交股數）",
-            "url": twse_data.TWSE_STOCK_DAY_URL,
-            "content_as_of": _iso_at_taipei(date),
+            "name": "TWSE 每日收盤行情（上市個股前日收盤價，委託股數公式用）",
+            "url": twse_data.TWSE_DAILY_CLOSE_ALL_URL,
+            "content_as_of": _iso_at_taipei(price_basis_date),
             "fetched_at": now_taipei_iso(),
         },
         {
             "source_id": "S2",
             "authority": "vendor",
-            "name": "Yahoo Finance 個股與大盤代理（0050）歷史 OHLC，供均線/KD/收盤價使用",
+            "name": "Yahoo Finance 個股與大盤代理（0050）歷史 OHLC，供均線/KD/布林通道使用",
             "url": "https://finance.yahoo.com",
-            "content_as_of": _iso_at_taipei(date),
+            "content_as_of": _iso_at_taipei(price_basis_date),
             "fetched_at": now_taipei_iso(),
         },
         {
@@ -130,6 +140,14 @@ def build_sources(date: str) -> list[dict]:
             "name": "內部歷史回測報酬率與交易次數（自產資料，非官方/外部來源，過去 6 年回測結果）",
             "url": f"{settings.PROJECT_REPO_BLOB_URL}/data/historical_return.json",
             "content_as_of": _file_mtime_iso(settings.HISTORICAL_RETURN_PATH),
+            "fetched_at": now_taipei_iso(),
+        },
+        {
+            "source_id": "S5",
+            "authority": "tpex",
+            "name": "TPEx 上櫃股票每日收盤行情（上櫃個股前日收盤價，委託股數公式用）",
+            "url": tpex_data.TPEX_DAILY_CLOSE_QUOTES_URL,
+            "content_as_of": _iso_at_taipei(price_basis_date),
             "fetched_at": now_taipei_iso(),
         },
     ]
@@ -204,7 +222,17 @@ def _compute_stock_facts(
     }
 
 
+def _previous_close_fact(indicators: dict) -> tuple[str, dict, str]:
+    """前日收盤價（委託股數公式用）的敘述、數值與出處 source_id。"""
+
+    price_source_id = SOURCE_ID_BY_PRICE_SOURCE.get(indicators.get("order_sizing_close_source"), YFINANCE_SOURCE_ID)
+    previous_close = indicators.get("order_sizing_close")
+    statement = f"，前日（{indicators.get('order_sizing_date')}）收盤價 {previous_close}"
+    return statement, {"previous_close": previous_close}, price_source_id
+
+
 def _build_stock_observation(obs_id: str, code: str, indicators: dict, has_scoring: bool, facts: dict) -> dict:
+    previous_close_statement, previous_close_values, price_source_id = _previous_close_fact(indicators)
     if has_scoring:
         crowdedness = facts["crowdedness"]
         statement = (
@@ -238,12 +266,14 @@ def _build_stock_observation(obs_id: str, code: str, indicators: dict, has_scori
         }
         source_ref = ["S2"]
 
+    if price_source_id not in source_ref:
+        source_ref = [price_source_id] + source_ref
     return {
         "obs_id": obs_id,
         "source_ref": source_ref,
         "topic": "stock",
-        "statement": statement,
-        "values": _numeric_values(values),
+        "statement": statement + previous_close_statement,
+        "values": _numeric_values({**values, **previous_close_values}),
     }
 
 
@@ -611,6 +641,19 @@ def _relevant_codes(allocation_plan: dict) -> list[str]:
     )
 
 
+def _price_basis_date(market_data: dict, date: str) -> str:
+    """前日收盤價所屬的交易日；各股通常同一天，取最多股票共用的那天（停牌股可能更早）。"""
+
+    sizing_dates = [
+        indicators["order_sizing_date"]
+        for indicators in market_data.values()
+        if isinstance(indicators, dict) and indicators.get("order_sizing_date")
+    ]
+    if not sizing_dates:
+        return date
+    return max(set(sizing_dates), key=sizing_dates.count)
+
+
 def build_dplan(final_state: dict, team_id: str, run_started_at: str) -> dict:
     date = final_state["date"]
     market_data = final_state["market_data"]
@@ -626,7 +669,7 @@ def build_dplan(final_state: dict, team_id: str, run_started_at: str) -> dict:
 
     relevant_codes = _relevant_codes(allocation_plan)
 
-    sources = build_sources(date)
+    sources = build_sources(date, _price_basis_date(market_data, date))
     observations, market_obs_id, obs_id_by_code, facts_by_code = build_observations(
         relevant_codes,
         market_condition,

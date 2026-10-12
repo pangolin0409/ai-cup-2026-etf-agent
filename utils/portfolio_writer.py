@@ -1,16 +1,26 @@
 """
-持倉回寫
+持倉回寫（結算）
 
-main.py 每次執行完 pipeline 後呼叫 roll_forward_portfolio()，把「今天實際執行
-完交易之後」的持倉快照寫回 data/current_portfolio.json，讓明天的 pipeline
-讀到正確的「目前持有」。沒有這一步，系統只能跑單日——見 market_data.py
-MVP 簡化說明：load_current_holdings() 讀的是靜態快照，不會自己更新。
-每天的快照也會另存一份到 data/portfolio_history/，供事後查核用。
+把「T 日實際成交之後」的持倉快照寫回 data/current_portfolio.json，讓下一次
+寫 D-Plan 讀到正確的「目前持有」。每天的快照也會另存一份到
+data/portfolio_history/，供事後查核用。
+
+兩個呼叫端共用同一套結算核心 settle_positions()：
+- settle.py（正式流程）：T 收盤後用交易所公布的 T 日成交均價／收盤價結算
+  main.py 在 T 開盤前留下的計畫紀錄。寫 D-Plan 與結算分兩次執行，因為
+  T 開盤前 T 的均價根本還不存在（2026-10-12 發現原本一次跑完的設計，在
+  正式時程下會用 T-1 收盤價當成交價回寫，帳本每天偏離主辦方結算）。
+- roll_forward_portfolio()（雙軌實驗）：回放已收盤的日子，pipeline 跑完當場
+  用 final_state 裡的 T 日價格結算。
+
+現金一律依「實際成交」重算（成交股數 × 均價 ± 手續費／證交稅），不沿用
+Allocator 的 final_cash 預估；當日沒有成交均價的股票委託視為未成交（指南⑥：
+委託未必全部成交，例如個股當日無成交價）。
 
 FALLBACK_TO_CASH（Meta Agent 判定配置有關鍵缺陷、降級為 100% 現金）是特例：
-這種情況下 allocation_plan 裡的數字是被否決掉的方案，不能拿來算持倉，
-要用「今天成交均價把所有舊持股全部賣掉」重新算現金與持倉（見
-compute_next_holdings/compute_next_cash 的 final_decision_status 分支）。
+雙軌實驗的 roll_forward_portfolio() 把它換算成「舊持股全部賣出」（見
+build_executed_plan()）。settle.py 不看這個狀態，只照實際繳交的 D-Plan
+委託結算——主辦方執行的是 D-Plan 的 orders，不是我們內部的決策狀態。
 
 兩種價格分開用：買賣成交（持有成本 avg_cost、賣出換回的現金）一律用
 「當日成交均價」（average_price），因為初賽官方規則規定當天交易的成交
@@ -22,10 +32,11 @@ compute_next_holdings/compute_next_cash 的 final_decision_status 分支）。
 import json
 
 from config import settings
-from agents.allocator import SELL, calculate_transaction_fee
+from agents.allocator import BUY, SELL, calculate_transaction_fee
 from agents.strategist import POSITION_TAG_FULL
 
 FALLBACK_TO_CASH = "FALLBACK_TO_CASH"
+SETTLED_AS_EXECUTED = "SETTLED_AS_EXECUTED"  # executed_plan 已換算好實際成交，不再套用 FALLBACK 分支
 
 
 class PortfolioAlreadyRolledForwardError(Exception):
@@ -101,29 +112,46 @@ def compute_next_holdings(
     return new_holdings
 
 
-def compute_next_cash(
-    old_cash: float,
-    old_holdings: dict,
-    allocation_summary: dict,
-    market_data: dict,
-    final_decision_status: str,
-) -> float:
-    """算出今天執行完交易之後的現金餘額。"""
+def build_executed_plan(
+    old_holdings: dict, allocation_plan: dict, final_decision_status: str, average_prices: dict[str, float]
+) -> tuple[dict, list[str]]:
+    """把委託換算成「實際成交後」的目標股數，回傳 (executed_plan, 未成交代號)。
 
-    if final_decision_status != FALLBACK_TO_CASH:
-        return allocation_summary.get("final_cash", old_cash)
+    - FALLBACK_TO_CASH：allocation_plan 是被否決的方案，改成每檔舊持股全部賣出。
+    - 舊持股不在 allocation_plan 裡：沒有委託，維持原股數（不能當成賣光）。
+    - 有委託但 T 日查不到成交均價：視為未成交，維持原股數。
+    """
 
-    # FALLBACK_TO_CASH：把舊持股全部用今天成交均價平倉，扣掉賣出的手續費+證交稅
-    proceeds = 0.0
-    fees = 0.0
-    for code, holding in old_holdings.items():
-        shares = holding.get("shares", 0)
-        if shares <= 0:
+    if final_decision_status == FALLBACK_TO_CASH:
+        planned_shares = {code: 0 for code in old_holdings}
+    else:
+        planned_shares = {code: item["target_shares"] for code, item in allocation_plan.items()}
+
+    executed_plan: dict = {}
+    unfilled_codes: list[str] = []
+    for code in sorted(set(old_holdings) | set(planned_shares)):
+        current_shares = old_holdings.get(code, {}).get("shares", 0)
+        target_shares = planned_shares.get(code, current_shares)
+        if target_shares != current_shares and code not in average_prices:
+            unfilled_codes.append(code)
+            target_shares = current_shares
+        executed_plan[code] = {"target_shares": target_shares, "current_holding": current_shares}
+    return executed_plan, unfilled_codes
+
+
+def compute_cash_after_fills(old_cash: float, executed_plan: dict, average_prices: dict[str, float]) -> float:
+    """成交後現金 = 原現金 − 買進金額 + 賣出金額 − 手續費 − 證交稅（價格用 T 日成交均價）。"""
+
+    cash = old_cash
+    for code, item in executed_plan.items():
+        shares_traded = item["target_shares"] - item["current_holding"]
+        if shares_traded == 0:
             continue
-        trade_value = shares * market_data.get(code, {}).get("average_price", 0.0)
-        proceeds += trade_value
-        fees += calculate_transaction_fee(SELL, trade_value)
-    return old_cash + proceeds - fees
+        trade_action = BUY if shares_traded > 0 else SELL
+        trade_value = abs(shares_traded) * average_prices[code]
+        cash += -trade_value if trade_action == BUY else trade_value
+        cash -= calculate_transaction_fee(trade_action, trade_value)
+    return cash
 
 
 def compute_next_account_value(new_cash: float, new_holdings: dict, market_data: dict) -> float:
@@ -143,7 +171,7 @@ def write_current_portfolio(date: str, new_holdings: dict, new_cash: float, new_
     """寫回 data/current_portfolio.json，同時存一份歷史快照到 data/portfolio_history/。"""
 
     snapshot = {
-        "_readme": f"由 utils/portfolio_writer.py 在 {date} 收盤後自動回寫，反映當天實際執行完交易的持倉。",
+        "_readme": f"由 utils/portfolio_writer.py 在 {date} 收盤後結算回寫，反映當天實際成交後的持倉。",
         "date": date,
         "account_value": round(new_account_value, 2),
         "cash": round(new_cash, 2),
@@ -161,8 +189,56 @@ def write_current_portfolio(date: str, new_holdings: dict, new_cash: float, new_
     return snapshot
 
 
+def settle_positions(
+    old_holdings: dict,
+    old_cash: float,
+    allocation_plan: dict,
+    final_decision_status: str,
+    signal_analysis: dict,
+    settlement_prices: dict,
+) -> tuple[dict, float, float, list[str]]:
+    """結算核心，回傳 (新持倉, 新現金, 新淨值, 未成交代號)。
+
+    settlement_prices：{代號: {"average_price": T 日成交均價或 None, "close": T 日收盤價}}。
+    未成交的股票不採用 Strategist 這一輪的 position_tag／breakout_seen——那是
+    「假設會成交」才成立的狀態轉換（例如超買減碼後標成 Half_Hold），沒成交就
+    沿用舊標籤。
+    """
+
+    average_prices = {
+        code: prices["average_price"]
+        for code, prices in settlement_prices.items()
+        if prices.get("average_price") is not None
+    }
+    executed_plan, unfilled_codes = build_executed_plan(
+        old_holdings, allocation_plan, final_decision_status, average_prices
+    )
+    filled_signal_analysis = {code: signal for code, signal in signal_analysis.items() if code not in unfilled_codes}
+
+    # executed_plan 已經把 FALLBACK_TO_CASH 換算成逐檔賣出，這裡照一般方案計算持倉
+    new_holdings = compute_next_holdings(
+        old_holdings, executed_plan, settlement_prices, SETTLED_AS_EXECUTED, filled_signal_analysis
+    )
+    new_cash = compute_cash_after_fills(old_cash, executed_plan, average_prices)
+    new_account_value = compute_next_account_value(new_cash, new_holdings, settlement_prices)
+    return new_holdings, new_cash, new_account_value, unfilled_codes
+
+
+def ensure_not_already_settled(date: str, force: bool = False) -> None:
+    """同一個日期已經結算過就拒絕（見 roll_forward_portfolio() 說明的真實事故）。"""
+
+    if force or not settings.CURRENT_PORTFOLIO_PATH.exists():
+        return
+    existing = json.loads(settings.CURRENT_PORTFOLIO_PATH.read_text(encoding="utf-8"))
+    if existing.get("date") == date:
+        raise PortfolioAlreadyRolledForwardError(
+            f"data/current_portfolio.json 的日期已經是 {date}，代表這天已經回寫過一次持倉了。"
+            "重複執行會把同一天的交易疊加算兩次。如果真的要覆蓋重跑（例如測試），加上 --force-rollover。"
+        )
+
+
 def roll_forward_portfolio(final_state: dict, force: bool = False) -> dict:
-    """從 pipeline 執行完的 final_state 算出明天要用的持倉快照，寫回硬碟並回傳。
+    """雙軌實驗用：回放已收盤的日子，用 final_state 裡的 T 日價格當場結算並寫回硬碟。
 
     重複執行同一天的防呆：這個函式會把「今天執行完交易後」的結果直接覆寫
     current_portfolio.json，如果同一個日期不小心被執行第二次（cron 重跑、
@@ -173,25 +249,18 @@ def roll_forward_portfolio(final_state: dict, force: bool = False) -> dict:
     """
 
     date = final_state["date"]
-    if not force and settings.CURRENT_PORTFOLIO_PATH.exists():
-        existing = json.loads(settings.CURRENT_PORTFOLIO_PATH.read_text(encoding="utf-8"))
-        if existing.get("date") == date:
-            raise PortfolioAlreadyRolledForwardError(
-                f"data/current_portfolio.json 的日期已經是 {date}，代表這天已經回寫過一次持倉了。"
-                "重複執行會把同一天的交易疊加算兩次。如果真的要覆蓋重跑（例如測試），"
-                "呼叫 main.py 時加上 --force-rollover。"
-            )
+    ensure_not_already_settled(date, force)
 
-    old_holdings = final_state["current_holdings"]
-    old_cash = final_state["current_cash"]
-    allocation_plan = final_state["allocation_plan"]
-    allocation_summary = final_state["allocation_summary"]
-    market_data = final_state["market_data"]
-    status = final_state["final_decision"]["final_decision"]["status"]
-    signal_analysis = final_state.get("signal_analysis", {})
-
-    new_holdings = compute_next_holdings(old_holdings, allocation_plan, market_data, status, signal_analysis)
-    new_cash = compute_next_cash(old_cash, old_holdings, allocation_summary, market_data, status)
-    new_account_value = compute_next_account_value(new_cash, new_holdings, market_data)
-
-    return write_current_portfolio(final_state["date"], new_holdings, new_cash, new_account_value)
+    settlement_prices = {
+        code: {"average_price": indicators.get("average_price"), "close": indicators.get("close")}
+        for code, indicators in final_state["market_data"].items()
+    }
+    new_holdings, new_cash, new_account_value, _ = settle_positions(
+        final_state["current_holdings"],
+        final_state["current_cash"],
+        final_state["allocation_plan"],
+        final_state["final_decision"]["final_decision"]["status"],
+        final_state.get("signal_analysis", {}),
+        settlement_prices,
+    )
+    return write_current_portfolio(date, new_holdings, new_cash, new_account_value)

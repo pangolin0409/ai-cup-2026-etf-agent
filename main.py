@@ -1,10 +1,14 @@
 """
-主入口點 - 每日執行
+主入口點 - 每日寫 D-Plan（T-1 晚上～T 開盤前執行）
 
 對應 dev_requirement.txt 第 6.2 節（日誌）、第 8.2 節（定時任務）。
 
+只寫 D-Plan、不回寫持倉：T 開盤前 T 的成交均價還不存在，結算交給 T 收盤後
+的 settle.py（見 utils/portfolio_writer.py 模組說明）。每天晚上的順序是
+先 settle.py 結算今天，再 main.py 寫明天。
+
 用法：
-    python main.py --date 2026-10-26
+    python main.py --date 2026-10-27
     python main.py                      # 不給 --date 時，預設用今天日期
 """
 
@@ -27,6 +31,7 @@ from utils.logger import PipelineLogger
 from utils.macro_risk_signals import evaluate_semiconductor_risk_off, load_risk_off_state, save_risk_off_state
 from utils.market_data import MarketDataLoader
 from utils.portfolio_writer import roll_forward_portfolio
+from utils.settlement import build_plan_record, ensure_portfolio_settled_for_plan, save_plan_record
 from update_active_etf_holdings import update_active_etf_holdings
 from utils.single_stock_overage import load_overage_tracker, save_overage_tracker
 from utils.state_manager import create_initial_state
@@ -45,11 +50,6 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="台股量化投資 AI Agent 每日決策流程")
     parser.add_argument(
         "--date", default=date_cls.today().isoformat(), help="交易日期，格式 YYYY-MM-DD（預設今天）"
-    )
-    parser.add_argument(
-        "--force-rollover",
-        action="store_true",
-        help="同一天已經回寫過持倉時，強制覆蓋重跑（正常情況不需要，只有測試/重跑當天才用）",
     )
     parser.add_argument(
         "--allow-non-trading-day",
@@ -92,10 +92,16 @@ def run_pipeline(
     selector_agent: SelectorAgent | None = None,
     allocator_agent: AllocatorAgent | None = None,
     candidate_pool_override: list[dict] | None = None,
+    settle_immediately: bool = False,
 ) -> tuple[dict, str, str, str]:
     """執行一次完整 pipeline，回傳 (最終 state, 日誌路徑, 報告書路徑, D-Plan路徑)。
 
     D-Plan路徑：驗證沒過（或 TEAM_ID 沒設定）時是空字串，不代表 pipeline 本身失敗。
+
+    settle_immediately：預設 False（正式流程）只寫 D-Plan、留計畫紀錄給
+    settle.py，價格一律用前日收盤價，執行前要求持倉已結算到前一個交易日。
+    雙軌實驗回放已收盤的日子才傳 True：當場用 T 日均價結算並回寫持倉
+    （force_rollover 只在這個模式有作用）。
 
     selector_agent：預設 None 時走正式的Layer3流程；軌道二B組（見
     run_shadow_b.py）、乾淨雙軌（見 run_dual_track.py）會傳入注入了自訂候選
@@ -119,6 +125,8 @@ def run_pipeline(
 
     loader = MarketDataLoader()
     portfolio = loader.load_current_holdings()
+    if not settle_immediately:
+        ensure_portfolio_settled_for_plan(portfolio, date)
     candidate_pool = candidate_pool_override if candidate_pool_override is not None else loader.load_candidate_pool()
     historical_return = loader.load_historical_return()
     active_etf_holdings = loader.load_active_etf_holdings()
@@ -141,6 +149,7 @@ def run_pipeline(
             "sox_cumulative_return_pct": risk_off_evaluation["sox_cumulative_return_pct"],
             "raw_triggered": risk_off_evaluation["raw_triggered"],
         },
+        plan_only=not settle_immediately,
     )
 
     graph = build_orchestrator(selector_agent, allocator_agent)
@@ -157,23 +166,27 @@ def run_pipeline(
     report_path = settings.REPORTS_DIR / f"decision_report_{date}.txt"
     report_path.write_text(final_state.get("final_report", ""), encoding="utf-8")
 
-    # 主辦方每個交易日要收一份 D-Plan JSON（見 official_doc/D-Plan_撰寫指南.md）。
+    # 主辦方每個交易日要收一份 D-Plan JSON（見 official_doc/D-Plan_撰寫指南_v4.2.md）。
     # 驗證沒過就不寫檔——不能讓一份會被拒收的檔案（引用斷裂、超賣等）留在
     # reports/ 底下混淆視聽，錯誤記錄下來讓 main() 印出來，不讓整條 pipeline 掛掉
     # （D-Plan 產出失敗不該連累已經算好的持倉回寫）。
     dplan_path = ""
+    submitted_dplan = None
     try:
         dplan = build_dplan(final_state, settings.TEAM_ID, run_started_at)
         validate_dplan(
             dplan, final_state["current_holdings"], final_state["allocation_plan"], final_state["allocation_summary"]
         )
         dplan_path = str(write_dplan(dplan))
+        submitted_dplan = dplan
     except DPlanValidationError as exc:
         logger.log_error("dplan", str(exc))
 
-    # 把今天實際執行完交易後的持倉寫回 data/current_portfolio.json，
-    # 沒有這一步明天的 pipeline 會讀到今天以前的舊持倉，跑不了連續多日。
-    roll_forward_portfolio(final_state, force=force_rollover)
+    if settle_immediately:
+        roll_forward_portfolio(final_state, force=force_rollover)
+    else:
+        # settle.py 照實際繳交的委託結算；D-Plan 沒寫出來就記成沒有委託
+        save_plan_record(build_plan_record(final_state, portfolio.get("date", ""), submitted_dplan))
 
     # 單股超限5天寬限期的追蹤狀態，統一在這裡（pipeline真正跑完一次之後）才寫回硬碟，
     # 不在 compliance_checker.py 裡面寫——同一天可能因為重試被呼叫好幾次，只有最後
@@ -213,9 +226,7 @@ def main() -> int:
         print(f"[main.py] 主動型ETF持股更新失敗，沿用現有資料：{exc}", file=sys.stderr)
 
     try:
-        final_state, log_path, report_path, dplan_path = run_pipeline(
-            args.date, force_rollover=args.force_rollover
-        )
+        final_state, log_path, report_path, dplan_path = run_pipeline(args.date)
     except Exception as exc:  # noqa: BLE001 - 入口點統一攔截，避免整個程式無說明地崩潰
         print(f"[main.py] Pipeline 執行失敗：{exc}", file=sys.stderr)
         return 1
@@ -229,6 +240,7 @@ def main() -> int:
     if dplan_path:
         # 官方不提供持股查詢 API，超賣檢查只能用內部帳本，系統結算可能跟帳本對不上
         print("⚠️ 繳交前請到參賽者後台「庫存明細」核對每筆賣出股數，避免超賣（C13 整份拒收）。")
+    print(f"T 日收盤後請執行：python settle.py --date {args.date}")
     if final_state.get("errors"):
         print(f"執行過程有 {len(final_state['errors'])} 筆錯誤，詳見日誌。")
 

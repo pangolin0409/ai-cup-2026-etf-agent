@@ -44,7 +44,9 @@ def load_market_data_node(state: PipelineState) -> dict:
     held_codes = list(state["current_holdings"].keys())
     all_codes = sorted(set(candidate_codes) | set(held_codes))
 
-    market_data = loader.load_market_data(all_codes, state["date"])
+    market_data = loader.load_market_data(
+        all_codes, state["date"], include_trade_date_prices=not state.get("plan_only", False)
+    )
     market_condition = loader.load_market_condition(state["date"])
 
     errors = list(state.get("errors", []))

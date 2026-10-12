@@ -41,7 +41,7 @@ ENABLE_LLM_NARRATIVE = os.getenv("ENABLE_LLM_NARRATIVE", "true").lower() == "tru
 # ---------------------------------------------------------------------------
 # 競賽配置
 # ---------------------------------------------------------------------------
-COMPETITION_START = os.getenv("COMPETITION_START", "2026-10-26")
+COMPETITION_START = os.getenv("COMPETITION_START", "2026-10-27")  # 10/26 是光復節補假休市，第一個交易日是 10/27
 COMPETITION_END = os.getenv("COMPETITION_END", "2026-11-27")
 INITIAL_CAPITAL = float(os.getenv("INITIAL_CAPITAL", "1000000000"))  # 比賽實際起始資金：新台幣 10 億元
 
@@ -93,6 +93,7 @@ HISTORICAL_RETURN_PATH = DATA_DIR / "historical_return.json"
 CANDIDATE_POOL_PATH = DATA_DIR / "candidate_pool.json"
 CURRENT_PORTFOLIO_PATH = _DATA_DIR_ACTIVE / "current_portfolio.json"
 PORTFOLIO_HISTORY_DIR = _DATA_DIR_ACTIVE / "portfolio_history"  # 每日持倉快照存檔，供事後查核/回測用
+PLAN_RECORDS_DIR = _DATA_DIR_ACTIVE / "plan_records"  # main.py 寫 D-Plan 時留給 settle.py 結算用的計畫紀錄
 ACTIVE_ETF_HOLDINGS_PATH = DATA_DIR / "active_etf_holdings.json"
 ACTIVE_ETF_HOLDINGS_SOURCE_URL = "https://act-etf.fundmeow.com/data.json"  # S3 原始外部來源（公開不需認證）
 ACTIVE_ETF_HOLDINGS_TOP_N = 15  # 見update_active_etf_holdings.py、agents/compliance_checker.py的Active Share比較範圍
@@ -345,7 +346,7 @@ MAX_LLM_FORMAT_RETRIES = 1
 
 
 # ---------------------------------------------------------------------------
-# D-Plan 每日繳交（utils/dplan_writer.py，見 official_doc/D-Plan_撰寫指南.md）
+# D-Plan 每日繳交（utils/dplan_writer.py，見 official_doc/D-Plan_撰寫指南_v4.2.md）
 # ---------------------------------------------------------------------------
 # 隊伍代號由主辦方配發，照抄，不自行改動。跟 GOOGLE_API_KEY 一樣放 .env，
 # 不寫死在程式碼裡；沒設定就是空字串，dplan_writer.py 會直接拒絕產出檔案，

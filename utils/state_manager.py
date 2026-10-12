@@ -71,6 +71,10 @@ class PipelineState(TypedDict, total=False):
     # Selector/Allocator 只讀 active，其餘欄位是給報告書/除錯用的佐證資訊。
     semiconductor_risk_off: dict
 
+    # True＝只寫 D-Plan（main.py，T 開盤前執行）：不抓 T 當天的成交均價／收盤價，
+    # 交易成本、現金估算一律用前日收盤價；False＝回放已收盤的日子並當場結算（雙軌實驗）
+    plan_only: bool
+
     # Agent 輸出
     selected_stocks: list
     stock_details: dict
@@ -121,6 +125,7 @@ def create_initial_state(
     active_etf_holdings: dict | None = None,
     overage_tracker: dict | None = None,
     semiconductor_risk_off: dict | None = None,
+    plan_only: bool = False,
 ) -> PipelineState:
     """建立一個全新的 pipeline 起始狀態。"""
 
@@ -138,6 +143,7 @@ def create_initial_state(
         active_etf_holdings=active_etf_holdings or {},
         overage_tracker=overage_tracker or {},
         semiconductor_risk_off=semiconductor_risk_off or {"active": False, "sox_cumulative_return_pct": None, "raw_triggered": False},
+        plan_only=plan_only,
         selected_stocks=[],
         stock_details={},
         selection_summary="",

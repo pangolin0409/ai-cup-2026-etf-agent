@@ -111,7 +111,10 @@ def main() -> int:
 
     try:
         final_state, log_path, report_path, dplan_path = run_pipeline(
-            args.date, force_rollover=args.force_rollover, selector_agent=selector_agent
+            args.date,
+            force_rollover=args.force_rollover,
+            selector_agent=selector_agent,
+            settle_immediately=True,  # 回放已收盤的日子，當場用 T 日均價結算
         )
     except Exception as exc:  # noqa: BLE001 - 入口點統一攔截
         print(f"[run_shadow_b.py] Pipeline 執行失敗：{exc}", file=sys.stderr)

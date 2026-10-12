@@ -1,4 +1,5 @@
-"""對應 test/07_portfolio_writer.txt 的測試案例（PORT-01 ~ PORT-09）。"""
+"""對應 test/07_portfolio_writer.txt 的測試案例（PORT-01 ~ PORT-09），
+PORT-10 起是 2026-10-12 拆成「寫 D-Plan／收盤後結算」兩段後新增的結算核心測試。"""
 
 import pytest
 
@@ -6,7 +7,9 @@ from conftest import make_indicators
 
 from utils.portfolio_writer import (
     compute_next_holdings,
-    compute_next_cash,
+    compute_cash_after_fills,
+    build_executed_plan,
+    settle_positions,
     roll_forward_portfolio,
     PortfolioAlreadyRolledForwardError,
     FALLBACK_TO_CASH,
@@ -137,14 +140,16 @@ def test_port07_fallback_liquidation_uses_average_price_and_deducts_fees():
         "A": make_indicators(close=2500, ma20=2500, ma60=2500, k=50, d=50, average_price=2460.0),
         "B": make_indicators(close=46, ma20=46, ma60=46, k=50, d=50, average_price=45.0),
     }
-    new_cash = compute_next_cash(1_000_000.0, old_holdings, {}, market_data, FALLBACK_TO_CASH)
+    settlement_prices = {code: {"average_price": m["average_price"], "close": m["close"]} for code, m in market_data.items()}
+    new_holdings, new_cash, _, unfilled = settle_positions(
+        old_holdings, 1_000_000.0, {}, FALLBACK_TO_CASH, {}, settlement_prices
+    )
     proceeds = 10000 * 2460.0 + 50000 * 45.0
     fees = proceeds * 0.004425  # 手續費0.1425% + 證交稅0.3%
     expected = 1_000_000.0 + proceeds - fees
     assert abs(new_cash - expected) < 1.0
-
-    new_holdings = compute_next_holdings(old_holdings, {}, market_data, FALLBACK_TO_CASH)
     assert new_holdings == {}
+    assert unfilled == []
 
 
 # PORT-08: ★ 同一天不能重複回寫兩次
@@ -194,3 +199,61 @@ def test_port09_force_flag_allows_rerun_same_date(tmp_path, monkeypatch):
 
     roll_forward_portfolio(final_state)
     roll_forward_portfolio(final_state, force=True)  # 不應該拋例外
+
+
+def _prices(**by_code):
+    """_prices(X=(均價, 收盤價))；均價給 None 代表 T 日無成交。"""
+
+    return {code: {"average_price": avg, "close": close} for code, (avg, close) in by_code.items()}
+
+
+# PORT-10: ★ 現金依實際成交計算：買進扣成交金額＋手續費，賣出加成交金額扣手續費＋證交稅
+def test_port10_cash_after_fills_uses_average_price_and_fees():
+    executed_plan = {
+        "X": {"target_shares": 3000, "current_holding": 1000},  # 買 2000 股
+        "Y": {"target_shares": 0, "current_holding": 5000},  # 賣 5000 股
+    }
+    new_cash = compute_cash_after_fills(1_000_000.0, executed_plan, {"X": 100.0, "Y": 50.0})
+
+    buy_value, sell_value = 2000 * 100.0, 5000 * 50.0
+    expected = 1_000_000.0 - buy_value - buy_value * 0.001425 + sell_value - sell_value * 0.004425
+    assert abs(new_cash - expected) < 1e-6
+
+
+# PORT-11: ★ T 日沒有成交均價（停牌／無成交）的委託視為未成交：股數、現金、position_tag 都不變
+def test_port11_order_without_average_price_is_unfilled():
+    from agents.strategist import POSITION_TAG_FULL, POSITION_TAG_HALF_HOLD
+
+    old_holdings = {"X": {"shares": 2000, "avg_cost": 90.0, "holding_days": 3, "position_tag": POSITION_TAG_FULL}}
+    allocation_plan = {"X": _plan(1000, current_holding=2000)}  # 想減碼一半
+    signal_analysis = {"X": {"position_tag": POSITION_TAG_HALF_HOLD}}  # 假設減碼會成交才成立的標籤
+
+    new_holdings, new_cash, new_account_value, unfilled = settle_positions(
+        old_holdings, 500_000.0, allocation_plan, "ACCEPT", signal_analysis, _prices(X=(None, 95.0))
+    )
+
+    assert unfilled == ["X"]
+    assert new_holdings["X"]["shares"] == 2000
+    assert new_holdings["X"]["position_tag"] == POSITION_TAG_FULL
+    assert new_cash == 500_000.0
+    assert new_account_value == 500_000.0 + 2000 * 95.0
+
+
+# PORT-12: ★ 舊持股沒出現在委託裡＝沒有委託，維持原股數（不能被當成賣光而從帳上消失）
+def test_port12_holding_without_order_is_kept():
+    old_holdings = {"X": {"shares": 1000, "avg_cost": 100.0, "holding_days": 2}}
+    executed_plan, unfilled = build_executed_plan(old_holdings, {}, "ACCEPT", {"X": 100.0})
+
+    assert executed_plan["X"] == {"target_shares": 1000, "current_holding": 1000}
+    assert unfilled == []
+
+
+# PORT-13: 淨值用 T 日收盤價，成交用 T 日均價，兩個價格不能混用
+def test_port13_account_value_uses_close_not_average_price():
+    allocation_plan = {"X": _plan(1000)}
+    new_holdings, new_cash, new_account_value, _ = settle_positions(
+        {}, 1_000_000.0, allocation_plan, "ACCEPT", {}, _prices(X=(100.0, 110.0))
+    )
+
+    assert new_holdings["X"]["avg_cost"] == 100.0
+    assert abs(new_account_value - (new_cash + 1000 * 110.0)) < 1e-6

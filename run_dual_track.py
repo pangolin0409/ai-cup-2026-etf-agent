@@ -194,6 +194,7 @@ def main() -> int:
             args.date,
             force_rollover=args.force_rollover,
             selector_agent=selector_agent,
+            settle_immediately=True,  # 回放已收盤的日子，當場用 T 日均價結算
             allocator_agent=allocator_agent,
             candidate_pool_override=candidate_pool,
         )

@@ -56,3 +56,18 @@ def list_trading_days(start_date: str, end_date: str) -> list[str]:
             trading_days.append(date_str)
         current += timedelta(days=1)
     return trading_days
+
+
+def previous_trading_day(date_str: str) -> str:
+    """date_str 之前最近的一個官方交易日（不含 date_str 本身）。
+
+    寫 T 日 D-Plan 前用來確認持倉已經結算到 T-1（見 utils/settlement.py
+    ensure_portfolio_settled_for_plan()）。休市日清單靠手動維護，清單漏列的
+    國定假日會被當成交易日——那種情況會被擋下要求先結算一個根本沒開盤的日子，
+    錯誤會很明顯，不會悄悄算錯。
+    """
+
+    current = date_cls.fromisoformat(date_str) - timedelta(days=1)
+    while not is_trading_day(current.isoformat()):
+        current -= timedelta(days=1)
+    return current.isoformat()
