@@ -147,6 +147,7 @@ def run_pipeline(
         semiconductor_risk_off={
             "active": risk_off_evaluation["active"],
             "sox_cumulative_return_pct": risk_off_evaluation["sox_cumulative_return_pct"],
+            "sox_as_of_date": risk_off_evaluation["sox_as_of_date"],
             "raw_triggered": risk_off_evaluation["raw_triggered"],
         },
         plan_only=not settle_immediately,

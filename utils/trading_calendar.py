@@ -71,3 +71,14 @@ def previous_trading_day(date_str: str) -> str:
     while not is_trading_day(current.isoformat()):
         current -= timedelta(days=1)
     return current.isoformat()
+
+
+def is_on_or_after_competition_start(date_str: str) -> bool:
+    """date_str 是否在正賽開始日（settings.COMPETITION_START）當天或之後。
+
+    跨日追蹤器（累積警告、Active Share 連續天數、單股超限寬限期）讀檔時用它
+    濾掉練習期的紀錄：檔案保留當存檔，但練習期的警告／超標不能帶進正賽計數
+    （例如練習期記了 2 次警告，正賽第一次違規就會被誤報成退賽）。
+    """
+
+    return date_str >= settings.COMPETITION_START

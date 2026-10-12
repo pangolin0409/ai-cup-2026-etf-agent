@@ -1,5 +1,5 @@
 """utils/macro_risk_signals.py：半導體risk-off防禦訊號的狀態機跟持久化，純函數
-為主，不連網路（fetch_sox_cumulative_return_pct 需要yfinance，這裡monkeypatch
+為主，不連網路（fetch_sox_cumulative_return 需要yfinance，這裡monkeypatch
 掉，不實際呼叫）。
 """
 
@@ -55,17 +55,20 @@ def test_min_hold_transition_inactive_and_no_trigger_stays_inactive():
 
 def test_evaluate_triggers_when_cumulative_decline_breaches_threshold(monkeypatch):
     monkeypatch.setattr(
-        signals_mod, "fetch_sox_cumulative_return_pct", lambda as_of_date: settings.SOX_CUMULATIVE_DECLINE_THRESHOLD_PCT - 1.0
+        signals_mod,
+        "fetch_sox_cumulative_return",
+        lambda as_of_date: (settings.SOX_CUMULATIVE_DECLINE_THRESHOLD_PCT - 1.0, "2026-10-02"),
     )
     result = signals_mod.evaluate_semiconductor_risk_off("2026-10-05", {"active": False, "hold_days_remaining": 0})
 
     assert result["active"] is True
     assert result["raw_triggered"] is True
     assert result["updated_state"] == {"active": True, "hold_days_remaining": settings.SOX_RISK_OFF_MIN_HOLD_DAYS}
+    assert result["sox_as_of_date"] == "2026-10-02"
 
 
 def test_evaluate_does_not_trigger_when_decline_within_threshold(monkeypatch):
-    monkeypatch.setattr(signals_mod, "fetch_sox_cumulative_return_pct", lambda as_of_date: -0.5)
+    monkeypatch.setattr(signals_mod, "fetch_sox_cumulative_return", lambda as_of_date: (-0.5, "2026-10-02"))
     result = signals_mod.evaluate_semiconductor_risk_off("2026-10-05", {"active": False, "hold_days_remaining": 0})
 
     assert result["active"] is False
@@ -75,7 +78,7 @@ def test_evaluate_does_not_trigger_when_decline_within_threshold(monkeypatch):
 def test_evaluate_treats_fetch_failure_as_not_triggered(monkeypatch):
     """抓不到美股資料（網路問題）要安全退回「沒有觸發」，不能讓整條pipeline掛掉。"""
 
-    monkeypatch.setattr(signals_mod, "fetch_sox_cumulative_return_pct", lambda as_of_date: None)
+    monkeypatch.setattr(signals_mod, "fetch_sox_cumulative_return", lambda as_of_date: (None, None))
     result = signals_mod.evaluate_semiconductor_risk_off("2026-10-05", {"active": True, "hold_days_remaining": 1})
 
     assert result["sox_cumulative_return_pct"] is None

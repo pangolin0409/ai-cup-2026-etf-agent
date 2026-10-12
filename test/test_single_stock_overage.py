@@ -122,3 +122,21 @@ def test_zero_shares_holding_clears_tracker():
         tracker={"2317": {"over_since": "2026-10-27"}}, date="2026-10-28",
     )
     assert "2317" not in result["updated_tracker"]
+
+
+def test_load_overage_tracker_drops_practice_period_entries(tmp_path, monkeypatch):
+    """★ 練習期部位的超標起始日不能帶進正賽，寬限期從正賽重新算。"""
+
+    import json
+
+    from config import settings
+    from utils.single_stock_overage import load_overage_tracker
+
+    path = tmp_path / "single_stock_overage_tracker.json"
+    path.write_text(
+        json.dumps({"2330": {"over_since": "2026-10-21"}, "2454": {"over_since": "2026-10-28"}}), encoding="utf-8"
+    )
+    monkeypatch.setattr(settings, "SINGLE_STOCK_OVERAGE_TRACKER_PATH", path)
+    monkeypatch.setattr(settings, "COMPETITION_START", "2026-10-27")
+
+    assert load_overage_tracker() == {"2454": {"over_since": "2026-10-28"}}

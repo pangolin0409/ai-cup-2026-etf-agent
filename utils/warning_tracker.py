@@ -20,16 +20,21 @@ compliance_check["checks"] 逐項狀態，加上main.py是否真的成功寫出D
 import json
 
 from config import settings
+from utils.trading_calendar import is_on_or_after_competition_start
 
 
 def load_warning_log() -> list[dict]:
-    """讀取警告紀錄，檔案不存在就回傳空清單（還沒發生過警告）。"""
+    """讀取正賽期間的警告紀錄，檔案不存在就回傳空清單（還沒發生過警告）。
+
+    正賽開始日之前（練習期）的紀錄不計入：檔案裡保留著，但累積3次退賽只算正賽。
+    """
 
     path = settings.WARNING_LOG_PATH
     if not path.exists():
         return []
     with open(path, encoding="utf-8") as f:
-        return json.load(f)
+        warning_log = json.load(f)
+    return [entry for entry in warning_log if is_on_or_after_competition_start(entry["date"])]
 
 
 def save_warning_log(warning_log: list[dict]) -> None:

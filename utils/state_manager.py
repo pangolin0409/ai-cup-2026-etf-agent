@@ -67,7 +67,7 @@ class PipelineState(TypedDict, total=False):
     overage_tracker: dict  # {stock_code: {"over_since": "YYYY-MM-DD"}}，單股超限5天寬限期的跨天追蹤紀錄
 
     # 半導體 risk-off 防禦訊號（見 utils/macro_risk_signals.py 的模組說明）：
-    # {"active": bool, "sox_cumulative_return_pct": float | None, "raw_triggered": bool}
+    # {"active": bool, "sox_cumulative_return_pct": float | None, "sox_as_of_date": str | None, "raw_triggered": bool}
     # Selector/Allocator 只讀 active，其餘欄位是給報告書/除錯用的佐證資訊。
     semiconductor_risk_off: dict
 

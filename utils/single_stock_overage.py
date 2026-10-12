@@ -24,17 +24,23 @@ enforce_allocation_caps() 管不到的情況（它只管未來的下單目標，
 import json
 
 from config import settings
-from utils.trading_calendar import list_trading_days
+from utils.trading_calendar import is_on_or_after_competition_start, list_trading_days
 
 
 def load_overage_tracker() -> dict:
-    """讀取超限追蹤紀錄，檔案不存在（例如第一次跑）就回傳空字典，不當成錯誤。"""
+    """讀取超限追蹤紀錄，檔案不存在（例如第一次跑）就回傳空字典，不當成錯誤。
+
+    超標起始日在正賽開始日之前（練習期部位）的紀錄不計入，寬限期從正賽重新算。
+    """
 
     path = settings.SINGLE_STOCK_OVERAGE_TRACKER_PATH
     if not path.exists():
         return {}
     with open(path, encoding="utf-8") as f:
-        return json.load(f)
+        tracker = json.load(f)
+    return {
+        code: entry for code, entry in tracker.items() if is_on_or_after_competition_start(entry["over_since"])
+    }
 
 
 def save_overage_tracker(tracker: dict) -> None:

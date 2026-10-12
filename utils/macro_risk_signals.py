@@ -60,13 +60,16 @@ def save_risk_off_state(state: dict) -> None:
     )
 
 
-def fetch_sox_cumulative_return_pct(as_of_date: str) -> float | None:
+def fetch_sox_cumulative_return(as_of_date: str) -> tuple[float | None, str | None]:
     """近SOX_LOOKBACK_WINDOW_DAYS個美股交易日的^SOX累積報酬（複利，不是
     單純加總），只用「嚴格早於as_of_date」的美股交易日——美股收盤時刻換算
     成台灣時間，落在台灣日曆日as_of_date的清晨，早於台股開盤，用這個時間
     點的資料不是look-ahead。
 
-    抓不到資料（網路問題、yfinance回傳空值）回傳None，呼叫端要把None當
+    回傳 (累積報酬%, 最後一根美股K棒日期)。日期給 D-Plan 的 SOX 來源標
+    content_as_of 用（見 utils/dplan_writer.py）。
+
+    抓不到資料（網路問題、yfinance回傳空值）回傳 (None, None)，呼叫端要把None當
     「本次無法判斷，視為沒有觸發」處理，不能讓整條pipeline因為這個外部
     訊號掛掉——跟 stock_selection 查無資料就不給正面判斷是同一個保守原則。
     """
@@ -77,10 +80,10 @@ def fetch_sox_cumulative_return_pct(as_of_date: str) -> float | None:
     try:
         history = yf.Ticker("^SOX").history(period="2mo")
     except Exception:  # noqa: BLE001 - 外部API失敗要能優雅退回，不中斷pipeline
-        return None
+        return None, None
 
     if history.empty:
-        return None
+        return None, None
 
     close_price = history["Close"]
     close_price.index = close_price.index.tz_localize(None).normalize()
@@ -89,11 +92,11 @@ def fetch_sox_cumulative_return_pct(as_of_date: str) -> float | None:
     as_of_timestamp = pd.Timestamp(as_of_date)
     prior_returns = daily_return_pct[daily_return_pct.index < as_of_timestamp]
     if len(prior_returns) < settings.SOX_LOOKBACK_WINDOW_DAYS:
-        return None
+        return None, None
 
     recent_returns = prior_returns.iloc[-settings.SOX_LOOKBACK_WINDOW_DAYS :]
     cumulative_return_pct = ((1 + recent_returns / 100).prod() - 1) * 100
-    return float(cumulative_return_pct)
+    return float(cumulative_return_pct), recent_returns.index[-1].date().isoformat()
 
 
 def _apply_min_hold_transition(raw_triggered: bool, active: bool, hold_days_remaining: int) -> tuple[bool, int]:
@@ -118,11 +121,12 @@ def evaluate_semiconductor_risk_off(as_of_date: str, state: dict) -> dict:
             "active": bool,  # 今天Selector/Allocator要不要套用防禦調整
             "updated_state": {"active": bool, "hold_days_remaining": int}，
             "sox_cumulative_return_pct": float | None,
+            "sox_as_of_date": str | None,  # 最後一根美股K棒日期，D-Plan 引用 SOX 時標時點用
             "raw_triggered": bool,  # 今天原始訊號本身有沒有觸發（調試/報告用）
         }
     """
 
-    sox_cumulative_return_pct = fetch_sox_cumulative_return_pct(as_of_date)
+    sox_cumulative_return_pct, sox_as_of_date = fetch_sox_cumulative_return(as_of_date)
     raw_triggered = (
         sox_cumulative_return_pct is not None
         and sox_cumulative_return_pct <= settings.SOX_CUMULATIVE_DECLINE_THRESHOLD_PCT
@@ -136,5 +140,6 @@ def evaluate_semiconductor_risk_off(as_of_date: str, state: dict) -> dict:
         "active": active,
         "updated_state": {"active": active, "hold_days_remaining": hold_days_remaining},
         "sox_cumulative_return_pct": sox_cumulative_return_pct,
+        "sox_as_of_date": sox_as_of_date,
         "raw_triggered": raw_triggered,
     }

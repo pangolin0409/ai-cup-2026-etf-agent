@@ -38,3 +38,41 @@ def test_progress_zero_days_is_calm_message():
     progress = streak_mod.check_active_share_streak_progress({"consecutive_fail_days": 0})
     assert progress["disqualified"] is False
     assert "沒有連續超標" in progress["summary"]
+
+
+def _write_streak(tmp_path, monkeypatch, streak: dict) -> None:
+    import json
+
+    from config import settings
+
+    path = tmp_path / "active_share_streak.json"
+    path.write_text(json.dumps(streak), encoding="utf-8")
+    monkeypatch.setattr(settings, "ACTIVE_SHARE_STREAK_PATH", path)
+    monkeypatch.setattr(settings, "COMPETITION_START", "2026-10-27")
+
+
+def test_load_streak_resets_when_last_record_is_practice_period(tmp_path, monkeypatch):
+    """★ 練習期最後一天不及格，正賽第一天不及格不能被算成「連續2天」。"""
+
+    from utils import active_share_streak as streak_module
+
+    _write_streak(tmp_path, monkeypatch, {"consecutive_fail_days": 1, "last_date": "2026-10-23"})
+    assert streak_module.load_active_share_streak() == {"consecutive_fail_days": 0, "last_date": None}
+
+
+def test_load_streak_keeps_competition_period_record(tmp_path, monkeypatch):
+    from utils import active_share_streak as streak_module
+
+    _write_streak(tmp_path, monkeypatch, {"consecutive_fail_days": 1, "last_date": "2026-10-27"})
+    assert streak_module.load_active_share_streak()["consecutive_fail_days"] == 1
+
+
+def test_streak_summary_uses_configured_threshold_not_hardcoded_20_percent():
+    """2026-10-07 官方門檻改成 15%，提示文字要跟著設定值走。"""
+
+    from config import settings
+    from utils import active_share_streak as streak_module
+
+    summary = streak_module.check_active_share_streak_progress({"consecutive_fail_days": 1})["summary"]
+    assert f"{settings.ACTIVE_SHARE_MINIMUM_RATIO:.0%}" in summary
+    assert "20%" not in summary

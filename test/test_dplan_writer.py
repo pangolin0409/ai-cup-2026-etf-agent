@@ -464,3 +464,81 @@ def test_dplan24_previous_close_cites_exchange_source():
     assert observation_by_code["1101"]["values"]["previous_close"] == 100.0
     source_by_id = {s["source_id"]: s for s in dplan["sources"]}
     assert source_by_id["S1"]["content_as_of"].startswith("2026-09-17")
+
+
+# DPLAN-25: 來源整理（2026-10-12）：S3 Fundmeow 是彙整網站→vendor；S4 改成 Layer2 多因子評分
+# （observation 主要佐證數字的出處）；舊方案A 的 historical_return 不再出現在 D-Plan
+def test_dplan25_sources_reorganized():
+    state = _final_state()
+    dplan = build_dplan(state, "TEAM_TEST", "2026-09-18T08:00:00+08:00")
+    source_by_id = {s["source_id"]: s for s in dplan["sources"]}
+
+    assert source_by_id["S3"]["authority"] == "vendor"
+    assert source_by_id["S4"]["authority"] == "other"
+    assert "Layer2" in source_by_id["S4"]["name"]
+    assert source_by_id["S4"]["url"].endswith("stock_selection/layer2_filter.py")
+    assert "historical_return" not in json.dumps(dplan, ensure_ascii=False)
+
+
+def _inference_for(dplan: dict, ticker: str) -> dict:
+    """decisions 用 inference_refs、no_trade_decisions 用 reason_refs，兩邊都查。"""
+
+    inference_by_id = {i["inf_id"]: i for i in dplan["inferences"]}
+    for decision in dplan["decisions"]:
+        if decision["ticker"] == ticker:
+            return inference_by_id[decision["inference_refs"][0]]
+    no_trade = next(n for n in dplan["no_trade_decisions"] if n["ticker"] == ticker)
+    return inference_by_id[no_trade["reason_refs"][0]]
+
+
+def _risk_off_state(active: bool, cumulative_return_pct: float | None = -4.2):
+    state = _final_state()
+    state["candidate_pool"] = [
+        {"code": "1101", "sector": "半導體業"},
+        {"code": "1102", "sector": "金融保險業"},
+    ]
+    state["semiconductor_risk_off"] = {
+        "active": active,
+        "sox_cumulative_return_pct": cumulative_return_pct,
+        "sox_as_of_date": "2026-09-17" if cumulative_return_pct is not None else None,
+        "raw_triggered": active,
+    }
+    return state
+
+
+# DPLAN-26: ★ SOX 納入 market_view 依據；防禦模式啟動時，被調降的半導體股推論要引用 SOX，
+# 大盤判定不是 risk_off 時把方向相反的 SOX 訊號列進 counter_evidence
+def test_dplan26_sox_cited_in_market_view_and_semiconductor_inference():
+    from utils.dplan_writer import check_official_schema
+
+    state = _risk_off_state(active=True)
+    dplan = build_dplan(state, "TEAM_TEST", "2026-09-18T08:00:00+08:00")
+
+    sox_source = next(s for s in dplan["sources"] if s["source_id"] == "S6")
+    assert sox_source["content_as_of"] == "2026-09-18T05:00:00+08:00"  # 美股 9/17 收盤＝台北 9/18 清晨
+    sox_observation = dplan["observations"][1]
+    assert sox_observation["source_ref"] == ["S6"]
+    assert sox_observation["values"]["sox_cumulative_return_pct"] == -4.2
+
+    market_view = dplan["market_view"]
+    assert sox_observation["obs_id"] in market_view["basis_refs"]
+    assert market_view["regime"] == "neutral"  # regime 只看 0050，不因 SOX 改判
+    assert "半導體防禦模式啟動" in market_view["counter_evidence"]
+
+    semiconductor_inference = _inference_for(dplan, "1101")
+    financial_inference = _inference_for(dplan, "1102")
+    assert sox_observation["obs_id"] in semiconductor_inference["premise_refs"]
+    assert "risk-off" in semiconductor_inference["logic"]
+    assert sox_observation["obs_id"] not in financial_inference["premise_refs"]
+    assert check_official_schema(dplan) == []
+
+
+# DPLAN-27: 抓不到 ^SOX 資料時不列 S6、也不列 SOX observation，引用鏈不能留斷點
+def test_dplan27_missing_sox_data_omits_source_and_observation():
+    state = _risk_off_state(active=False, cumulative_return_pct=None)
+    dplan = build_dplan(state, "TEAM_TEST", "2026-09-18T08:00:00+08:00")
+
+    assert [s["source_id"] for s in dplan["sources"]] == ["S1", "S2", "S3", "S4", "S5"]
+    assert dplan["market_view"]["basis_refs"] == ["O1"]
+    assert dplan["market_view"]["counter_evidence"] is None
+    validate_dplan(dplan, state["current_holdings"], state["allocation_plan"], state["allocation_summary"])

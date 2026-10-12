@@ -79,3 +79,29 @@ def test_check_warning_progress_disqualified_at_three():
     assert progress["total_warnings"] == 3
     assert progress["disqualified"] is True
     assert "退賽" in progress["summary"]
+
+
+def test_load_warning_log_ignores_practice_period_entries(tmp_path, monkeypatch):
+    """★ 練習期（正賽開始日之前）的警告不能帶進正賽的累積3次計數。"""
+
+    import json
+
+    from config import settings
+
+    log_path = tmp_path / "warning_log.json"
+    log_path.write_text(
+        json.dumps(
+            [
+                {"date": "2026-10-20", "reasons": ["當日未繳交Agent決策報告書"]},
+                {"date": "2026-10-23", "reasons": ["當日持有個股檔數非介於20-30檔間"]},
+                {"date": "2026-10-27", "reasons": ["當日未繳交Agent決策報告書"]},
+            ]
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(settings, "WARNING_LOG_PATH", log_path)
+    monkeypatch.setattr(settings, "COMPETITION_START", "2026-10-27")
+
+    warning_log = tracker.load_warning_log()
+    assert [entry["date"] for entry in warning_log] == ["2026-10-27"]
+    assert tracker.check_warning_progress(warning_log)["total_warnings"] == 1
