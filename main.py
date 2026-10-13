@@ -25,6 +25,7 @@ from utils.active_share_streak import (
     save_active_share_streak,
     update_active_share_streak,
 )
+from utils.holdings_reconciliation import fetch_official_holdings
 from utils.dplan_writer import DPlanValidationError, build_dplan, now_taipei_iso, validate_dplan, write_dplan
 from utils.logger import PipelineLogger
 from utils.macro_risk_signals import evaluate_semiconductor_risk_off, load_risk_off_state, save_risk_off_state
@@ -228,10 +229,11 @@ def main() -> int:
     print(f"日誌：{log_path}")
     print(f"報告書：{report_path}")
     print(f"D-Plan：{dplan_path or '（未產生，詳見日誌——多半是 TEAM_ID 未設定或驗證沒過）'}")
-    if dplan_path:
-        # 官方不提供持股查詢 API，超賣檢查只能用內部帳本，系統結算可能跟帳本對不上
-        print("⚠️ 繳交前請到參賽者後台「庫存明細」核對每筆賣出股數，避免超賣（C13 整份拒收）。")
-    print(f"T 日收盤後請執行：python settle.py --date {args.date}")
+    if dplan_path and fetch_official_holdings(args.date) is None:
+        # 沒有 trade_date＝這天的資料包，賣出上限只能用自己的帳本
+        print("⚠️ 還沒匯入這天的資料包，賣出股數是用自己的帳本檢查的，繳交前請下載資料包核對庫存。")
+    settle_hint = f"--date {args.date}" if settings.TEST_MODE else "--datapack <下載的資料包>"
+    print(f"T 日收盤後請執行：python settle.py {settle_hint}")
     if final_state.get("errors"):
         print(f"執行過程有 {len(final_state['errors'])} 筆錯誤，詳見日誌。")
 

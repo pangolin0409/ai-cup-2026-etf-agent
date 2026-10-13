@@ -81,9 +81,17 @@ Checker / Meta Agent，外加 Orchestrator）串成一條可執行的每日決�
 /Users/gordonfang/opt/anaconda3/envs/profolio/bin/python3 -m pip install -r requirements.txt
 
 # 每天晚上：先結算今天（T），再寫明天（T+1）的 D-Plan
-/Users/gordonfang/opt/anaconda3/envs/profolio/bin/python3 settle.py --date 2026-10-27   # T 收盤後
-/Users/gordonfang/opt/anaconda3/envs/profolio/bin/python3 main.py --date 2026-10-28     # T+1 開盤前
+# 正式：後台「文件繳交」頁下載資料包（約 19:00 後產生）
+/Users/gordonfang/opt/anaconda3/envs/profolio/bin/python3 settle.py --datapack ~/Downloads/<資料包>.json
+/Users/gordonfang/opt/anaconda3/envs/profolio/bin/python3 main.py --date 2026-10-28
+
+# 練習：沒有主辦方資料包，settle.py 自己模擬結算後產生模擬資料包，走同一套匯入流程
+TEST_MODE=true /Users/gordonfang/opt/anaconda3/envs/profolio/bin/python3 settle.py --date 2026-10-27
+TEST_MODE=true /Users/gordonfang/opt/anaconda3/envs/profolio/bin/python3 main.py --date 2026-10-28
 ```
+
+資料包（`official_doc/DataPack_規格書_v4.3.md`）是主辦方的前日結算：股數、現金、可交易淨值以它為準，
+成本價、持有天數等策略用的欄位沿用自己的紀錄；匯入時會列出跟自己模擬的差異，並提示前一天的委託是否成交或整批作廢。
 
 寫 D-Plan 與結算分兩支執行：D-Plan 必須在 T 開盤前繳交，用 T-1 交易所收盤價算委託股數；
 主辦方以 T 日成交均價撮合，這個價格 T 收盤後才存在。`main.py` 執行前會檢查持倉已經結算到前一個交易日。
@@ -94,7 +102,7 @@ Checker / Meta Agent，外加 Orchestrator）串成一條可執行的每日決�
 - `reports/D-Plan_{team_id}_{date}.json`：每日繳交物（通過官方 schema v4.3 驗證才寫出）
 - `data/plan_records/plan_{date}.json`：留給 `settle.py` 結算用的計畫紀錄
 
-`settle.py` 執行完會更新 `data/current_portfolio.json`，並存一份到 `data/portfolio_history/`。
+`settle.py` 執行完會更新 `data/current_portfolio.json`，存一份到 `data/portfolio_history/`，資料包另存到 `data/datapacks/`。
 
 ```bash
 # 唯讀儀表板（持股明細、淨值走勢、產業分布、當日 D-Plan、合規追蹤；練習／正式分開）

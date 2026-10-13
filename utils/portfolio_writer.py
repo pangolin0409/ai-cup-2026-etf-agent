@@ -173,6 +173,7 @@ def write_current_portfolio(
     new_cash: float,
     new_account_value: float,
     closing_prices: dict[str, float] | None = None,
+    datapack_summary: dict | None = None,
 ) -> dict:
     """寫回 data/current_portfolio.json，同時存一份歷史快照到 data/portfolio_history/。
 
@@ -189,6 +190,8 @@ def write_current_portfolio(
     }
     if closing_prices is not None:
         snapshot["closing_prices"] = {code: closing_prices[code] for code in new_holdings if code in closing_prices}
+    if datapack_summary is not None:
+        snapshot["datapack"] = datapack_summary  # 委託結果、官方合規紀錄、對帳差異，給儀表板顯示
 
     settings.CURRENT_PORTFOLIO_PATH.write_text(
         json.dumps(snapshot, ensure_ascii=False, indent=2), encoding="utf-8"

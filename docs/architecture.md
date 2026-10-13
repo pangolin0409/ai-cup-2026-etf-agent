@@ -185,7 +185,8 @@ sequenceDiagram
     participant X as TWSE／TPEx
     participant PW as portfolio_writer
 
-    U->>ST: python settle.py --date T
+    Note over U,ST: 正式：settle.py --datapack 檔案（主辦方資料包）／練習：settle.py --date T（自己模擬後產生資料包）
+    U->>ST: python settle.py
     ST->>S: 讀計畫紀錄 plan_{date}.json
     ST->>ST: 持倉檔日期是否等於寫 D-Plan 當下（或 T＝重跑）
     ST->>S: fetch_settlement_prices
@@ -203,6 +204,8 @@ sequenceDiagram
 ```
 
 結算一律從計畫紀錄裡的盤前持倉算起，所以 `--force-rollover` 重跑同一天不會把交易疊加兩次。
+正式模式匯入主辦方資料包時，股數、現金、可交易淨值以資料包為準，上圖的自行模擬只用來補成本價等輔助欄位並對帳；
+練習模式把模擬結果照規格包成資料包，兩種模式最後都走同一個 `import_datapack()`。
 D-Plan 驗證失敗時仍會留下計畫紀錄（委託為空），結算後持股不變，跟主辦方「沒收到委託」的結果一致。
 
 ---

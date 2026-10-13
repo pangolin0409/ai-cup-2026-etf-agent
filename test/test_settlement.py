@@ -111,6 +111,9 @@ def _write_plan_and_portfolio(tmp_path, monkeypatch, orders, dplan_submitted=Tru
     monkeypatch.setattr(settings, "CURRENT_PORTFOLIO_PATH", tmp_path / "current_portfolio.json")
     monkeypatch.setattr(settings, "PORTFOLIO_HISTORY_DIR", tmp_path / "portfolio_history")
     monkeypatch.setattr(settings, "PLAN_RECORDS_DIR", tmp_path / "plan_records")
+    monkeypatch.setattr(settings, "DATAPACKS_DIR", tmp_path / "datapacks")
+    monkeypatch.setattr(settings, "WARNING_LOG_PATH", tmp_path / "warning_log.json")
+    monkeypatch.setattr(settings, "TEAM_ID", "TEAM_TEST")
 
     holdings = {"2890": {"shares": 5000, "avg_cost": 40.0, "holding_days": 2}}
     settings.CURRENT_PORTFOLIO_PATH.write_text(
@@ -137,14 +140,14 @@ def _stub_prices(monkeypatch, prices):
     )
 
 
-# SETL-06: ★ settle.py 照繳交的委託、用 T 日均價結算；重跑（--force-rollover）從計畫紀錄的
-# 盤前持倉重算，結果一樣，不會把同一天的交易疊加兩次
+# SETL-06: ★ 練習模式照繳交的委託、用 T 日均價模擬結算，再產生資料包走匯入流程；
+# 重跑（--force-rollover）從計畫紀錄的盤前持倉重算，結果一樣，不會把同一天的交易疊加兩次
 def test_setl06_settle_executes_submitted_orders_and_rerun_is_idempotent(tmp_path, monkeypatch):
     orders = [{"ticker": "2890", "side": "SELL", "shares": 2000, "decision_ref": "D1"}]
     _write_plan_and_portfolio(tmp_path, monkeypatch, orders)
     _stub_prices(monkeypatch, {"2890": {"average_price": 44.0, "close": 44.05}})
 
-    first = settle_module.settle("2026-10-08")["snapshot"]
+    first = settle_module.settle_practice("2026-10-08")["snapshot"]
     sell_value = 2000 * 44.0
     expected_cash = 1_000_000.0 + sell_value - sell_value * 0.004425
     assert first["holdings"]["2890"]["shares"] == 3000
@@ -152,8 +155,8 @@ def test_setl06_settle_executes_submitted_orders_and_rerun_is_idempotent(tmp_pat
     assert abs(first["account_value"] - (expected_cash + 3000 * 44.05)) < 0.01
 
     with pytest.raises(settle_module.PortfolioAlreadyRolledForwardError):
-        settle_module.settle("2026-10-08")
-    rerun = settle_module.settle("2026-10-08", force=True)["snapshot"]
+        settle_module.settle_practice("2026-10-08")
+    rerun = settle_module.settle_practice("2026-10-08", force=True)["snapshot"]
     assert rerun["holdings"] == first["holdings"]
     assert rerun["cash"] == first["cash"]
 
@@ -163,8 +166,8 @@ def test_setl07_no_dplan_means_no_trades(tmp_path, monkeypatch):
     _write_plan_and_portfolio(tmp_path, monkeypatch, orders=[], dplan_submitted=False)
     _stub_prices(monkeypatch, {"2890": {"average_price": 44.0, "close": 44.05}})
 
-    result = settle_module.settle("2026-10-08")
-    assert result["dplan_submitted"] is False
+    result = settle_module.settle_practice("2026-10-08")
+    assert result["pack"]["prev_day_orders"]["outcome"] == "none"
     assert result["snapshot"]["holdings"]["2890"]["shares"] == 5000
     assert result["snapshot"]["cash"] == 1_000_000.0
 
@@ -175,7 +178,7 @@ def test_setl08_settle_rejects_portfolio_changed_after_plan(tmp_path, monkeypatc
     settings.CURRENT_PORTFOLIO_PATH.write_text(json.dumps({"date": "2026-10-01", "holdings": {}}), encoding="utf-8")
 
     with pytest.raises(SettlementError, match="對不上"):
-        settle_module.settle("2026-10-08")
+        settle_module.settle_practice("2026-10-08")
 
 
 # SETL-09: ★ T 日收盤行情還沒公布（交易所查不到）就拒絕結算，不能把所有委託都當成未成交
@@ -185,3 +188,123 @@ def test_setl09_fetch_prices_refuses_when_exchange_data_missing(monkeypatch):
 
     with pytest.raises(SettlementError, match="TWSE 查不到"):
         settlement.fetch_settlement_prices("2026-10-12", ["2890"], {})
+
+
+
+# --- 資料包（DataPack）匯入 ---
+
+
+def _official_pack(**overrides) -> dict:
+    """照 official_doc/DataPack_規格書_v4.3.md §3.1 的格式組一份資料包（10/8 結算、交 10/12）。"""
+
+    pack = {
+        "schema_version": "3.0",
+        "doc_type": "DataPack",
+        "team_id": "TEAM_TEST",
+        "trade_date": "2026-10-12",
+        "as_of_date": "2026-10-08",
+        "generated_at": "2026-10-08T18:58:18+08:00",
+        "missing": [],
+        "prev_day_orders": {"outcome": "executed", "void_reasons": [], "excluded_codes": []},
+        "account": {
+            "cash": 1_087_500.0, "cash_ratio_tradable": 0.4, "nav_tradable": 1_219_650.0,
+            "aum": 1_219_650.0, "receivable_cash": 0.0, "holdings_count": 1,
+        },
+        "holdings": [{"code": "2890", "shares": 3000, "receivable_shares": 0, "close_price": 44.05, "tradable_weight": 0.108}],
+        "compliance": {"violations": 0, "notices": 0, "incidents": []},
+    }
+    pack.update(overrides)
+    return pack
+
+
+def _write_pack(tmp_path, pack) -> str:
+    path = tmp_path / "downloaded_datapack.json"
+    path.write_text(json.dumps(pack), encoding="utf-8")
+    return str(path)
+
+
+# SETL-10: ★ 正式模式：股數、現金、淨值以資料包為準；成本價等輔助欄位來自自己的模擬；兩邊差異列出來
+def test_setl10_official_import_uses_datapack_numbers_and_reports_differences(tmp_path, monkeypatch):
+    orders = [{"ticker": "2890", "side": "SELL", "shares": 2000, "decision_ref": "D1"}]
+    _write_plan_and_portfolio(tmp_path, monkeypatch, orders)
+    _stub_prices(monkeypatch, {"2890": {"average_price": 44.0, "close": 44.05}})
+
+    result = settle_module.settle_official(_write_pack(tmp_path, _official_pack()))
+    snapshot = result["snapshot"]
+
+    assert snapshot["date"] == "2026-10-08"
+    assert snapshot["cash"] == 1_087_500.0  # 資料包的現金，不是自己模擬的
+    assert snapshot["account_value"] == 1_219_650.0  # nav_tradable
+    assert snapshot["holdings"]["2890"]["shares"] == 3000
+    assert snapshot["holdings"]["2890"]["avg_cost"] == 40.0  # 賣出不改成本，來自自己的紀錄
+    assert any("現金" in line for line in result["differences"])  # 自己模擬的現金不是 1,087,500
+    assert (settings.DATAPACKS_DIR / "datapack_2026-10-12.json").exists()
+
+
+# SETL-11: ★ 資料包說委託整批作廢：持股不變，自己模擬也要當成沒有委託（不能以為賣掉了）
+def test_setl11_voided_orders_mean_no_trades(tmp_path, monkeypatch):
+    orders = [{"ticker": "2890", "side": "SELL", "shares": 2000, "decision_ref": "D1"}]
+    _write_plan_and_portfolio(tmp_path, monkeypatch, orders)
+    _stub_prices(monkeypatch, {"2890": {"average_price": 44.0, "close": 44.05}})
+    pack = _official_pack(
+        prev_day_orders={"outcome": "voided", "void_reasons": ["compliance_fail"], "excluded_codes": []},
+        account={"cash": 1_000_000.0, "nav_tradable": 1_220_250.0, "aum": 1_220_250.0, "receivable_cash": 0.0},
+        holdings=[{"code": "2890", "shares": 5000, "receivable_shares": 0, "close_price": 44.05, "tradable_weight": 0.18}],
+    )
+
+    result = settle_module.settle_official(_write_pack(tmp_path, pack))
+
+    assert result["snapshot"]["holdings"]["2890"]["shares"] == 5000
+    assert result["differences"] == []  # 自己模擬也當成作廢，兩邊一致
+    from utils.datapack import describe_prev_day_orders
+    assert "整批作廢" in describe_prev_day_orders(pack)
+
+
+# SETL-12: 前一交易日結算尚未產生（missing 含 prev_settlement）：拒絕匯入，提示稍後重新下載
+def test_setl12_missing_prev_settlement_is_rejected(tmp_path, monkeypatch):
+    _write_plan_and_portfolio(tmp_path, monkeypatch, orders=[])
+    pack = _official_pack(as_of_date=None, missing=["prev_settlement"], account=None, holdings=None)
+
+    with pytest.raises(settle_module.DataPackError, match="重新下載"):
+        settle_module.settle_official(_write_pack(tmp_path, pack))
+
+
+# SETL-13: 隊伍代號不符就拒絕（下載到別隊的檔、或 TEAM_ID 設錯）
+def test_setl13_team_id_mismatch_is_rejected(tmp_path, monkeypatch):
+    _write_plan_and_portfolio(tmp_path, monkeypatch, orders=[])
+    with pytest.raises(settle_module.DataPackError, match="TEAM_ID"):
+        settle_module.settle_official(_write_pack(tmp_path, _official_pack(team_id="TEAM_OTHER")))
+
+
+# SETL-14: ★ 第一個交易日的資料包（as_of_date 為 null、全現金）直接當期初帳本，不用手動重設
+def test_setl14_first_day_datapack_bootstraps_portfolio(tmp_path, monkeypatch):
+    _write_plan_and_portfolio(tmp_path, monkeypatch, orders=[])
+    pack = _official_pack(
+        trade_date="2026-10-27", as_of_date=None,
+        prev_day_orders={"outcome": "none", "void_reasons": [], "excluded_codes": []},
+        account={"cash": 1e9, "cash_ratio_tradable": 1.0, "nav_tradable": 1e9, "aum": 1e9, "receivable_cash": 0.0, "holdings_count": 0},
+        holdings=[],
+    )
+
+    snapshot = settle_module.settle_official(_write_pack(tmp_path, pack))["snapshot"]
+
+    assert snapshot["holdings"] == {} and snapshot["cash"] == 1e9
+    assert snapshot["date"] == "2026-10-23"  # 10/27 前一交易日（10/26 補假），main.py 的檢查才會通過
+    ensure_portfolio_settled_for_plan(snapshot, "2026-10-27")
+
+
+# SETL-15: ★ 超賣檢查讀資料包庫存（賣出上限），練習模式產生的模擬資料包也通過格式檢查
+def test_setl15_mock_datapack_valid_and_used_as_sell_limit(tmp_path, monkeypatch):
+    from utils.datapack import validate_datapack
+    from utils.holdings_reconciliation import fetch_official_holdings
+
+    orders = [{"ticker": "2890", "side": "SELL", "shares": 2000, "decision_ref": "D1"}]
+    _write_plan_and_portfolio(tmp_path, monkeypatch, orders)
+    _stub_prices(monkeypatch, {"2890": {"average_price": 44.0, "close": 44.05}})
+
+    pack = settle_module.settle_practice("2026-10-08")["pack"]
+
+    assert pack["trade_date"] == "2026-10-12" and pack["as_of_date"] == "2026-10-08"  # 10/9 休市
+    assert validate_datapack(pack, "TEAM_TEST") == []
+    assert fetch_official_holdings("2026-10-12") == {"2890": 3000}
+    assert fetch_official_holdings("2026-10-13") is None  # 沒有那天的資料包 → 退回自己的帳本

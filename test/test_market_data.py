@@ -84,3 +84,43 @@ def test_calculate_indicators_order_sizing_close_never_uses_same_day_data():
     indicators = MarketDataLoader._calculate_indicators(price_history, "2026-10-28")
     assert indicators["order_sizing_close"] != 999.0
     assert indicators["order_sizing_close"] == 105.0
+
+
+# --- 2026-10-13：yfinance 漏掉前一交易日時，用交易所開高低收補K棒 ---
+
+QUOTE_1012 = {"Open": 39.5, "High": 40.3, "Low": 39.2, "Close": 40.15}
+
+
+def test_missing_previous_day_bar_is_filled_from_exchange():
+    """★ 真實案例：yfinance 從 10/8 直接跳到 10/13，寫 10/13 的 D-Plan 時前日要是 10/12（交易所
+    40.15），不能是 10/8 的 39.1。"""
+
+    history = _price_history([("2026-10-07", 39.9), ("2026-10-08", 39.1), ("2026-10-13", 38.55)])
+    filled = MarketDataLoader._fill_missing_basis_bar(history, "2026-10-13", "2026-10-12", QUOTE_1012)
+
+    indicators = MarketDataLoader._calculate_indicators(filled, "2026-10-13")
+    assert indicators["order_sizing_close"] == 40.15
+    assert indicators["order_sizing_date"] == "2026-10-12"
+
+
+def test_missing_previous_day_bar_without_exchange_quote_returns_none():
+    """補不到就回傳 None（呼叫端排除這檔），不能默默用更舊的價格。"""
+
+    history = _price_history([("2026-10-08", 39.1)])
+    assert MarketDataLoader._fill_missing_basis_bar(history, "2026-10-13", "2026-10-12", None) is None
+
+
+def test_existing_previous_day_bar_is_left_untouched():
+    history = _price_history([("2026-10-08", 39.1), ("2026-10-12", 40.15)])
+    filled = MarketDataLoader._fill_missing_basis_bar(history, "2026-10-13", "2026-10-12", {"Open": 1, "High": 1, "Low": 1, "Close": 1})
+    assert filled is history
+
+
+def test_fill_keeps_timezone_aware_index():
+    """yfinance 回傳的 index 帶 Asia/Taipei 時區，補上的K棒要同時區，不然排序／比較會出錯。"""
+
+    history = _price_history([("2026-10-08", 39.1)])
+    history.index = history.index.tz_localize("Asia/Taipei")
+    filled = MarketDataLoader._fill_missing_basis_bar(history, "2026-10-13", "2026-10-12", QUOTE_1012)
+    assert str(filled.index.tz) == "Asia/Taipei"
+    assert list(filled.index.date.astype(str)) == ["2026-10-08", "2026-10-12"]

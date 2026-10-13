@@ -1042,9 +1042,9 @@ def validate_dplan(
     if market_data is not None and account_value:
         problems.extend(check_orders_match_official_formula(dplan, current_holdings, market_data, account_value))
 
-    # 超賣檢查（C13：賣出股數超過實際持有股數，整份 D-Plan 被拒收）。
-    # v4.2 起官方不提供持股查詢 API（見 utils/holdings_reconciliation.py），
-    # 這裡用內部帳本當上限；繳交前仍須人工到參賽者後台「庫存明細」核對。
+    # 超賣檢查（指南 §⑥：賣出股數不得超過實際持有；資料包 void_reasons 有 oversell＝整批作廢）。
+    # 上限用 trade_date 對應的資料包庫存（utils/holdings_reconciliation.py），
+    # 還沒匯入資料包時退回用自己的帳本。
     official_holdings = fetch_official_holdings(dplan["trade_date"])
     holdings_shares = (
         {code: shares for code, shares in official_holdings.items()}

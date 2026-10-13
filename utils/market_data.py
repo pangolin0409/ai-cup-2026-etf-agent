@@ -19,6 +19,7 @@ import yfinance as yf
 from config import settings
 from utils import tpex_data, twse_data
 from utils.official_universe import load_official_stock_universe
+from utils.trading_calendar import previous_trading_day
 
 
 class MarketDataError(Exception):
@@ -164,6 +165,35 @@ class MarketDataLoader:
         return f"{code}{suffix}"
 
     @staticmethod
+    def _fill_missing_basis_bar(
+        price_history: pd.DataFrame, date: str, basis_date: str, exchange_quote: dict | None
+    ) -> pd.DataFrame | None:
+        """yfinance 缺「前日」（basis_date）那根K棒時，用交易所當天的開高低收補上。
+
+        2026-10-13 實測：yfinance 整個漏掉 10/12（所有股票都從 10/8 直接跳到 10/13），
+        原本用「yfinance 最後一根K棒」當前日，系統就把 10/8 當成前日——委託股數用 10/8
+        收盤價、技術指標少算一天，而且完全沒有警告。前日改由交易日曆決定，缺的那根用
+        交易所官方數字補。補不到回傳 None，呼叫端把這檔排除並記錄錯誤，不能默默改用更舊的價格。
+        """
+
+        target_date = date_cls.fromisoformat(date)
+        basis = date_cls.fromisoformat(basis_date)
+        bar_dates = price_history.index.date
+        if (bar_dates == basis).any():
+            return price_history
+        bars_before_date = bar_dates[bar_dates < target_date]
+        if len(bars_before_date) and bars_before_date.max() > basis:
+            return price_history  # yfinance 比交易日曆多出交易日（休市清單漏列），以實際K棒為準
+        if exchange_quote is None:
+            return None
+
+        timestamp = pd.Timestamp(basis_date)
+        if price_history.index.tz is not None:
+            timestamp = timestamp.tz_localize(price_history.index.tz)
+        filled_bar = pd.DataFrame([exchange_quote], index=pd.DatetimeIndex([timestamp]))
+        return pd.concat([price_history, filled_bar]).sort_index()
+
+    @staticmethod
     def _apply_exchange_order_sizing_close(market_data: dict, official_universe: dict, errors: list[str]) -> None:
         """把 order_sizing_close（前日收盤價）換成交易所官方數字。
 
@@ -227,6 +257,16 @@ class MarketDataLoader:
         history_start = (pd.Timestamp(date) - pd.Timedelta(days=400)).strftime("%Y-%m-%d")
         history_end = (pd.Timestamp(date) + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
 
+        basis_date = previous_trading_day(date)
+        exchange_quotes_by_market: dict[str, dict] = {}
+
+        def exchange_quote_for(code: str) -> dict | None:
+            market = "上櫃" if official_universe.get(code, {}).get("market_type") == "上櫃" else "上市"
+            if market not in exchange_quotes_by_market:
+                loader = tpex_data.load_daily_quotes if market == "上櫃" else twse_data.load_daily_quotes
+                exchange_quotes_by_market[market] = loader(basis_date)
+            return exchange_quotes_by_market[market].get(code)
+
         for code in stock_codes:
             ticker_symbol = self._resolve_ticker_symbol(code, official_universe)
             try:
@@ -243,7 +283,14 @@ class MarketDataLoader:
                 if price_history.empty:
                     errors.append(f"{code}: 沒有取得任何歷史資料")
                     continue
-                market_data[code] = self._calculate_indicators(price_history, date)
+                needs_fill = not (price_history.index.date == date_cls.fromisoformat(basis_date)).any()
+                filled_history = self._fill_missing_basis_bar(
+                    price_history, date, basis_date, exchange_quote_for(code) if needs_fill else None
+                )
+                if filled_history is None:
+                    errors.append(f"{code}: yfinance 缺 {basis_date} 行情，交易所也查不到，排除這檔（不用更舊的價格下單）")
+                    continue
+                market_data[code] = self._calculate_indicators(filled_history, date)
             except Exception as exc:  # noqa: BLE001 - 對外統一包裝成資料錯誤清單
                 errors.append(f"{code}: {exc}")
 

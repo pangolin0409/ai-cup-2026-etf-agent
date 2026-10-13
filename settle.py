@@ -2,21 +2,39 @@
 T 日收盤後結算 - 每日執行（main.py 之後、隔天 main.py 之前）
 
 正式時程分兩段（見 utils/portfolio_writer.py 模組說明）：
-    T-1 晚上～T 開盤前：python main.py --date T     寫 D-Plan、留計畫紀錄
-    T 收盤後：          python settle.py --date T   用 T 日均價結算、回寫持倉
+    T-1 晚上～T 開盤前：python main.py --date T            寫 D-Plan、留計畫紀錄
+    T 收盤後：
+        正式：下載資料包 → python settle.py --datapack <檔案>   以主辦方結算為準回寫持倉
+        練習：python settle.py --date T                         自己模擬結算 → 產生模擬資料包 → 匯入
 
 所以每天晚上的順序是：先 settle.py 結算今天，再 main.py 寫明天的 D-Plan。
+兩種模式最後都走 import_datapack()——練習每天都在演練正式的匯入流程。
+資料包規格見 official_doc/DataPack_規格書_v4.3.md、utils/datapack.py。
 
 用法：
-    python settle.py --date 2026-10-27
-    python settle.py                      # 不給 --date 時，預設用今天日期
+    TEST_MODE=true python settle.py --date 2026-10-13
+    python settle.py --datapack ~/Downloads/datapack.json
 """
 
 import argparse
+import json
 import sys
 from datetime import date as date_cls
 
 from config import settings
+from utils.datapack import (
+    OUTCOME_NONE,
+    OUTCOME_VOIDED,
+    DataPackError,
+    archive_datapack,
+    build_mock_datapack,
+    describe_prev_day_orders,
+    load_datapack,
+    merge_into_portfolio,
+    reconcile,
+    settled_date_of,
+    validate_datapack,
+)
 from utils.market_data import MarketDataLoader
 from utils.portfolio_writer import (
     PortfolioAlreadyRolledForwardError,
@@ -30,13 +48,15 @@ from utils.settlement import (
     build_target_plan_from_orders,
     fetch_settlement_prices,
     load_plan_record,
+    plan_record_path,
 )
-from utils.trading_calendar import is_trading_day
+from utils.trading_calendar import is_trading_day, next_trading_day
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="T 日收盤後結算，回寫持倉")
-    parser.add_argument("--date", default=date_cls.today().isoformat(), help="結算的交易日 YYYY-MM-DD（預設今天）")
+    parser.add_argument("--date", default=date_cls.today().isoformat(), help="練習模式：結算的交易日 YYYY-MM-DD（預設今天）")
+    parser.add_argument("--datapack", help="正式模式：主辦方資料包 JSON 檔路徑（後台「文件繳交」頁下載）")
     parser.add_argument(
         "--force-rollover",
         action="store_true",
@@ -61,53 +81,177 @@ def ensure_portfolio_matches_plan(record: dict, date: str) -> None:
         )
 
 
-def settle(date: str, force: bool = False) -> dict:
+def simulate_settlement(
+    record: dict,
+    date: str,
+    outcome: str | None = None,
+    excluded_codes: list[str] | tuple = (),
+    fallback_closes: dict[str, float] | None = None,
+) -> dict:
+    """照繳交的委託、用 T 日均價自己模擬結算，不寫檔。
+
+    正式模式依資料包的 prev_day_orders 調整：整批作廢／沒繳交就當沒有委託，
+    excluded_codes 當未成交。fallback_closes（資料包的收盤價）給「交易所均價抓不到」
+    時退用——正式模式的股數、現金以資料包為準，這裡算的只是成本價等輔助欄位。
+    """
+
+    orders = [] if outcome in (OUTCOME_VOIDED, OUTCOME_NONE) else record["orders"]
+    orders = [order for order in orders if order["ticker"] not in set(excluded_codes)]
+    old_holdings = record["current_holdings"]
+    target_plan = build_target_plan_from_orders(old_holdings, orders)
+    codes = sorted(set(old_holdings) | set(target_plan))
+
+    try:
+        settlement_prices, warnings = fetch_settlement_prices(date, codes, record["reference_closes"])
+    except SettlementError:
+        if fallback_closes is None:
+            raise
+        settlement_prices = {code: {"average_price": fallback_closes.get(code), "close": fallback_closes.get(code)} for code in codes}
+        warnings = ["交易所 T 日均價抓不到，成本價暫用資料包收盤價估算（股數、現金、淨值仍以資料包為準）"]
+
+    holdings, cash, nav, unfilled_codes = settle_positions(
+        old_holdings, record["current_cash"], target_plan, SUBMITTED_ORDERS, record["signal_analysis"], settlement_prices
+    )
+    closing_prices = {code: prices["close"] for code, prices in settlement_prices.items() if prices.get("close") is not None}
+    return {
+        "holdings": holdings,
+        "cash": cash,
+        "nav": nav,
+        "closing_prices": closing_prices,
+        "unfilled_codes": unfilled_codes,
+        "warnings": warnings,
+        "dplan_submitted": record["dplan_submitted"],
+        "order_count": len(record["orders"]),
+    }
+
+
+def _holdings_carried_forward() -> dict:
+    """沒有計畫紀錄可模擬（當天沒寫 D-Plan）時，輔助欄位沿用目前持倉，持有天數 +1。"""
+
+    holdings = MarketDataLoader().load_current_holdings().get("holdings", {})
+    return {code: {**h, "holding_days": h.get("holding_days", 0) + 1} for code, h in holdings.items()}
+
+
+def import_datapack(pack: dict, simulated: dict | None, warnings: list[str]) -> dict:
+    """正式／練習共用：資料包寫回持倉（以資料包為準），列出跟自己模擬的差異，存檔資料包。"""
+
+    settled_date = settled_date_of(pack)
+    aux_holdings = simulated["holdings"] if simulated else _holdings_carried_forward()
+    holdings, cash, nav, closing_prices = merge_into_portfolio(pack, aux_holdings)
+    differences = reconcile(pack, simulated["holdings"], simulated["cash"], simulated["nav"]) if simulated else []
+    summary = {
+        "trade_date": pack["trade_date"],
+        "as_of_date": pack["as_of_date"],
+        "is_mock": "_NOTE" in pack,
+        "missing": pack.get("missing", []),
+        "prev_day_orders": pack["prev_day_orders"],
+        "compliance": pack["compliance"],
+        "receivable_cash": pack["account"].get("receivable_cash", 0.0),
+        "aum": pack["account"].get("aum"),
+        "differences": differences,
+    }
+    snapshot = write_current_portfolio(settled_date, holdings, cash, nav, closing_prices, summary)
+    archive_datapack(pack)
+    return {
+        "snapshot": snapshot,
+        "pack": pack,
+        "differences": differences,
+        "warnings": warnings + (simulated["warnings"] if simulated else []),
+        "order_count": simulated["order_count"] if simulated else 0,
+        "unfilled_codes": simulated["unfilled_codes"] if simulated else [],
+    }
+
+
+def _raw_warning_log() -> list[dict]:
+    path = settings.WARNING_LOG_PATH
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+
+
+def settle_practice(date: str, force: bool = False) -> dict:
+    """練習：自己模擬結算 → 照規格產生資料包（trade_date＝下一交易日）→ 走正式匯入流程。"""
+
     record = load_plan_record(date)
     ensure_portfolio_matches_plan(record, date)
     ensure_not_already_settled(date, force)
-
-    old_holdings = record["current_holdings"]
-    target_plan = build_target_plan_from_orders(old_holdings, record["orders"])
-    codes = sorted(set(old_holdings) | set(target_plan))
-    settlement_prices, warnings = fetch_settlement_prices(date, codes, record["reference_closes"])
-
-    new_holdings, new_cash, new_account_value, unfilled_codes = settle_positions(
-        old_holdings, record["current_cash"], target_plan, SUBMITTED_ORDERS, record["signal_analysis"], settlement_prices
+    simulated = simulate_settlement(record, date)
+    pack = build_mock_datapack(
+        as_of_date=date,
+        trade_date=next_trading_day(date),
+        cash=simulated["cash"],
+        holdings=simulated["holdings"],
+        closing_prices=simulated["closing_prices"],
+        dplan_submitted=simulated["dplan_submitted"],
+        unfilled_codes=simulated["unfilled_codes"],
+        warning_log=_raw_warning_log(),
+        team_id=settings.TEAM_ID,
     )
-    closing_prices = {code: prices["close"] for code, prices in settlement_prices.items()}
-    snapshot = write_current_portfolio(date, new_holdings, new_cash, new_account_value, closing_prices)
-    return {
-        "snapshot": snapshot,
-        "dplan_submitted": record["dplan_submitted"],
-        "order_count": len(record["orders"]),
-        "unfilled_codes": unfilled_codes,
-        "warnings": warnings,
-    }
+    return import_datapack(pack, simulated, warnings=[])
+
+
+def settle_official(datapack_file: str, force: bool = False) -> dict:
+    """正式：匯入主辦方資料包。有當天的計畫紀錄就同時模擬一次，用來補成本價等輔助欄位並對帳。"""
+
+    pack = load_datapack(datapack_file)
+    warnings = validate_datapack(pack, settings.TEAM_ID)
+    settled_date = settled_date_of(pack)
+    ensure_not_already_settled(settled_date, force)
+
+    simulated = None
+    if pack["as_of_date"] and plan_record_path(settled_date).exists():
+        record = load_plan_record(settled_date)
+        ensure_portfolio_matches_plan(record, settled_date)
+        prev_day_orders = pack["prev_day_orders"]
+        simulated = simulate_settlement(
+            record,
+            settled_date,
+            outcome=prev_day_orders.get("outcome"),
+            excluded_codes=prev_day_orders.get("excluded_codes") or [],
+            fallback_closes={h["code"]: h["close_price"] for h in pack["holdings"] if h.get("close_price") is not None},
+        )
+    elif pack["as_of_date"]:
+        warnings.append(f"找不到 {settled_date} 的計畫紀錄（那天沒寫 D-Plan？），成本價等輔助欄位沿用前一天，無法對帳")
+    return import_datapack(pack, simulated, warnings)
+
+
+def print_result(result: dict) -> None:
+    snapshot, pack = result["snapshot"], result["pack"]
+    cash_ratio = snapshot["cash"] / snapshot["account_value"] if snapshot["account_value"] else 0.0
+    source = "練習模擬資料包" if "_NOTE" in pack else "主辦方資料包"
+    print(f"結算日期：{snapshot['date']}（{source}，下一個要交的交易日 {pack['trade_date']}）")
+    print(describe_prev_day_orders(pack))
+    if result["order_count"]:
+        print(f"委託 {result['order_count']} 筆，未成交 {len(result['unfilled_codes'])} 筆：{result['unfilled_codes'] or '無'}")
+    print(f"持股 {len(snapshot['holdings'])} 檔，現金 {snapshot['cash']:,.0f}，可交易淨值 {snapshot['account_value']:,.0f}")
+    print(f"現金比例 {cash_ratio:.2%}（官方上限 {settings.CASH_RATIO_MAX:.0%}）")
+    compliance = pack["compliance"]
+    print(f"合規：違規 {compliance.get('violations', 0)} 天、異常提示 {compliance.get('notices', 0)} 列")
+    if result["differences"]:
+        print("⚠️ 跟自己模擬的結算有差異（以資料包為準）：")
+        for line in result["differences"]:
+            print(f"   - {line}")
+    for warning in result["warnings"]:
+        print(f"⚠️ {warning}")
+    print(f"接著寫 D-Plan：python main.py --date {pack['trade_date']}")
 
 
 def main() -> int:
     args = parse_args()
-    if not is_trading_day(args.date) and not args.allow_non_trading_day:
-        print(f"[settle.py] {args.date} 不是交易日，不結算。", file=sys.stderr)
-        return 1
-
     try:
-        result = settle(args.date, force=args.force_rollover)
-    except (SettlementError, PortfolioAlreadyRolledForwardError) as exc:
+        if args.datapack:
+            result = settle_official(args.datapack, force=args.force_rollover)
+        elif settings.TEST_MODE:
+            if not is_trading_day(args.date) and not args.allow_non_trading_day:
+                print(f"[settle.py] {args.date} 不是交易日，不結算。", file=sys.stderr)
+                return 1
+            result = settle_practice(args.date, force=args.force_rollover)
+        else:
+            print("[settle.py] 正式模式請匯入主辦方資料包：python settle.py --datapack <檔案>", file=sys.stderr)
+            return 1
+    except (SettlementError, PortfolioAlreadyRolledForwardError, DataPackError) as exc:
         print(f"[settle.py] {exc}", file=sys.stderr)
         return 1
 
-    snapshot = result["snapshot"]
-    cash_ratio = snapshot["cash"] / snapshot["account_value"] if snapshot["account_value"] else 0.0
-    print(f"結算日期：{args.date}")
-    if not result["dplan_submitted"]:
-        print("⚠️ 這天沒有寫出 D-Plan（驗證沒過），視為沒有任何委託，持股不變。")
-    print(f"委託 {result['order_count']} 筆，未成交 {len(result['unfilled_codes'])} 筆：{result['unfilled_codes'] or '無'}")
-    print(f"持股 {len(snapshot['holdings'])} 檔，現金 {snapshot['cash']:,.0f}，淨值 {snapshot['account_value']:,.0f}")
-    print(f"現金比例 {cash_ratio:.2%}（官方上限 {settings.CASH_RATIO_MAX:.0%}）")
-    for warning in result["warnings"]:
-        print(f"⚠️ {warning}")
-    print("帳本是依官方規則自行模擬的結果；主辦方結算若有出入，以主辦方為準。")
+    print_result(result)
     return 0
 
 

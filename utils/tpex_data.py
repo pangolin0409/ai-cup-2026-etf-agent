@@ -120,6 +120,36 @@ def load_average_prices(stock_codes: list[str], expected_date: str | None = None
     return prices
 
 
+DAILY_QUOTE_FIELDS = ("Open", "High", "Low", "Close")
+
+
+def load_daily_quotes(expected_date: str) -> dict[str, dict[str, float]]:
+    """expected_date 當天全部上櫃股票的官方開高低收，回傳 {代號: {"Open", "High", "Low", "Close"}}。
+
+    端點只給最新一天：最新一天不是 expected_date 就回傳空字典（回放過去日期一定會
+    這樣，正式在 T-1 晚上執行時最新一天正好是 T-1）。當天無成交的股票不放進結果。
+    """
+
+    try:
+        response = requests.get(TPEX_DAILY_CLOSE_QUOTES_URL, timeout=REQUEST_TIMEOUT_SECONDS)
+        response.raise_for_status()
+        rows = response.json()
+    except (requests.RequestException, ValueError):
+        return {}
+
+    quotes: dict[str, dict[str, float]] = {}
+    for row in rows:
+        if not _is_row_on_date(row, expected_date):
+            continue
+        try:
+            quotes[row["SecuritiesCompanyCode"]] = {
+                field: float(str(row[field]).replace(",", "")) for field in DAILY_QUOTE_FIELDS
+            }
+        except (KeyError, ValueError, TypeError):
+            continue
+    return quotes
+
+
 def load_closing_prices(expected_date: str) -> dict[str, float]:
     """expected_date 當天全部上櫃股票的官方收盤價，回傳 {代號: 收盤價}。
 
