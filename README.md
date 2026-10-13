@@ -91,7 +91,7 @@ Checker / Meta Agent，外加 Orchestrator）串成一條可執行的每日決�
 `main.py` 執行完會產生：
 - `logs/daily_log_{date}.json`：每個 Agent 的執行記錄、每次反饋迴圈
 - `reports/decision_report_{date}.txt`：8 個部分的決策報告書
-- `reports/D-Plan_{team_id}_{date}.json`：每日繳交物（通過官方 schema v4.2 驗證才寫出）
+- `reports/D-Plan_{team_id}_{date}.json`：每日繳交物（通過官方 schema v4.3 驗證才寫出）
 - `data/plan_records/plan_{date}.json`：留給 `settle.py` 結算用的計畫紀錄
 
 `settle.py` 執行完會更新 `data/current_portfolio.json`，並存一份到 `data/portfolio_history/`。

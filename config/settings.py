@@ -141,8 +141,8 @@ if TEST_MODE and PRACTICE_SELECTION_AS_OF:
 
 OFFICIAL_DOC_DIR = PROJECT_ROOT / "official_doc"
 OFFICIAL_STOCK_LIST_PATH = OFFICIAL_DOC_DIR / "stock_150_list.csv"  # 主辦方公告的 150 檔可交易名單
-DPLAN_SCHEMA_VERSION = "4.2"  # 主辦方 schema 用 const 鎖死版本號，不一致直接拒收
-DPLAN_SCHEMA_PATH = OFFICIAL_DOC_DIR / "D-Plan.schema_v4.2.json"
+DPLAN_SCHEMA_VERSION = "4.3"  # v4.3 schema 接受 4.x，照目前規格填 4.3
+DPLAN_SCHEMA_PATH = OFFICIAL_DOC_DIR / "D-Plan.schema_v4.3.json"
 # D-Plan sources 的 url 必須是絕對 URI；內部自產資料（回測結果）指向 repo 上的對應檔案，
 # 配合 agent_metadata.code_version 對帳
 PROJECT_REPO_BLOB_URL = "https://github.com/pangolin0409/ai-cup-2026-etf-agent/blob/main"
@@ -233,9 +233,10 @@ CASH_SAFETY_BUFFER = CASH_SAFETY_TARGET_MID - CASH_SAFETY_TARGET_MIN  # 現金�
 # 白付手續費又逼近 D-Plan 決策 30 筆上限。用同一段資料試算：1% 時平均降到 5.9 檔／天、
 # 最多 12 檔，交易成本少 34%，現金與單股上限都沒有因此超標。
 NO_TRADE_BAND_PCT = 0.01
-# D-Plan schema 的 decisions／orders 都是 maxItems 30：持股上限也是 30 檔，但「當天有動到的
-# 股票」包含賣出的，換股日（出清＋新買＋加減碼）可能超過，超過整份 D-Plan 結構驗證不過。
-DPLAN_MAX_DAILY_CHANGES = 30
+# D-Plan schema 的 decisions／orders 上限：v4.2 是 30，v4.3 放寬到 60（no_trade_decisions 仍是 30）。
+# 「當天有動到的股票」包含賣出的，換股日（出清＋新買＋加減碼）可能超過持股上限 30 檔，
+# 超過 schema 上限整份 D-Plan 結構驗證不過，所以留著這道保險。
+DPLAN_MAX_DAILY_CHANGES = 60
 
 
 # ---------------------------------------------------------------------------
@@ -367,7 +368,7 @@ MAX_LLM_FORMAT_RETRIES = 1
 
 
 # ---------------------------------------------------------------------------
-# D-Plan 每日繳交（utils/dplan_writer.py，見 official_doc/D-Plan_撰寫指南_v4.2.md）
+# D-Plan 每日繳交（utils/dplan_writer.py，見 official_doc/D-Plan_撰寫指南_v4.3.md）
 # ---------------------------------------------------------------------------
 # 隊伍代號由主辦方配發，照抄，不自行改動。跟 GOOGLE_API_KEY 一樣放 .env，
 # 不寫死在程式碼裡；沒設定就是空字串，dplan_writer.py 會直接拒絕產出檔案，

@@ -1,6 +1,6 @@
 """D-Plan 每日繳交 JSON 產生器
 
-對應 official_doc/D-Plan_撰寫指南_v4.2.md 與 D-Plan.schema_v4.2.json（schema_version 4.2）。這裡刻意不重寫任何
+對應 official_doc/D-Plan_撰寫指南_v4.3.md 與 D-Plan.schema_v4.3.json（schema_version 4.3）。這裡刻意不重寫任何
 Agent 的決策邏輯，只從 pipeline 跑完的 final_state（Selector/Strategist/
 Allocator/Risk/Compliance/MetaAgent 已經算出來的東西）機械式組出 sources→
 observations→market_view→inferences→decisions/no_trade_decisions→orders→
@@ -25,6 +25,7 @@ values 只收數字、字數上下限、ticker 格式…這些手寫很容易漏
 
 import hashlib
 import json
+import math
 from functools import lru_cache
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -613,8 +614,51 @@ def _allocation_limit_for(code: str) -> float:
     return settings.TSMC_ALLOCATION_LIMIT if code == settings.TSMC_STOCK_CODE else settings.OTHER_STOCK_ALLOCATION_LIMIT
 
 
+DECLARED_WEIGHT_DECIMALS = 8
+# 宣告權重取目標張數區間的哪個位置：中點（+半張）給主辦方重算留最大緩衝；中點超過單股
+# 上限時退到區間下緣附近（+0.01 張），避免宣告值看起來超限
+DECLARED_WEIGHT_LOT_OFFSETS = (0.5, 0.01)
+
+
+def official_target_shares(target_weight: float, nav: float, close: float) -> int:
+    """指南 §⑥ 官方推導：floor(target_weight × 前日淨值 ÷ 前日收盤價 ÷ 1000) × 1000。"""
+
+    return math.floor(target_weight * nav / close / settings.SHARES_PER_LOT) * settings.SHARES_PER_LOT
+
+
+def declare_target_weight(code: str, target_shares: int, nav: float, close: float) -> float:
+    """反推 D-Plan 要宣告的目標權重：代入官方公式剛好得到 target_shares。
+
+    為什麼不直接宣告 Allocator 的 final_allocation：股數是 Allocator 用共用資金池
+    （高價股至少分到 1 張）算出來的，不是 final_allocation 直接套公式的結果，加上
+    原本只取 4 位小數，2026-10-12 練習 D-Plan 30 筆委託有 6 筆跟公式差 1 張（主辦方
+    比對 ticker/side/shares）。反推出來的權重就是交易後這檔部位實際占淨值的比例，
+    宣告跟委託行為一致。
+    """
+
+    if target_shares == 0:
+        return 0.0
+    exact_weight = target_shares * close / nav
+    limit = _allocation_limit_for(code)
+    reproducing: list[float] = []
+    for lot_offset in DECLARED_WEIGHT_LOT_OFFSETS:
+        weight = round((target_shares + lot_offset * settings.SHARES_PER_LOT) * close / nav, DECLARED_WEIGHT_DECIMALS)
+        if official_target_shares(weight, nav, close) != target_shares:
+            continue
+        if weight <= limit or exact_weight > limit:
+            return weight
+        reproducing.append(weight)
+    if reproducing:
+        return reproducing[0]
+    raise ValueError(f"{code}: 找不到能用官方公式還原 {target_shares} 股的權重（淨值 {nav}、收盤價 {close}）")
+
+
 def build_decisions_and_no_trade(
-    relevant_codes: list[str], allocation_plan: dict, inf_id_by_code: dict[str, str]
+    relevant_codes: list[str],
+    allocation_plan: dict,
+    inf_id_by_code: dict[str, str],
+    market_data: dict,
+    account_value: float,
 ) -> tuple[list[dict], list[dict], dict[str, str]]:
     """逐一比對 current_holding / target_shares 分成 decisions 或 no_trade_decisions。
 
@@ -647,14 +691,17 @@ def build_decisions_and_no_trade(
         decision_id = f"D{decision_counter}"
         decision_counter += 1
         limit = _allocation_limit_for(code)
+        target_weight = declare_target_weight(
+            code, target_shares, account_value, market_data[code]["order_sizing_close"]
+        )
         decisions.append(
             {
                 "decision_id": decision_id,
                 "ticker": code,
                 "action": action,
-                "target_weight": item["final_allocation"],
+                "target_weight": target_weight,
                 "inference_refs": [inf_id],
-                "risk_check": f"{item['final_allocation']:.1%} <= {limit:.0%} 上限",
+                "risk_check": f"{target_weight:.2%} <= {limit:.0%} 上限",
             }
         )
         decision_id_by_code[code] = decision_id
@@ -673,6 +720,7 @@ def build_orders(
     market_data: dict,
     account_value: float,
     decision_id_by_code: dict[str, str],
+    target_weight_by_decision: dict[str, float],
 ) -> list[dict]:
     orders = []
     for code in relevant_codes:
@@ -687,9 +735,11 @@ def build_orders(
         side = ORDER_BUY if shares_to_trade > 0 else ORDER_SELL
 
         order_sizing_close = market_data.get(code, {}).get("order_sizing_close")
+        target_weight = target_weight_by_decision[decision_id]
         derivation_detail = (
-            f"target_shares = floor({item['final_allocation']:.4f} × {account_value:,.0f} ÷ "
-            f"{order_sizing_close} ÷ {settings.SHARES_PER_LOT}) × {settings.SHARES_PER_LOT} = {item['target_shares']:,}"
+            f"floor({target_weight} × {account_value:,.2f} ÷ {order_sizing_close} ÷ {settings.SHARES_PER_LOT}) "
+            f"× {settings.SHARES_PER_LOT} = {item['target_shares']:,}；− 持有 {item['current_holding']:,} "
+            f"= {shares_to_trade:+,}"
             if order_sizing_close is not None
             else "target_shares 公式所需的前一日收盤價缺失"
         )
@@ -830,9 +880,16 @@ def build_dplan(final_state: dict, team_id: str, run_started_at: str) -> dict:
         _risk_off_adjusted_codes(final_state, relevant_codes),
     )
     decisions, no_trade_decisions, decision_id_by_code = build_decisions_and_no_trade(
-        relevant_codes, allocation_plan, inf_id_by_code
+        relevant_codes, allocation_plan, inf_id_by_code, market_data, account_value
     )
-    orders = build_orders(relevant_codes, allocation_plan, market_data, account_value, decision_id_by_code)
+    orders = build_orders(
+        relevant_codes,
+        allocation_plan,
+        market_data,
+        account_value,
+        decision_id_by_code,
+        {decision["decision_id"]: decision["target_weight"] for decision in decisions},
+    )
     agent_metadata = build_agent_metadata(run_started_at, now_taipei_iso())
 
     return {
@@ -869,7 +926,39 @@ def check_official_schema(dplan: dict) -> list[str]:
     ]
 
 
-def validate_dplan(dplan: dict, current_holdings: dict, allocation_plan: dict, allocation_summary: dict) -> None:
+def check_orders_match_official_formula(
+    dplan: dict, current_holdings: dict, market_data: dict, account_value: float
+) -> list[str]:
+    """指南 §⑥：委託必須等於官方推導（主辦方比對 ticker／side／shares）。逐筆決策重算一次。"""
+
+    problems: list[str] = []
+    orders_by_decision = {order["decision_ref"]: order for order in dplan["orders"]}
+    for decision in dplan["decisions"]:
+        code = decision["ticker"]
+        close = market_data.get(code, {}).get("order_sizing_close")
+        if not close:
+            problems.append(f"decision {decision['decision_id']}（{code}）缺前日收盤價，無法用官方公式核對委託")
+            continue
+        current_shares = current_holdings.get(code, {}).get("shares", 0)
+        expected_delta = official_target_shares(decision["target_weight"], account_value, close) - current_shares
+        order = orders_by_decision.get(decision["decision_id"])
+        actual_delta = 0 if order is None else (order["shares"] if order["side"] == ORDER_BUY else -order["shares"])
+        if actual_delta != expected_delta:
+            problems.append(
+                f"order {code} 委託 {actual_delta:+,} 股，官方公式推導應為 {expected_delta:+,} 股"
+                f"（權重 {decision['target_weight']}、淨值 {account_value:,.2f}、收盤價 {close}）"
+            )
+    return problems
+
+
+def validate_dplan(
+    dplan: dict,
+    current_holdings: dict,
+    allocation_plan: dict,
+    allocation_summary: dict,
+    market_data: dict | None = None,
+    account_value: float | None = None,
+) -> None:
     """送出前的自我檢查，對應指南「提交前自我檢查」裡機械可查的項目。
 
     第一步先跑官方 schema（結構層），再做 schema 表達不了的語意檢查。
@@ -949,6 +1038,9 @@ def validate_dplan(dplan: dict, current_holdings: dict, allocation_plan: dict, a
     missing = set(current_holdings) - covered
     if missing:
         problems.append(f"以下目前持股沒有出現在 decisions 或 no_trade_decisions：{sorted(missing)}")
+
+    if market_data is not None and account_value:
+        problems.extend(check_orders_match_official_formula(dplan, current_holdings, market_data, account_value))
 
     # 超賣檢查（C13：賣出股數超過實際持有股數，整份 D-Plan 被拒收）。
     # v4.2 起官方不提供持股查詢 API（見 utils/holdings_reconciliation.py），

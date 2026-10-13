@@ -53,7 +53,7 @@ flowchart TB
     end
 
     subgraph OUT["產出 reports/"]
-        DPLAN["D-Plan_&lt;team&gt;_&lt;date&gt;.json<br/>（官方 schema v4.2 驗證）"]
+        DPLAN["D-Plan_&lt;team&gt;_&lt;date&gt;.json<br/>（官方 schema v4.3 驗證）"]
         RPT["decision_report_&lt;date&gt;.txt"]
         LOG["每日執行日誌"]
     end

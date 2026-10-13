@@ -368,14 +368,14 @@ def test_dplan12_market_view_basis_refs_points_to_real_observation():
     assert dplan["market_view"]["regime"] in {"risk_on", "neutral", "risk_off"}
 
 
-# DPLAN-18: ★ 產出的 D-Plan 要通過主辦方官方 schema v4.2（結構層），版本號照抄 4.2
+# DPLAN-18: ★ 產出的 D-Plan 要通過主辦方官方 schema v4.3（結構層），版本號填 4.3
 def test_dplan18_output_passes_official_schema():
     from utils.dplan_writer import check_official_schema
 
     state = _final_state()
     dplan = build_dplan(state, "TEAM_TEST", "2026-09-18T08:00:00+08:00")
 
-    assert dplan["schema_version"] == "4.2"
+    assert dplan["schema_version"] == "4.3"
     assert check_official_schema(dplan) == []
 
 
@@ -542,3 +542,47 @@ def test_dplan27_missing_sox_data_omits_source_and_observation():
     assert dplan["market_view"]["basis_refs"] == ["O1"]
     assert dplan["market_view"]["counter_evidence"] is None
     validate_dplan(dplan, state["current_holdings"], state["allocation_plan"], state["allocation_summary"])
+
+
+# DPLAN-28: ★ 宣告權重代入官方公式（指南 §⑥）一定還原出 Allocator 的股數——
+# 2026-10-12 練習 D-Plan 30 筆委託有 6 筆差 1 張（4 位小數四捨五入、共用資金池至少 1 張）
+def test_dplan28_declared_weight_reproduces_shares_via_official_formula():
+    import random
+
+    from utils.dplan_writer import declare_target_weight, official_target_shares
+
+    rng = random.Random(20261013)
+    for _ in range(2000):
+        nav = rng.uniform(5e8, 2e9)
+        close = rng.choice([rng.uniform(10, 100), rng.uniform(100, 3000), rng.uniform(3000, 20000)])
+        target_shares = rng.randint(1, 2000) * 1000
+        weight = declare_target_weight("1101", target_shares, nav, close)
+        assert official_target_shares(weight, nav, close) == target_shares
+    assert declare_target_weight("1101", 0, 1e9, 100.0) == 0.0
+
+
+# DPLAN-29: 中點（+半張）超過單股 10% 上限時，宣告值退到區間下緣，不讓 D-Plan 看起來超限
+def test_dplan29_declared_weight_stays_within_limit_when_possible():
+    from utils.dplan_writer import declare_target_weight, official_target_shares
+
+    nav, close = 1_000_000_000.0, 9_990.0
+    target_shares = 10_000  # 實際 9.99%，中點（10.5 張）10.49% 會超過上限，要退到區間下緣
+    weight = declare_target_weight("1101", target_shares, nav, close)
+    assert weight <= 0.10
+    assert official_target_shares(weight, nav, close) == target_shares
+
+
+# DPLAN-30: ★ validate_dplan 用官方公式逐筆核對委託，委託股數被改過就擋下
+def test_dplan30_validator_rejects_order_not_matching_official_formula():
+    state = _final_state()
+    dplan = build_dplan(state, "TEAM_TEST", "2026-09-18T08:00:00+08:00")
+    kwargs = {"market_data": state["market_data"], "account_value": state["account_value"]}
+    validate_dplan(dplan, state["current_holdings"], state["allocation_plan"], state["allocation_summary"], **kwargs)
+
+    buy_order = next(o for o in dplan["orders"] if o["side"] == "BUY")
+    buy_order["shares"] += 1000
+    try:
+        validate_dplan(dplan, state["current_holdings"], state["allocation_plan"], state["allocation_summary"], **kwargs)
+        assert False, "應該要拋出 DPlanValidationError"
+    except DPlanValidationError as exc:
+        assert "官方公式" in str(exc)

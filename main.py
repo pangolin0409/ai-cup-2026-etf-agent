@@ -152,7 +152,7 @@ def run_pipeline(
     report_path = settings.REPORTS_DIR / f"decision_report_{date}.txt"
     report_path.write_text(final_state.get("final_report", ""), encoding="utf-8")
 
-    # 主辦方每個交易日要收一份 D-Plan JSON（見 official_doc/D-Plan_撰寫指南_v4.2.md）。
+    # 主辦方每個交易日要收一份 D-Plan JSON（見 official_doc/D-Plan_撰寫指南_v4.3.md）。
     # 驗證沒過就不寫檔——不能讓一份會被拒收的檔案（引用斷裂、超賣等）留在
     # reports/ 底下混淆視聽，錯誤記錄下來讓 main() 印出來，不讓整條 pipeline 掛掉
     # （D-Plan 產出失敗不該連累已經算好的持倉回寫）。
@@ -161,7 +161,12 @@ def run_pipeline(
     try:
         dplan = build_dplan(final_state, settings.TEAM_ID, run_started_at)
         validate_dplan(
-            dplan, final_state["current_holdings"], final_state["allocation_plan"], final_state["allocation_summary"]
+            dplan,
+            final_state["current_holdings"],
+            final_state["allocation_plan"],
+            final_state["allocation_summary"],
+            market_data=final_state["market_data"],
+            account_value=final_state["account_value"],
         )
         dplan_path = str(write_dplan(dplan))
         submitted_dplan = dplan
