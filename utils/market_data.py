@@ -326,27 +326,34 @@ class MarketDataLoader:
         return market_data
 
     def load_market_condition(self, date: str) -> dict:
-        """用 0050（台灣 50 ETF）當大盤代理，算出當日漲跌幅。"""
+        """用 0050（台灣 50 ETF）當大盤代理，算出 T 日開盤前看得到的最近一個交易日漲跌幅。
+
+        只取 T 日以前的K棒（yfinance 的 end 不含當天）：D-Plan 是 T-1 晚上寫的，不能用到 T 日行情。
+        2026-10-14 以前 end 設成 T+1，練習重跑或收盤後才執行時會偷看到 T 日當天的漲跌。
+        index_as_of_date 記錄實際用到哪一天（yfinance 偶爾漏掉前一交易日，要照實寫）；
+        抓不到資料時用 0% 讓 pipeline 能繼續跑，但 index_data_available=False，D-Plan 照實寫「資料未取得」。
+        """
 
         history_start = (pd.Timestamp(date) - pd.Timedelta(days=10)).strftime("%Y-%m-%d")
-        history_end = (pd.Timestamp(date) + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
+        change_pct, as_of_date = 0.0, None
         try:
-            index_history = yf.Ticker("0050.TW").history(
-                start=history_start, end=history_end, auto_adjust=False
-            )
+            index_history = yf.Ticker("0050.TW").history(start=history_start, end=date, auto_adjust=False)
             closing_prices = index_history["Close"].dropna()
             if len(closing_prices) < 2:
                 raise MarketDataError("大盤代理資料不足，無法計算漲跌幅")
             change_pct = float(closing_prices.iloc[-1] / closing_prices.iloc[-2] - 1)
             if change_pct != change_pct:  # NaN 檢查（NaN 是唯一不等於自己的浮點數）
                 raise MarketDataError("大盤漲跌幅計算結果為 NaN")
+            as_of_date = closing_prices.index[-1].strftime("%Y-%m-%d")
         except Exception:  # noqa: BLE001 - 抓不到大盤資料時，用中性值讓 pipeline 能繼續跑
-            change_pct = 0.0
+            change_pct, as_of_date = 0.0, None
 
         is_large_decline = change_pct <= settings.LARGE_MARKET_DECLINE_PCT
         volatility_level = "HIGH" if abs(change_pct) >= 0.02 else "NORMAL"
         return {
             "index_change_pct": round(change_pct, 4),
+            "index_as_of_date": as_of_date,
+            "index_data_available": as_of_date is not None,
             "is_large_decline": is_large_decline,
             "volatility_level": volatility_level,
         }

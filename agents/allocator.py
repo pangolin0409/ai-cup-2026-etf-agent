@@ -587,6 +587,30 @@ def allocate_shares_with_shared_pool(
     return target_shares
 
 
+MIN_TRACED_ALLOCATION_CHANGE = 0.0005  # 權重變動小於 0.05% 不記，避免浮點雜訊
+
+
+class AllocationTrace:
+    """記錄每一步配置調整讓哪幾檔權重變了多少（2026-10-14）。
+
+    Allocator 是純程式計算、不產生文字，D-Plan 的推論原本只能搬 Selector／Strategist
+    的文字——10/13 練習 1605 推論寫「續抱原部位」，實際卻因半導體防禦輪動被加碼 363 張，
+    推論與委託矛盾（比賽辦法：交易決策與交易行為不一致，抽檢記警告）。有了逐步紀錄，
+    D-Plan 才能從實際決策反推原因。只記錄，不改變任何計算結果。
+    """
+
+    def __init__(self) -> None:
+        self.adjustments: dict[str, list[dict]] = {}
+        self._previous: dict[str, float] = {}
+
+    def record(self, reason: str, allocation: dict[str, float]) -> None:
+        for code in set(self._previous) | set(allocation):
+            delta = allocation.get(code, 0.0) - self._previous.get(code, 0.0)
+            if abs(delta) >= MIN_TRACED_ALLOCATION_CHANGE:
+                self.adjustments.setdefault(code, []).append({"reason": reason, "delta": round(delta, 6)})
+        self._previous = dict(allocation)
+
+
 NO_TRADE_BAND_NOTE = "調整金額小於淨值 {band:.0%}（容忍區間），維持原股數，省手續費"
 DEFERRED_CHANGE_NOTE = "當日調整超過 {limit} 檔（D-Plan 上限），重要性較低，延到之後再調整"
 
@@ -698,6 +722,7 @@ def build_allocation_plan(
     current_cash: float,
     stock_details: dict,
     sell_signal_codes: set[str] | None = None,
+    adjustment_trace: dict[str, list[dict]] | None = None,
 ) -> tuple[dict, dict]:
     """把最終配置百分比換算成股數與交易方向，回傳 (allocation_plan, summary)。
 
@@ -762,6 +787,8 @@ def build_allocation_plan(
             "trade_cost": round(trade_value, 2),
             "transaction_fee": round(transaction_fee, 2),
             "reasoning": policy_notes.get(code) or stock_details.get(code, {}).get("reason", "依配置公式計算"),
+            "adjustments": (adjustment_trace or {}).get(code, []),
+            "policy_note": policy_notes.get(code),
         }
 
     total_final_allocation = sum(item["final_allocation"] for item in allocation_plan.values())
@@ -798,28 +825,35 @@ class AllocatorAgent(BaseAgent):
 
         layer2_scores = self._layer2_scores_loader()
         return_weights = {code: calculate_layer2_score_weight(code, layer2_scores) for code in selected_stocks}
+        trace = AllocationTrace()  # 記下每一步調整讓哪幾檔權重變了多少，D-Plan 推論據此說明交易原因
         allocation = calculate_base_allocation(return_weights, selected_stocks)
+        trace.record("selection_score", allocation)
         allocation = apply_confidence_adjustment(allocation, confidences)
+        trace.record("confidence", allocation)
         pre_signal_allocation = allocation
         allocation = apply_signal_adjustment(
             allocation, signal_analysis, state["current_holdings"], state["market_data"], state["account_value"]
         )
+        trace.record("signal", allocation)
         # SELL訊號釋出的資金，第一輪就分給BUY/HOLD訊號的股票，不要每天都靠Compliance
         # 的現金反饋才補回去（見 apply_freed_cash_to_buy_signals() 的說明）。
         allocation = apply_freed_cash_to_buy_signals(
             pre_signal_allocation, allocation, signal_analysis, state["current_holdings"]
         )
+        trace.record("freed_cash", allocation)
         # 防止非賣出訊號的股票單日配置跳動過大（見apply_daily_allocation_shift_cap說明），
         # 要在SELL訊號/風控override都套用完「目標」之後，但在那些機制本身的執行之前，
         # 所以放在這裡——SELL的股票已經在上面apply_signal_adjustment算完目標，這裡跳過它們。
         allocation = apply_daily_allocation_shift_cap(
             allocation, signal_analysis, state["current_holdings"], state["market_data"], state["account_value"]
         )
+        trace.record("shift_cap", allocation)
 
         risk_off_active = state.get("semiconductor_risk_off", {}).get("active", False)
         if risk_off_active:
             sector_by_code = {c["code"]: c.get("sector", "未分類") for c in state["candidate_pool"]}
             allocation = apply_semiconductor_risk_off_adjustment(allocation, sector_by_code)
+            trace.record("risk_off", allocation)
 
         adjustment_history = {
             "initial_allocation": True,
@@ -833,6 +867,7 @@ class AllocatorAgent(BaseAgent):
         if feedback_source == "risk":
             suggested_adjustments = state["risk_assessment"].get("suggested_adjustments", {})
             allocation = apply_risk_feedback(allocation, suggested_adjustments)
+            trace.record("risk_feedback", allocation)
 
             # apply_risk_feedback() 故意跳過 "cash"（見它的註解），這裡才是真正處理的地方。
             # risk_checker.build_suggested_adjustments() 的 cash 建議用的 key 是
@@ -850,10 +885,12 @@ class AllocatorAgent(BaseAgent):
                 allocation = apply_stock_list_changes(
                     allocation, list_decision["stocks_to_add"], list_decision["stocks_to_remove"]
                 )
+                trace.record("stock_count", allocation)
 
             cash_adjustment = suggested_adjustments.get("cash")
             if cash_adjustment:
                 allocation = apply_cash_feedback(allocation, {"target": cash_adjustment["suggested"]})
+                trace.record("cash", allocation)
 
             adjustment_history["risk_adjusted"] = True
             adjustment_history["retry_count"] = state.get("risk_attempt", 0)
@@ -867,6 +904,7 @@ class AllocatorAgent(BaseAgent):
                 allocation = apply_stock_list_changes(
                     allocation, [], stock_range_adjustment["out_of_range_codes"]
                 )
+                trace.record("stock_range", allocation)
 
             stock_count_adjustment = feedback_to_allocator.get("stock_count_adjustment")
             if stock_count_adjustment:
@@ -876,6 +914,7 @@ class AllocatorAgent(BaseAgent):
                 allocation = apply_stock_list_changes(
                     allocation, list_decision["stocks_to_add"], list_decision["stocks_to_remove"]
                 )
+                trace.record("stock_count", allocation)
 
             # Active Share 調整要在 cash_adjustment 之前：降低重疊股權重會釋出
             # 資金，讓 apply_cash_feedback 在同一輪就能把釋出的資金依現有邏輯
@@ -883,21 +922,25 @@ class AllocatorAgent(BaseAgent):
             active_share_adjustment = feedback_to_allocator.get("active_share_adjustment")
             if active_share_adjustment:
                 allocation = apply_active_share_feedback(allocation, active_share_adjustment)
+                trace.record("active_share", allocation)
 
             # 單股超限調整理由跟Active Share一樣要排在cash_adjustment之前：降低權重會
             # 釋出資金，讓apply_cash_feedback能在同一輪就把釋出的資金重新分配掉。
             overage_adjustment = feedback_to_allocator.get("single_stock_overage_adjustment")
             if overage_adjustment:
                 allocation = apply_single_stock_overage_feedback(allocation, overage_adjustment)
+                trace.record("single_stock_overage", allocation)
 
             cash_adjustment = feedback_to_allocator.get("cash_adjustment")
             if cash_adjustment:
                 allocation = apply_cash_feedback(allocation, cash_adjustment)
+                trace.record("cash", allocation)
 
             adjustment_history["compliance_adjusted"] = True
             adjustment_history["retry_count"] = state.get("compliance_attempt", 0)
 
         allocation = enforce_allocation_caps(allocation)
+        trace.record("allocation_cap", allocation)
 
         allocation_plan, summary = build_allocation_plan(
             allocation,
@@ -909,6 +952,7 @@ class AllocatorAgent(BaseAgent):
             sell_signal_codes={
                 code for code, signal in state.get("signal_analysis", {}).items() if signal.get("action") == SELL
             },
+            adjustment_trace=trace.adjustments,
         )
 
         basic_check = {

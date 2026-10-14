@@ -20,6 +20,9 @@ load_dotenv(PROJECT_ROOT / ".env")
 # ---------------------------------------------------------------------------
 GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY", "")
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.6-flash")
+# D-Plan 推論的 LLM 審查員（utils/inference_narrator.py）：只回 YES／NO，用便宜快速的模型就夠；
+# 還沒確認有可用的小模型前先跟主模型相同
+GEMINI_JUDGE_MODEL = os.getenv("GEMINI_JUDGE_MODEL", GEMINI_MODEL)
 
 # Vertex AI 認證（優先於上面的 GOOGLE_API_KEY，見 utils/gemini_client.py
 # GeminiClient._get_client() 的判斷順序：GCP_PROJECT_ID + JSON_KEY_PATH
@@ -125,6 +128,13 @@ LAYER2_CANDIDATES_PATH = STOCK_SELECTION_OUTPUT_DIR / "layer2_candidates.csv"
 LAYER3_FINAL_SELECTION_PATH = STOCK_SELECTION_OUTPUT_DIR / "layer3_final_selection.json"
 LAYER3_STAGE1_RESULT_PATH = STOCK_SELECTION_OUTPUT_DIR / "layer3_stage1_result.json"
 LAYER3_STAGE2_RESULT_PATH = STOCK_SELECTION_OUTPUT_DIR / "layer3_stage2_result.json"
+# Layer3 研判的白話改寫（stock_selection/layer3_plain_summary.py），D-Plan 推論的「選股背景」用
+LAYER3_PLAIN_SUMMARY_PATH = STOCK_SELECTION_OUTPUT_DIR / "layer3_plain_summary.json"
+EARNINGS_CALL_TRANSCRIPTS_DIR = PROJECT_ROOT / "stock_selection" / "法說文本"
+# Layer3 總經判斷依據的報告（D-Plan sources 用，fininst）
+MACRO_OUTLOOK_REPORT_NAME = "玉山銀行 2026Q4 市場投資展望（玉山投資研究中心）"
+MACRO_OUTLOOK_REPORT_URL = "https://www.esunbank.com/zh-tw/zh-tw/-/media/New-ESUNBANK/Marketing/epaper/report/20260921/20260921.pdf"
+MACRO_OUTLOOK_REPORT_DATE = "2026-09-21"
 
 # 練習模式暫時沿用 9/21 重建的選股（2026-10-12）：練習帳本（原雙軌 A 組）的持股是照
 # 9/21 名單買的，跟正式 Layer3 名單只重疊一半；直接換成正式名單，第一天就要出清十幾檔、
@@ -139,6 +149,7 @@ if TEST_MODE and PRACTICE_SELECTION_AS_OF:
     LAYER3_STAGE1_RESULT_PATH = _practice_selection_dir / f"layer3_stage1_{PRACTICE_SELECTION_AS_OF}.json"
     LAYER3_STAGE2_RESULT_PATH = _practice_selection_dir / f"layer3_stage2_{PRACTICE_SELECTION_AS_OF}.json"
     CANDIDATE_POOL_PATH = _practice_selection_dir / f"candidate_pool_{PRACTICE_SELECTION_AS_OF}.json"
+    LAYER3_PLAIN_SUMMARY_PATH = _practice_selection_dir / f"layer3_plain_summary_{PRACTICE_SELECTION_AS_OF}.json"
 
 OFFICIAL_DOC_DIR = PROJECT_ROOT / "official_doc"
 OFFICIAL_STOCK_LIST_PATH = OFFICIAL_DOC_DIR / "stock_150_list.csv"  # 主辦方公告的 150 檔可交易名單
@@ -366,6 +377,12 @@ GEMINI_RATE_LIMIT_RETRY_DELAY_SECONDS = 10  # 速率限制重試：等待 10 秒
 # 允許「請你修正後重新輸出」這種糾正式重試的次數；超過後退回確定性規則邏輯。
 # 這個計數跟 risk_attempt / compliance_attempt 那種業務反饋重試是分開的兩件事。
 MAX_LLM_FORMAT_RETRIES = 1
+
+# D-Plan 推論由 LLM 撰寫＋規則檢查＋LLM 審查（utils/inference_narrator.py）。
+# 關掉或 LLM 不可用時退回程式模板文字；重寫次數用完仍不過的那檔也退回模板。
+ENABLE_LLM_INFERENCE = os.getenv("ENABLE_LLM_INFERENCE", "true").lower() == "true"
+INFERENCE_MAX_REWRITES = 2  # 第一次寫完不過，最多再重寫 2 次
+INFERENCE_NARRATOR_MAX_WORKERS = 6  # 各檔平行撰寫的執行緒數；太多容易撞到速率限制
 
 
 # ---------------------------------------------------------------------------

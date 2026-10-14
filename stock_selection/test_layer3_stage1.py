@@ -200,3 +200,30 @@ def test_build_stage1_prompt_assembles_all_sections():
     assert "2317" in prompt
     assert "本股候選總經旗標" in prompt
     assert "法說會重點摘要" in prompt
+
+
+# --- 2026-10-14：讀最新一份、不偷看未來、不採用超過一年的法說會 ---
+
+
+def _write_memos(tmp_path, monkeypatch, file_names):
+    import layer3_stage1
+
+    for name in file_names:
+        (tmp_path / name).write_text("來源：https://example\n", encoding="utf-8")
+    monkeypatch.setattr(layer3_stage1, "EARNINGS_CALL_DIR", tmp_path)
+
+
+def test_find_earnings_call_memo_picks_latest_before_as_of(tmp_path, monkeypatch):
+    """同一檔有多份：取截止日（含）以前最新的；截止日之後才發布的不能用（9/21 重建不可偷看 10/13 那份）。"""
+
+    _write_memos(tmp_path, monkeypatch, ["2412_中華電_2026-04-16.txt", "2412_中華電_2026-10-13.txt"])
+    assert find_earnings_call_memo("2412", "2026-09-21").name == "2412_中華電_2026-04-16.txt"
+    assert find_earnings_call_memo("2412", "2026-10-14").name == "2412_中華電_2026-10-13.txt"
+
+
+def test_find_earnings_call_memo_ignores_memos_older_than_one_year(tmp_path, monkeypatch):
+    """超過一年的法說會不採用（2026-10-14 使用者決定），資料夾裡還有舊檔也不會被讀進去。"""
+
+    _write_memos(tmp_path, monkeypatch, ["3665_貿聯-KY_2023-12-19.txt"])
+    assert find_earnings_call_memo("3665", "2026-10-14") is None
+    assert find_earnings_call_memo("3665", "2024-06-01").name == "3665_貿聯-KY_2023-12-19.txt"

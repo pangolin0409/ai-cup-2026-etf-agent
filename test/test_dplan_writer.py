@@ -506,12 +506,17 @@ def _risk_off_state(active: bool, cumulative_return_pct: float | None = -4.2):
     return state
 
 
-# DPLAN-26: ★ SOX 納入 market_view 依據；防禦模式啟動時，被調降的半導體股推論要引用 SOX，
+# DPLAN-26: ★ SOX 納入 market_view 依據；「半導體防禦輪動」是交易原因時，推論要引用 SOX；
 # 大盤判定不是 risk_off 時把方向相反的 SOX 訊號列進 counter_evidence
 def test_dplan26_sox_cited_in_market_view_and_semiconductor_inference():
     from utils.dplan_writer import check_official_schema
 
     state = _risk_off_state(active=True)
+    # 1103 出清：Allocator 紀錄顯示防禦輪動把它的權重調降（2026-10-14 起推論依實際原因引用 SOX）
+    state["allocation_plan"]["1103"]["adjustments"] = [
+        {"reason": "selection_score", "delta": 0.03},
+        {"reason": "risk_off", "delta": -0.015},
+    ]
     dplan = build_dplan(state, "TEAM_TEST", "2026-09-18T08:00:00+08:00")
 
     sox_source = next(s for s in dplan["sources"] if s["source_id"] == "S6")
@@ -525,10 +530,11 @@ def test_dplan26_sox_cited_in_market_view_and_semiconductor_inference():
     assert market_view["regime"] == "neutral"  # regime 只看 0050，不因 SOX 改判
     assert "半導體防禦模式啟動" in market_view["counter_evidence"]
 
-    semiconductor_inference = _inference_for(dplan, "1101")
+    rotated_inference = _inference_for(dplan, "1103")
     financial_inference = _inference_for(dplan, "1102")
-    assert sox_observation["obs_id"] in semiconductor_inference["premise_refs"]
-    assert "risk-off" in semiconductor_inference["logic"]
+    assert sox_observation["obs_id"] in rotated_inference["premise_refs"]
+    assert "半導體防禦輪動" in rotated_inference["logic"]
+    assert "乘以" not in rotated_inference["logic"]  # 揭露原則：不寫內部參數
     assert sox_observation["obs_id"] not in financial_inference["premise_refs"]
     assert check_official_schema(dplan) == []
 
@@ -586,3 +592,152 @@ def test_dplan30_validator_rejects_order_not_matching_official_formula():
         assert False, "應該要拋出 DPlanValidationError"
     except DPlanValidationError as exc:
         assert "官方公式" in str(exc)
+
+
+# DPLAN-31: ★ 10/13 練習實例重現：Strategist 判斷續抱，但半導體防禦輪動讓 1605 被加碼——
+# 原因只挑「讓權重變大」的步驟，不能出現續抱／減碼的理由
+def test_dplan31_drivers_follow_actual_direction():
+    from utils.dplan_writer import explain_decision_drivers
+
+    item = {"adjustments": [
+        {"reason": "selection_score", "delta": 0.030},
+        {"reason": "shift_cap", "delta": -0.002},
+        {"reason": "risk_off", "delta": 0.004},
+    ]}
+    drivers, reasons = explain_decision_drivers(item, {"action": "HOLD"}, current_weight=0.030, target_weight=0.032)
+
+    assert reasons == {"risk_off"}
+    assert "半導體防禦輪動" in drivers[0] and "+0.4%" in drivers[0]
+    assert not any("單日調整" in d for d in drivers)  # 反方向的步驟不列為原因
+
+
+# DPLAN-32: 停損一律排第一並附目前損益；選股目標低於目前持有也列為減碼原因
+def test_dplan32_stop_loss_first_with_pnl():
+    from utils.dplan_writer import explain_decision_drivers
+
+    item = {"adjustments": [{"reason": "selection_score", "delta": 0.02}, {"reason": "signal", "delta": -0.02}]}
+    signal = {"action": "SELL", "sell_type": "HARD_STOP_LOSS", "pnl_pct": -0.078}
+    drivers, _ = explain_decision_drivers(item, signal, current_weight=0.03, target_weight=0.0)
+
+    assert drivers[0] == "觸發停損（目前損益 -7.8%）"
+    assert any("選股評分" in d and "低於" in d for d in drivers)
+
+
+# DPLAN-33: ★ 整份 D-Plan：每筆決策的推論第一句動作都跟決策一致；不動的持股寫明不動的原因
+def test_dplan33_inference_headline_matches_decision_action():
+    from utils.dplan_writer import ACTION_VERBS
+
+    state = _final_state()
+    dplan = build_dplan(state, "TEAM_TEST", "2026-09-18T08:00:00+08:00")
+
+    for decision in dplan["decisions"]:
+        logic = _inference_for(dplan, decision["ticker"])["logic"]
+        assert logic.startswith(f"今日{ACTION_VERBS[decision['action']]} {decision['ticker']}"), logic
+    for item in dplan["no_trade_decisions"]:
+        assert _inference_for(dplan, item["ticker"])["logic"].startswith(f"今日維持 {item['ticker']}")
+
+
+LAYER3_ENTRY_1101 = {
+    "name": "台泥",
+    "summary": "台泥法說會表示低碳水泥出貨占比提升，儲能事業營收年增，管理層看好電力事業成長。",
+    "risk_note": "海外產能擴張期間資本支出偏高，需留意財務負擔。",
+    "macro_tailwind_flags": ["綠能與儲能需求擴張"],
+    "macro_risk_flags": [],
+    "earnings_call_highlights": ["低碳水泥出貨占比提升", "儲能事業營收年增"],
+    "transcript": {"date": "2026-08-12", "url": "https://blog.fugle.tw/post/earnings-call-1101-2026-08-12"},
+}
+
+
+def _dplan_with_layer3(monkeypatch, state):
+    from utils import dplan_writer
+
+    monkeypatch.setattr(dplan_writer, "load_plain_summaries", lambda: {"1101": LAYER3_ENTRY_1101})
+    state["stock_details"]["1101"]["reason"] = "本檔股票之候選風險旗標與候選背書旗標均為「無」，依規則不自創旗標，故旗標陣列皆留空。"
+    return build_dplan(state, "TEAM_TEST", "2026-09-18T08:00:00+08:00")
+
+
+# DPLAN-34: ★ Layer3 選股背景改用白話總結並有完整出處：玉山報告（fininst）＋法說會文字稿（media），
+# 編號接在固定來源後面連續不跳號；推論引用法說會事實、風險提醒進反方訊號；Selector 套話不再出現
+def test_dplan34_layer3_background_with_sources(monkeypatch):
+    from utils.dplan_writer import check_official_schema
+
+    dplan = _dplan_with_layer3(monkeypatch, _final_state())  # 沒有 SOX → 不列 S6
+
+    source_by_id = {s["source_id"]: s for s in dplan["sources"]}
+    assert [s["source_id"] for s in dplan["sources"]] == ["S1", "S2", "S3", "S4", "S5", "S6", "S7"]
+    assert source_by_id["S6"]["authority"] == "fininst" and "esunbank.com" in source_by_id["S6"]["url"]
+    assert source_by_id["S7"]["authority"] == "media" and source_by_id["S7"]["url"].endswith("1101-2026-08-12")
+
+    layer3_observation = next(o for o in dplan["observations"] if o.get("topic") == "earnings_call")
+    assert layer3_observation["source_ref"] == ["S7", "S6"]
+    inference = _inference_for(dplan, "1101")
+    assert layer3_observation["obs_id"] in inference["premise_refs"]
+    assert "選股背景：台泥法說會表示" in inference["logic"]
+    assert "旗標" not in inference["logic"] and "陣列" not in inference["logic"]
+    assert check_official_schema(dplan) == []
+
+
+# DPLAN-34b: 法說會風險提醒交給 LLM 寫手（放進事實黑板）；模板版不寫反方訊號
+def test_dplan34b_layer3_risk_note_goes_to_blackboard(monkeypatch):
+    from utils import dplan_writer
+
+    monkeypatch.setattr(dplan_writer, "load_plain_summaries", lambda: {"1101": LAYER3_ENTRY_1101})
+    captured = {}
+    dplan = build_dplan(
+        _final_state(), "TEAM_TEST", "2026-09-18T08:00:00+08:00",
+        narrator=lambda blackboards: captured.update(blackboards) or {},
+    )
+    risk_signals = captured["1101"]["risk_signals"]["反方與風險訊號"]
+    assert "需留意財務負擔" in risk_signals["法說會／展望報告提到的風險"]
+    assert _inference_for(dplan, "1101")["counter_evidence"] is None
+
+
+# DPLAN-35: 有 SOX 時 SOX 仍是 S6，Layer3 來源接在後面（S7、S8）
+def test_dplan35_layer3_sources_follow_sox(monkeypatch):
+    dplan = _dplan_with_layer3(monkeypatch, _risk_off_state(active=True))
+    authorities = [(s["source_id"], s["authority"]) for s in dplan["sources"][5:]]
+    assert authorities == [("S6", "vendor"), ("S7", "fininst"), ("S8", "media")]
+
+
+# DPLAN-36: 沒有 Layer3 白話總結的股票：不寫選股背景，也不搬 Selector 的原文
+def test_dplan36_no_layer3_summary_means_no_background(monkeypatch):
+    from utils import dplan_writer
+
+    monkeypatch.setattr(dplan_writer, "load_plain_summaries", lambda: {})
+    state = _final_state()
+    state["stock_details"]["1101"]["reason"] = "查無法說會資料，無法驗證候選旗標。"
+    dplan = build_dplan(state, "TEAM_TEST", "2026-09-18T08:00:00+08:00")
+
+    logic = _inference_for(dplan, "1101")["logic"]
+    assert "選股背景" not in logic and "候選旗標" not in logic
+    assert len(dplan["sources"]) == 5
+
+
+# DPLAN-38: 整份 D-Plan 的推論不能留下程式欄位名稱、true/false、系統內部說明
+def test_dplan38_no_code_terms_in_inferences():
+    import re
+
+    state = _final_state()
+    state["signal_analysis"]["1101"]["reasoning"] = "bullish_momentum為false，not_overbought=true，%b 0.8"
+    state["signal_analysis"]["1103"]["reasoning"] = "硬停損強制執行，損益 -7.5%（系統規則，不經過 LLM 判斷）"
+    dplan = build_dplan(state, "TEAM_TEST", "2026-09-18T08:00:00+08:00")
+
+    for inference in dplan["inferences"]:
+        leftovers = re.findall(r"[a-z]+_[a-z_]+|%b|\b(?:true|false)\b|規則版|LLM", inference["logic"])
+        assert not leftovers, (inference["inf_id"], leftovers, inference["logic"])
+
+
+# DPLAN-40: ★ Allocator 每一個調整步驟都要有中文原因標籤：新增步驟卻忘了補標籤，
+# 標題句就會冒出英文代號（例如「new_step（權重 +0.3%）」），而且不會報錯——用測試鎖住
+def test_dplan40_every_allocator_adjustment_reason_has_label():
+    import re
+    from pathlib import Path
+
+    from utils.dplan_writer import ADJUSTMENT_REASON_LABELS, SCORE_TARGET_REASONS
+
+    allocator_source = (Path(__file__).resolve().parent.parent / "agents" / "allocator.py").read_text(encoding="utf-8")
+    recorded_reasons = set(re.findall(r'trace\.record\("([a-z_]+)"', allocator_source))
+    explained = set(ADJUSTMENT_REASON_LABELS) | set(SCORE_TARGET_REASONS) | {"signal"}  # signal 另外依訊號類型寫
+
+    assert recorded_reasons, "找不到 Allocator 的調整紀錄，檢查 AllocationTrace 的呼叫方式是否改了"
+    assert recorded_reasons - explained == set(), f"這些調整步驟沒有中文標籤：{recorded_reasons - explained}"

@@ -111,11 +111,13 @@ def test_dash07_next_action(project_root):
     paths = da.paths_for(da.MODE_OFFICIAL)
 
     _write_portfolio_and_plans(paths, "2026-10-27", ["2026-10-28"])
-    assert "等今天 14:30 後結算" in da.next_action(paths, datetime(2026, 10, 28, 10, 0))
-    assert "settle.py --date 2026-10-28" in da.next_action(paths, datetime(2026, 10, 28, 15, 0))
+    assert "等今天 19:00 後結算" in da.next_action(paths, datetime(2026, 10, 28, 15, 0))  # 正式：等資料包
+    assert "--datapack" in da.next_action(paths, datetime(2026, 10, 28, 19, 30))
+    assert "settle.py --date 2026-10-28" in da.next_action(paths, datetime(2026, 10, 28, 15, 0), da.MODE_PRACTICE)
 
     _write_portfolio_and_plans(paths, "2026-10-28", ["2026-10-28"])
     assert "main.py --date 2026-10-29" in da.next_action(paths, datetime(2026, 10, 28, 20, 0))
+    assert "TEST_MODE=true python main.py" in da.next_action(paths, datetime(2026, 10, 28, 20, 0), da.MODE_PRACTICE)
 
 
 # DASH-08: 畫面冒煙測試：練習模式整頁跑完不報錯，數字卡有值
@@ -136,3 +138,98 @@ def test_dash08_app_renders_without_exception(project_root, monkeypatch):
     metrics = {metric.label: metric.value for metric in app.metric}
     assert metrics["淨值"] == "1,010,000"
     assert metrics["當日漲跌"] == "+1.00%"
+
+
+# DASH-09: 資料包委託結果的說明：作廢列出中文原因、成交列出未成交代號
+def test_dash09_describe_order_outcome():
+    voided = {"prev_day_orders": {"outcome": "voided", "void_reasons": ["oversell", "compliance_fail"], "excluded_codes": []}}
+    level, text = da.describe_order_outcome(voided)
+    assert level == "error" and "整批作廢" in text and "賣出股數超過持股" in text
+
+    executed = {"prev_day_orders": {"outcome": "executed", "void_reasons": [], "excluded_codes": ["2454"]}}
+    level, text = da.describe_order_outcome(executed)
+    assert level == "success" and "2454" in text
+
+    assert da.describe_order_outcome({"prev_day_orders": {"outcome": "none"}})[0] == "warning"
+
+
+# DASH-10: ★ 正式資料包：委託被作廢、有官方違規與對帳差異時，整頁照常顯示，頂端出現紅色提示
+def test_dash10_app_renders_official_datapack_summary(project_root, monkeypatch):
+    from streamlit.testing.v1 import AppTest
+
+    paths = da.paths_for(da.MODE_OFFICIAL)
+    holdings = {"2330": {"shares": 1000, "avg_cost": 500.0, "holding_days": 1, "receivable_shares": 30}}
+    _write_snapshot(paths.history_dir, "2026-10-27", 1_000_000.0, 450_000.0, holdings, {"2330": 550.0})
+    _write_snapshot(paths.history_dir, "2026-10-28", 1_010_000.0, 450_000.0, holdings, {"2330": 560.0})
+    snapshot_path = paths.history_dir / "portfolio_2026-10-28.json"
+    snapshot = json.loads(snapshot_path.read_text(encoding="utf-8"))
+    snapshot["datapack"] = {
+        "trade_date": "2026-10-29", "as_of_date": "2026-10-28", "is_mock": False, "missing": [],
+        "prev_day_orders": {"outcome": "voided", "void_reasons": ["compliance_fail"], "excluded_codes": []},
+        "compliance": {"violations": 1, "notices": 0, "incidents": [
+            {"date": "2026-10-28", "check_code": "cash_ratio", "status": "fail", "message": "現金比 26.4%"}]},
+        "receivable_cash": 1200.0, "aum": 1_011_200.0,
+        "differences": ["現金：資料包 450,000，自己模擬 440,000（差 +10,000）"],
+    }
+    snapshot_path.write_text(json.dumps(snapshot), encoding="utf-8")
+    monkeypatch.setattr(da, "fetch_closing_prices", lambda date, codes, universe: {})
+
+    app = AppTest.from_file(str(Path(da.__file__).resolve().parent / "app.py"), default_timeout=60)
+    app.run()
+
+    assert not app.exception
+    assert any("整批作廢" in error.value for error in app.error)
+    assert any("1 處差異" in warning.value for warning in app.warning)
+
+
+def _mini_dplan() -> dict:
+    return {
+        "sources": [
+            {"source_id": "S1", "authority": "twse", "url": "https://twse", "content_as_of": "2026-10-12T13:30:00+08:00", "name": "TWSE 收盤"},
+            {"source_id": "S2", "authority": "vendor", "url": "https://yahoo", "content_as_of": "2026-10-12T13:30:00+08:00"},
+            {"source_id": "S3", "authority": "vendor", "url": "https://unused", "content_as_of": "2026-10-12T00:00:00+08:00"},
+        ],
+        "observations": [
+            {"obs_id": "O1", "source_ref": ["S2"], "statement": "大盤 +0.4%", "values": {"index_change_pct": 0.004}},
+            {"obs_id": "O2", "source_ref": ["S1", "S2"], "statement": "2330：K=28", "values": {"k_value": 28.0}},
+            {"obs_id": "O3", "source_ref": ["S2"], "statement": "2412：K=55", "values": {"k_value": 55.0}},
+        ],
+        "inferences": [
+            {"inf_id": "I1", "premise_refs": ["O1", "O2"], "logic": "趨勢反轉，出清", "counter_evidence": "評分仍高", "confidence": 0.8},
+            {"inf_id": "I2", "premise_refs": ["O1", "O3"], "logic": "訊號中性，維持", "counter_evidence": None},
+        ],
+        "decisions": [{"decision_id": "D1", "ticker": "2330", "action": "SELL_ALL", "target_weight": 0.0, "inference_refs": ["I1"]}],
+        "no_trade_decisions": [{"ticker": "2412", "reason_refs": ["I2"], "reason": "調整金額小於淨值 1%"}],
+        "orders": [{"ticker": "2330", "side": "SELL", "shares": 3000, "decision_ref": "D1"}],
+    }
+
+
+# DASH-11: ★ 交易理由順著引用鏈追：決策 → 推論 → 事實 → 來源（只列用到的來源，S3 沒被引用不列）
+def test_dash11_reasoning_chain_follows_references():
+    chain = da.build_reasoning_chain(_mini_dplan(), "2330")
+
+    assert chain["action"] == "出清" and chain["order"]["shares"] == 3000
+    assert [i["inf_id"] for i in chain["inferences"]] == ["I1"]
+    assert [o["obs_id"] for o in chain["inferences"][0]["premises"]] == ["O1", "O2"]
+    assert [s["source_id"] for s in chain["sources"]] == ["S1", "S2"]
+
+    no_trade = da.build_reasoning_chain(_mini_dplan(), "2412")
+    assert no_trade["action"] == "不動" and no_trade["no_trade_reason"] == "調整金額小於淨值 1%"
+    assert da.build_reasoning_chain(_mini_dplan(), "9999") is None
+
+
+# DASH-12: 交易清單：賣出張數為負；不動的持股只在勾選時列出，排在交易之後
+def test_dash12_decision_table():
+    table = da.build_decision_table(_mini_dplan(), UNIVERSE, include_no_trade=False)
+    assert list(table["代號"]) == ["2330"] and table.iloc[0]["張數變化"] == -3
+
+    with_no_trade = da.build_decision_table(_mini_dplan(), UNIVERSE, include_no_trade=True)
+    assert list(with_no_trade["動作"]) == ["出清", "不動"]
+
+
+# DASH-13: 推論的標題句（conclusion）要顯示；模板版 logic 開頭重複的標題句拿掉，舊檔沒有 conclusion 照舊顯示
+def test_dash13_inference_headline_shown_once():
+    headline = "今日加碼 2330 台積電 3 張，權重 18.0% → 19.2%。主要原因：選股評分。"
+    assert da.split_inference_text({"conclusion": headline, "logic": "技術面：均線多頭。"}) == (headline, "技術面：均線多頭。")
+    assert da.split_inference_text({"conclusion": headline, "logic": headline + "選股背景：AI 需求。"}) == (headline, "選股背景：AI 需求。")
+    assert da.split_inference_text({"logic": "舊檔推論"}) == (None, "舊檔推論")

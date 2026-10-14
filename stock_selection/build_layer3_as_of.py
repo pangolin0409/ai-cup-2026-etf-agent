@@ -209,7 +209,7 @@ def build_layer3_selection_as_of(as_of_date: str) -> dict:
     stage1_results = []
     stage1_source_counts: dict[str, int] = {}
     for row in candidates:
-        result = run_stage1_for_stock(row, gemini_client)
+        result = run_stage1_for_stock(row, gemini_client, as_of_date)  # 只讀 as_of_date 以前發布的法說會
         stage1_results.append(result)
         stage1_source_counts[result["source"]] = stage1_source_counts.get(result["source"], 0) + 1
         print(f"  {row['code']} {row['name']}：{result['source']}")

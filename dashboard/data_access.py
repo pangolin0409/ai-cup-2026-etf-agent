@@ -29,8 +29,21 @@ MODE_PRACTICE = "練習"
 MODE_SUBDIRS = {MODE_OFFICIAL: None, MODE_PRACTICE: "test"}  # 練習＝TEST_MODE 的子目錄
 
 SHARES_PER_LOT = 1000
-# 結算要等盤後定價交易（14:00–14:30）結束、交易所公布當日資料之後
+# 練習：自己模擬結算，要等盤後定價交易（14:00–14:30）結束、交易所公布當日資料之後
 SETTLEMENT_EARLIEST_TIME = time(14, 30)
+# 正式：主辦方資料包大約 19:00 產生（規格書範例 generated_at 18:58）
+DATAPACK_EARLIEST_TIME = time(19, 0)
+
+ORDER_OUTCOME_LABELS = {"executed": "已成交", "voided": "整批作廢", "none": "未繳交", "unknown": "尚未判定"}
+VOID_REASON_LABELS = {
+    "insufficient_funds": "資金不足",
+    "oversell": "賣出股數超過持股",
+    "no_price": "委託標的缺當日成交均價",
+    "compliance_fail": "合規檢查未通過（持股檔數／標的池／現金部位／加碼個股權重）",
+    "dplan_reference_chain": "D-Plan 引用鏈不完整",
+    "dplan_decision_coverage": "D-Plan 決策覆蓋不完整",
+    "dplan_round_lot": "委託非整股",
+}
 
 PRICE_SOURCE_SNAPSHOT = "結算快照"
 PRICE_SOURCE_TWSE = "TWSE"
@@ -274,8 +287,35 @@ def load_trackers(paths: ModePaths, mode: str) -> dict:
 # ---------------------------------------------------------------------------
 
 
-def next_action(paths: ModePaths, now: datetime) -> str:
-    """依「最後結算日」與「已寫好的計畫紀錄」提示下一步（晚上寫 D-Plan、隔天收盤後結算）。"""
+def describe_order_outcome(datapack_summary: dict) -> tuple[str, str]:
+    """資料包摘要裡的 prev_day_orders → (等級, 說明)；等級是 success／error／warning／info。"""
+
+    orders = datapack_summary.get("prev_day_orders") or {}
+    outcome = orders.get("outcome")
+    label = ORDER_OUTCOME_LABELS.get(outcome, outcome or "未知")
+    if outcome == "voided":
+        reasons = "、".join(VOID_REASON_LABELS.get(r, r) for r in orders.get("void_reasons") or [])
+        return "error", f"這天的委託{label}：{reasons}"
+    if outcome == "none":
+        return "warning", f"這天{label}，沒有任何委託"
+    if outcome == "executed":
+        excluded = orders.get("excluded_codes") or []
+        suffix = f"；未成交（缺成交均價）：{'、'.join(excluded)}" if excluded else ""
+        return "success", f"這天的委託{label}{suffix}"
+    return "info", f"委託結果：{label}"
+
+
+def settle_command(mode: str, date: str) -> str:
+    if mode == MODE_PRACTICE:
+        return f"TEST_MODE=true python settle.py --date {date}"
+    return "下載資料包後：python settle.py --datapack <檔案>"
+
+
+def next_action(paths: ModePaths, now: datetime, mode: str = MODE_OFFICIAL) -> str:
+    """依「最後結算日」與「已寫好的計畫紀錄」提示下一步（晚上寫 D-Plan、隔天收盤後結算）。
+
+    正式模式的結算是匯入主辦方資料包（約 19:00 產生），練習模式是自己模擬（14:30 後）。
+    """
 
     portfolio = _read_json(paths.data_dir / "current_portfolio.json") or {}
     settled_through = portfolio.get("date") or ""
@@ -288,9 +328,10 @@ def next_action(paths: ModePaths, now: datetime) -> str:
 
     if unsettled:
         target = unsettled[0]
-        if target == today and now.time() < SETTLEMENT_EARLIEST_TIME:
-            return f"{target} 的 D-Plan 已寫好，等今天 {SETTLEMENT_EARLIEST_TIME:%H:%M} 後結算：python settle.py --date {target}"
-        return f"待結算：python settle.py --date {target}"
+        earliest = SETTLEMENT_EARLIEST_TIME if mode == MODE_PRACTICE else DATAPACK_EARLIEST_TIME
+        if target == today and now.time() < earliest:
+            return f"{target} 的 D-Plan 已寫好，等今天 {earliest:%H:%M} 後結算：{settle_command(mode, target)}"
+        return f"待結算 {target}：{settle_command(mode, target)}"
 
     if not settled_through:
         target = today if is_trading_day(today) and now.time() < time(9, 0) else next_trading_day(today)
@@ -300,4 +341,103 @@ def next_action(paths: ModePaths, now: datetime) -> str:
         return f"{target} 的 D-Plan 已寫好，等 {target} 收盤後結算。"
     if settled_through and settled_through != previous_trading_day(target):
         return f"持倉只結算到 {settled_through}，中間有交易日沒結算，請先確認帳本。"
-    return f"下一步：寫 {target} 的 D-Plan：python main.py --date {target}"
+    prefix = "TEST_MODE=true " if mode == MODE_PRACTICE else ""
+    return f"下一步：寫 {target} 的 D-Plan：{prefix}python main.py --date {target}"
+
+
+# ---------------------------------------------------------------------------
+# 交易理由：順著 D-Plan 的引用鏈（委託 → 決策 → 推論 → 事實 → 來源）往回讀
+# ---------------------------------------------------------------------------
+
+ACTION_LABELS = {"BUY": "新買", "ADD": "加碼", "TRIM": "減碼", "SELL_ALL": "出清"}
+NO_TRADE_LABEL = "不動"
+DECISION_TABLE_COLUMNS = ["代號", "名稱", "動作", "張數變化", "目標權重"]
+
+
+def build_decision_table(dplan: dict, universe: dict, include_no_trade: bool) -> pd.DataFrame:
+    """當天的交易清單（依動作分組：出清、減碼、加碼、新買），可選擇附上不動的持股。"""
+
+    order_by_decision = {order["decision_ref"]: order for order in dplan["orders"]}
+    rows = []
+    for decision in dplan["decisions"]:
+        order = order_by_decision.get(decision["decision_id"])
+        lots = 0 if order is None else order["shares"] / SHARES_PER_LOT * (1 if order["side"] == "BUY" else -1)
+        rows.append(
+            {
+                "代號": decision["ticker"],
+                "名稱": universe.get(decision["ticker"], {}).get("name", ""),
+                "動作": ACTION_LABELS.get(decision["action"], decision["action"]),
+                "張數變化": lots,
+                "目標權重": decision["target_weight"],
+            }
+        )
+    if include_no_trade:
+        for item in dplan["no_trade_decisions"]:
+            rows.append(
+                {
+                    "代號": item["ticker"],
+                    "名稱": universe.get(item["ticker"], {}).get("name", ""),
+                    "動作": NO_TRADE_LABEL,
+                    "張數變化": 0,
+                    "目標權重": None,
+                }
+            )
+    action_order = {label: i for i, label in enumerate(["出清", "減碼", "加碼", "新買", NO_TRADE_LABEL])}
+    table = pd.DataFrame(rows, columns=DECISION_TABLE_COLUMNS)
+    if table.empty:
+        return table
+    table["_order"] = table["動作"].map(action_order)
+    return table.sort_values(["_order", "代號"]).drop(columns="_order").reset_index(drop=True)
+
+
+def split_inference_text(inference: dict) -> tuple[str | None, str]:
+    """(標題句, 說明)。2026-10-14 起標題句（今日做什麼、主要原因）放在 conclusion，logic 是 LLM 寫的說明；
+    LLM 沒通過、退回模板時 logic 開頭就是標題句，拿掉避免重複顯示。舊檔沒有 conclusion 就整段當說明。"""
+
+    conclusion = inference.get("conclusion")
+    logic = inference.get("logic", "")
+    if conclusion and logic.startswith(conclusion):
+        logic = logic[len(conclusion):]
+    return conclusion, logic
+
+
+def build_reasoning_chain(dplan: dict, ticker: str) -> dict | None:
+    """某檔股票當天的完整理由：決策（或不動）→ 推論 → 依據的事實 → 資料來源。
+
+    Returns:
+        {"action", "decision", "order", "no_trade_reason", "inferences": [...], "sources": [...]}，
+        這檔不在當天 D-Plan 裡回傳 None。來源去重、依 source_id 排序。
+    """
+
+    observations = {o["obs_id"]: o for o in dplan["observations"]}
+    sources = {s["source_id"]: s for s in dplan["sources"]}
+    inferences = {i["inf_id"]: i for i in dplan["inferences"]}
+
+    decision = next((d for d in dplan["decisions"] if d["ticker"] == ticker), None)
+    no_trade = next((n for n in dplan["no_trade_decisions"] if n["ticker"] == ticker), None)
+    if decision is None and no_trade is None:
+        return None
+
+    inference_refs = decision["inference_refs"] if decision else no_trade["reason_refs"]
+    chain_inferences = []
+    used_source_ids: set[str] = set()
+    for inf_id in inference_refs:
+        inference = inferences.get(inf_id)
+        if inference is None:
+            continue
+        premises = [observations[obs_id] for obs_id in inference["premise_refs"] if obs_id in observations]
+        for observation in premises:
+            used_source_ids.update(observation["source_ref"])
+        chain_inferences.append({**inference, "premises": premises})
+
+    order = None
+    if decision:
+        order = next((o for o in dplan["orders"] if o["decision_ref"] == decision["decision_id"]), None)
+    return {
+        "action": ACTION_LABELS.get(decision["action"], decision["action"]) if decision else NO_TRADE_LABEL,
+        "decision": decision,
+        "order": order,
+        "no_trade_reason": no_trade.get("reason") if no_trade else None,
+        "inferences": chain_inferences,
+        "sources": [sources[s] for s in sorted(used_source_ids, key=lambda sid: int(sid[1:])) if s in sources],
+    }

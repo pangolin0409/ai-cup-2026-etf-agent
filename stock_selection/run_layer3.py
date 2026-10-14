@@ -35,6 +35,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from layer3_cutoff import compute_target_count, select_final_holdings  # noqa: E402
 from layer3_stage1 import run_stage1_for_stock  # noqa: E402
+from layer3_plain_summary import build_plain_summaries, save_plain_summaries  # noqa: E402
 from layer3_stage2 import run_stage2  # noqa: E402
 from config import settings  # noqa: E402
 from utils.gemini_client import GeminiClient  # noqa: E402
@@ -140,6 +141,11 @@ def run() -> None:
         json.dumps(stage1_results, ensure_ascii=False, indent=2), encoding="utf-8"
     )
     print(f"Stage1 完成，來源統計：{stage1_source_counts}")
+
+    # Stage1 研判改寫成白話，存起來給每天的 D-Plan 推論用（見 layer3_plain_summary.py）
+    plain_summaries = build_plain_summaries(stage1_results, gemini_client)
+    save_plain_summaries(plain_summaries)
+    print(f"白話總結完成：{len(plain_summaries)} 檔")
 
     print("Stage2：跨股票排序...")
     stage2_result = run_stage2(stage1_results, layer2_rows_by_code, gemini_client)

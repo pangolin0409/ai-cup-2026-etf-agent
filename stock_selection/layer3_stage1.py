@@ -9,6 +9,7 @@ Stage2，這裡只負責「把量化分數看不到的脈絡整理清楚」。
 """
 
 import re
+from datetime import date as date_cls, timedelta
 import sys
 from functools import lru_cache
 from pathlib import Path
@@ -27,7 +28,9 @@ STAGE1_PROMPT_PATH = STOCK_SELECTION_DIR / "prompts" / "layer3_stage1.txt"
 
 # 法說文本檔名格式：{4碼代碼}_{名稱}_{YYYY-MM-DD}.txt，用來排除資料夾裡
 # 那份總經展望報告（20260921_玉山銀行_...）誤判成某檔股票的法說會。
-_EARNINGS_CALL_FILENAME_PATTERN = re.compile(r"^\d{4}_.+_\d{4}-\d{2}-\d{2}\.txt$")
+_EARNINGS_CALL_FILENAME_PATTERN = re.compile(r"^\d{4}_.+_(\d{4}-\d{2}-\d{2})\.txt$")
+# 法說會距離判斷日超過這麼多天就不採用（2026-10-14 使用者決定：超過一年的展望對現在幫助不大、可能誤導）
+EARNINGS_CALL_MAX_AGE_DAYS = 365
 
 
 @lru_cache(maxsize=1)
@@ -37,13 +40,22 @@ def load_macro_context() -> str:
     return MACRO_CONTEXT_PATH.read_text(encoding="utf-8")
 
 
-def find_earnings_call_memo(code: str) -> Path | None:
-    """在法說文本資料夾裡找這檔股票的法說會摘要檔，找不到回傳 None。"""
+def find_earnings_call_memo(code: str, as_of_date: str | None = None) -> Path | None:
+    """這檔股票最新一份法說會文本；給 as_of_date 時只看那天（含）以前的，找不到回傳 None。
 
+    【2026-10-14 修正】原本回傳 glob 找到的第一個檔案：同一檔有多份（例如陽明 3/25、9/22）時
+    讀到哪份看檔案系統排序，不一定是最新。as_of_date 給「假裝站在某天」的重建用
+    （build_layer3_as_of.py），避免讀到那天之後才發布的法說會（偷看未來）。
+    """
+
+    reference_date = date_cls.fromisoformat(as_of_date) if as_of_date else date_cls.today()
+    oldest_allowed = (reference_date - timedelta(days=EARNINGS_CALL_MAX_AGE_DAYS)).isoformat()
+    dated_paths = []
     for path in EARNINGS_CALL_DIR.glob(f"{code}_*.txt"):
-        if _EARNINGS_CALL_FILENAME_PATTERN.match(path.name):
-            return path
-    return None
+        match = _EARNINGS_CALL_FILENAME_PATTERN.match(path.name)
+        if match and oldest_allowed <= match.group(1) <= reference_date.isoformat():
+            dated_paths.append((match.group(1), path))
+    return max(dated_paths)[1] if dated_paths else None
 
 
 def _format_momentum_block(row: dict) -> str:
@@ -122,10 +134,10 @@ def build_candidate_flags_block(sector_main: str) -> str:
     )
 
 
-def build_earnings_call_block(code: str) -> tuple[str, Path | None]:
+def build_earnings_call_block(code: str, as_of_date: str | None = None) -> tuple[str, Path | None]:
     """回傳 (法說會區塊文字, 檔案路徑或None)。查無資料時明確要求AI不要臆測。"""
 
-    memo_path = find_earnings_call_memo(code)
+    memo_path = find_earnings_call_memo(code, as_of_date)
     if memo_path is None:
         return (
             "【法說會重點摘要】\n"
@@ -138,14 +150,14 @@ def build_earnings_call_block(code: str) -> tuple[str, Path | None]:
     return f"【法說會重點摘要】（來源檔案：{memo_path.name}）\n{memo_text}", memo_path
 
 
-def build_stage1_prompt(row: dict) -> str:
+def build_stage1_prompt(row: dict, as_of_date: str | None = None) -> str:
     """組出送給 Gemini 的完整 Stage1 prompt：base prompt + 這檔股票的真實資料。"""
 
     base_prompt = load_prompt_text(str(STAGE1_PROMPT_PATH))
     macro_context = load_macro_context()
     stock_facts_block = build_stock_facts_block(row)
     candidate_flags_block = build_candidate_flags_block(row["sector_main"])
-    earnings_call_block, _ = build_earnings_call_block(row["code"])
+    earnings_call_block, _ = build_earnings_call_block(row["code"], as_of_date)
 
     return (
         f"{base_prompt}\n\n"
@@ -193,7 +205,7 @@ def build_stage1_fallback(row: dict) -> dict:
     }
 
 
-def run_stage1_for_stock(row: dict, gemini_client: GeminiClient) -> dict:
+def run_stage1_for_stock(row: dict, gemini_client: GeminiClient, as_of_date: str | None = None) -> dict:
     """對單一股票跑完整 Stage1：組 prompt → 呼叫 LLM（含格式糾正重試）→ 保底。
 
     Returns:
@@ -201,9 +213,11 @@ def run_stage1_for_stock(row: dict, gemini_client: GeminiClient) -> dict:
         方便追蹤這筆結果是不是真的經過 AI 判斷。
     """
 
-    prompt = build_stage1_prompt(row)
+    prompt = build_stage1_prompt(row, as_of_date)
+    memo_path = find_earnings_call_memo(row["code"], as_of_date)
     fallback_fn = lambda: build_stage1_fallback(row)  # noqa: E731
     schema_validator = lambda result: validate_stage1_output(result, row["code"])  # noqa: E731
 
     result, source = gemini_client.call_with_guardrail(prompt, schema_validator, fallback_fn)
-    return {**result, "source": source}
+    # 記下實際讀的是哪份法說會文本，白話改寫與 D-Plan 引用時對應同一份（不會引用到更新的版本）
+    return {**result, "source": source, "earnings_call_file": memo_path.name if memo_path else None}

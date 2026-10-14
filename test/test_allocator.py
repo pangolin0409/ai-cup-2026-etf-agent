@@ -769,3 +769,20 @@ def test_build_allocation_plan_records_actual_weight_and_reason_for_held_stock()
     assert item["final_allocation"] == 0.05  # 5 萬股×100 元÷1 億，不是沒執行的 5.4%
     assert "容忍區間" in item["reasoning"]
     assert summary["no_trade_band_codes"] == ["A"]
+
+
+# --- 2026-10-14：AllocationTrace 記錄每一步調整的原因（D-Plan 推論據此說明交易原因） ---
+
+
+def test_allocation_trace_records_each_step_and_ignores_noise():
+    from agents.allocator import AllocationTrace
+
+    trace = AllocationTrace()
+    trace.record("selection_score", {"A": 0.05, "B": 0.03})
+    trace.record("risk_off", {"A": 0.025, "B": 0.03 + 0.0001})  # B 變動 0.01%，低於門檻不記
+
+    assert trace.adjustments["A"] == [
+        {"reason": "selection_score", "delta": 0.05},
+        {"reason": "risk_off", "delta": -0.025},
+    ]
+    assert trace.adjustments["B"] == [{"reason": "selection_score", "delta": 0.03}]

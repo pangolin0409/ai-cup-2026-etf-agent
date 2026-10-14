@@ -231,3 +231,133 @@ D-Plan 驗證失敗時仍會留下計畫紀錄（委託為空），結算後持�
 - **練習**：`TEST_MODE=true` 跑同一套 `settle.py` → `main.py`，資料在 `data/test`（含 9/21–10/8 原雙軌 A 組的持倉，可在儀表板「練習」模式查看）。舊的 9/8–9/21 練習資料封存在 `data/test_archive_0921`。
 - `run_shadow_b.py`：B 組跳過 Layer3、只用 Layer2 排序，和正式持倉每天平行對照。透過 `run_pipeline()` 的 `selector_agent` 注入選股來源，Strategist 以後的流程完全相同；回放的是已收盤的日子，傳 `settle_immediately=True` 當場結算。
 - `run_dual_track.py`（乾淨雙軌）已於 2026-10-12 退役。
+
+---
+
+## 5. D-Plan 的組成：每段內容從哪裡產生、又被誰讀取
+
+> 依 2026-10-14 的程式碼整理。由上往下讀：原始資料 → 處理的組件 → 寫進 D-Plan 的哪一段 → 誰會讀它。
+
+```mermaid
+flowchart TB
+    subgraph SRC["① 原始資料"]
+        direction LR
+        subgraph WEEKLY_SRC["每週（選股用）"]
+            ESUN["玉山 2026Q4 展望報告"]
+            FUGLE["富果法說會文字稿<br/>fetch_earnings_calls.py"]
+        end
+        subgraph DAILY_SRC["每天（交易用）"]
+            YF["yfinance<br/>個股 K 線、0050"]
+            EXCH["TWSE／TPEx<br/>前日收盤價"]
+            SOXDATA["yfinance<br/>^SOX 費半指數"]
+            ETFDATA["Fundmeow<br/>主動型 ETF 持股"]
+            L2CSV["Layer2 多因子評分<br/>layer2_candidates.csv"]
+        end
+    end
+
+    subgraph PROC["② 處理的組件"]
+        L3["Layer1 → Layer2 → Layer3<br/>每週選股（Layer3 用 LLM 判斷）"]
+        PLAIN["layer3_plain_summary<br/>白話改寫（LLM＋防編造檢查）→ 存檔"]
+        MD["market_data<br/>技術指標、前日收盤價"]
+        MACRO["macro_risk_signals<br/>半導體防禦模式"]
+        subgraph GRAPH["LangGraph 每日流程"]
+            direction LR
+            SEL["Selector<br/>選股名單"] --> STR["Strategist<br/>買賣訊號＋理由（LLM）"]
+            STR --> ALC["Allocator<br/>股數＋調整原因紀錄"]
+            ALC --> RISK["Risk Checker"] --> COMP["Compliance Checker"]
+        end
+    end
+
+    ESUN --> L3
+    FUGLE --> L3
+    L3 --> PLAIN
+    L3 -->|選股名單| SEL
+    YF --> MD
+    EXCH --> MD
+    MD --> GRAPH
+    SOXDATA --> MACRO
+    MACRO -->|防禦輪動| ALC
+    L2CSV -->|基礎權重| ALC
+
+    subgraph DPLAN["③ dplan_writer.py 組成 D-Plan"]
+        S_SOURCES["sources<br/>所有原始資料的出處"]
+        S_OBS["observations<br/>事實：大盤、SOX、每檔指標與前日收盤價、法說會重點"]
+        S_MV["market_view<br/>大盤研判＋淨買賣方向、現金區間"]
+        BB[("事實黑板（每檔一份）<br/>今日動作、選股背景、<br/>技術指標、風險訊號、衝突")]
+        NARR["LLM 寫手 → 規則檢查 → LLM 審查員<br/>不過就帶原因重寫，最多 2 次<br/>（utils/inference_narrator.py，各檔平行）"]
+        subgraph S_INF["inferences 推論"]
+            INF_HEAD["conclusion：今日加碼／減碼…主要原因（程式組）"]
+            INF_LOGIC["logic：選股背景＋技術面"]
+            INF_CE["counter_evidence：反方訊號與衝突調解"]
+        end
+        S_DEC["decisions／no_trade_decisions<br/>動作、目標權重（官方公式反推）"]
+        S_ORD["orders<br/>委託股數"]
+        S_META["agent_metadata<br/>模型、時間、程式碼版本"]
+    end
+
+    ESUN -.->|出處| S_SOURCES
+    FUGLE -.->|出處| S_SOURCES
+    YF -.->|出處| S_SOURCES
+    EXCH -.->|出處| S_SOURCES
+    SOXDATA -.->|出處| S_SOURCES
+    ETFDATA -.->|出處| S_SOURCES
+    L2CSV -.->|出處| S_SOURCES
+
+    MD --> S_OBS
+    MACRO --> S_OBS
+    PLAIN -->|法說會重點| S_OBS
+    L2CSV --> S_OBS
+    ETFDATA -->|擁擠度| S_OBS
+
+    MD -->|0050 漲跌| S_MV
+    MACRO --> S_MV
+    ALC -->|配置結果| S_MV
+
+    ALC -->|調整原因紀錄| INF_HEAD
+    STR -->|賣出訊號、停損| INF_HEAD
+    ALC -->|今日動作（最高事實）| BB
+    STR -->|訊號方向、信心度（不含原文）| BB
+    MD -->|技術指標| BB
+    PLAIN -->|白話總結、風險提醒| BB
+    ETFDATA -->|擁擠度| BB
+    BB --> NARR
+    NARR -->|通過| INF_LOGIC
+    NARR -->|通過| INF_CE
+
+    ALC --> S_DEC
+    ALC --> S_ORD
+
+    VALID{"validate_dplan<br/>schema v4.3、引用鏈、持股覆蓋、<br/>官方公式、超賣（資料包庫存）、合規"}
+    DPLAN --> VALID
+    FILE[("reports/D-Plan_團隊_日期.json")]
+    VALID -->|通過才寫檔| FILE
+
+    subgraph USE["④ 誰會讀 D-Plan"]
+        ORG["主辦方<br/>收件檢核、抽檢推論"]
+        SETTLE["計畫紀錄 → settle.py<br/>照實際委託結算"]
+        DASH["儀表板「交易決策」分頁<br/>顯示理由鏈"]
+        TRACK["繳交進度統計"]
+    end
+    FILE --> ORG
+    FILE --> SETTLE
+    FILE --> DASH
+    FILE --> TRACK
+```
+
+### D-Plan 裡的文字欄位，分別由誰產生
+
+| D-Plan 裡的文字 | 由誰產生 | 是不是 LLM 寫的 | 什麼時候產生 |
+|---|---|---|---|
+| 推論 conclusion（今日加碼…主要原因…） | `dplan_writer`，讀 Allocator 的調整紀錄（`AllocationTrace`） | 否，程式組句（全是事實） | 每天 |
+| 推論 logic（選股背景＋技術面） | `inference_narrator` 依事實黑板撰寫 | 是（規則檢查＋LLM 審查） | 每天 |
+| 推論 counter_evidence（反方訊號與衝突調解） | 同上 | 是（同上） | 每天 |
+| 大盤研判（market_view 的 logic、counter_evidence） | `market_view_narrator` 依大盤黑板撰寫；regime／stance／posture 由程式決定 | 是（規則檢查＋LLM 審查，不過退回模板） | 每天 |
+| observations 的事實 | `dplan_writer`，讀 market_data、Layer2、法說會重點 | 否（法說會重點是 Layer3 從原文擷取） | 每天 |
+
+推論的 logic / counter_evidence 由 LLM 寫手根據「事實黑板」撰寫：黑板只收結構化事實（今日動作、
+權重、技術指標數值與條件是否成立、Strategist 訊號方向、Layer3 白話總結、擁擠度、SOX），上游的原文
+不進來；「今日動作」是不可推翻的最高事實，技術訊號方向跟它不同時，黑板會標出衝突，要求寫在反方訊號裡調解。
+寫完先過規則檢查（「今日＋動詞」不能違背動作、數字只能照抄黑板、不能有內部用語），再交 LLM 審查員
+比對（只回 YES／NO: 原因）；不過就帶原因重寫，最多 2 次，仍不過的那檔退回程式模板
+（標題句＋Layer3 白話總結，反方訊號留空；2026-10-14 起不再拼 Strategist 原文，原本 33 條程式用語替換規則與門檻版反方訊號已刪除）。每檔用了哪一版記在
+`logs/inference_narration_日期.json`。`validate_dplan` 寫檔前再查一次 conclusion 的方向跟 decisions 一致。

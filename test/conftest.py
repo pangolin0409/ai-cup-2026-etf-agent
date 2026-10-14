@@ -58,3 +58,16 @@ def make_indicators(
         "recent_3day_change_pct": recent_3day_change_pct,
         "average_price": average_price if average_price is not None else close,
     }
+
+
+import pytest  # noqa: E402
+
+from config import settings  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _disable_llm_inference(monkeypatch):
+    """測試一律不打真的 LLM 寫 D-Plan 推論（.env 有金鑰時 build_dplan 預設會用）；
+    要測 LLM 路徑就直接傳假的 narrator 進 build_dplan / build_inferences。"""
+
+    monkeypatch.setattr(settings, "ENABLE_LLM_INFERENCE", False)
