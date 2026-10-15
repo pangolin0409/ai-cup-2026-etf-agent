@@ -16,3 +16,4 @@ ADR 只記錄**重要的架構改變**（系統結構、資料流、主要元件
 | [0008](0008-practice-and-competition-mode-isolation.md) | 練習模式與正式模式隔離 | Accepted | 2026-10-13 | 環境變數切換整組目錄、追蹤器忽略開賽前紀錄、繳交統計只看真實目錄、練習固定用 9/21 名單 |
 | [0009](0009-exchange-data-as-price-authority.md) | 價格與交易日以交易日曆及交易所為權威 | Accepted | 2026-10-12～10-15 | 前一交易日由交易日曆決定，前日收盤價、均價、缺 K 棒以證交所／櫃買中心為準，查不到就報錯不充數 |
 | [0010](0010-dplan-narration-blackboard.md) | D-Plan 文字改為事實黑板＋LLM 寫手＋雙層檢查 | Accepted（子決定 b 為 Proposed） | 2026-10-14 | 程式定事實與動作，LLM 依黑板撰寫，經規則檢查與 LLM 審查員把關，不過帶原因重寫、仍不過退回模板 |
+| [0011](0011-nightly-run-event-log.md) | 每晚作業的異常統一寫進事件檔，程式寫、skill 讀 | Accepted | 2026-10-15 | settle.py 與 main.py 把要人注意的事當下追加到 `logs/events/{作業日}.jsonl`（RUN_START／END、四級嚴重度），/daily-run 只讀這個檔 |

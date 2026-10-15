@@ -89,6 +89,8 @@ _ACTIVE_SUBDIR = "shadow_b" if SHADOW_B_MODE else ("test" if TEST_MODE else None
 _DATA_DIR_ACTIVE = (DATA_DIR / _ACTIVE_SUBDIR) if _ACTIVE_SUBDIR else DATA_DIR
 LOGS_DIR = (PROJECT_ROOT / "logs" / _ACTIVE_SUBDIR) if _ACTIVE_SUBDIR else LOGS_DIR
 REPORTS_DIR = (PROJECT_ROOT / "reports" / _ACTIVE_SUBDIR) if _ACTIVE_SUBDIR else REPORTS_DIR
+# 每晚作業的統一異常事件檔 events/{作業日}.jsonl，settle.py 與 main.py 共寫，/daily-run 只讀這裡（#21）
+EVENTS_DIR = LOGS_DIR / "events"
 
 HISTORICAL_RETURN_PATH = DATA_DIR / "historical_return.json"
 CANDIDATE_POOL_PATH = DATA_DIR / "candidate_pool.json"

@@ -25,16 +25,25 @@ from utils.active_share_streak import (
 )
 from utils.holdings_reconciliation import fetch_official_holdings
 from utils.dplan_writer import DPlanValidationError, build_dplan, now_taipei_iso, validate_dplan, write_dplan
-from utils.logger import PipelineLogger
+from utils.logger import PipelineLogger, RunEventLog
 from utils.macro_risk_signals import evaluate_semiconductor_risk_off, load_risk_off_state, save_risk_off_state
 from utils.market_data import MarketDataLoader
 from utils.portfolio_writer import roll_forward_portfolio
+from utils.run_events import (
+    FATAL,
+    STAGE_PREMARKET,
+    WARN,
+    collect_dplan_events,
+    collect_pipeline_events,
+    collect_tracker_events,
+    make_event,
+)
 from utils.settlement import build_plan_record, ensure_portfolio_settled_for_plan, save_plan_record
 from update_active_etf_holdings import update_active_etf_holdings
 from utils.single_stock_overage import load_overage_tracker, save_overage_tracker
 from utils.state_manager import create_initial_state
 from utils.submission_tracker import check_submission_progress
-from utils.trading_calendar import is_market_holiday, is_weekend
+from utils.trading_calendar import is_market_holiday, is_weekend, previous_trading_day
 from utils.warning_tracker import (
     check_warning_progress,
     evaluate_daily_warning,
@@ -89,6 +98,7 @@ def run_pipeline(
     force_rollover: bool = False,
     selector_agent: SelectorAgent | None = None,
     settle_immediately: bool = False,
+    event_log: RunEventLog | None = None,
 ) -> tuple[dict, str, str, str]:
     """執行一次完整 pipeline，回傳 (最終 state, 日誌路徑, 報告書路徑, D-Plan路徑)。
 
@@ -101,6 +111,8 @@ def run_pipeline(
 
     selector_agent：預設 None 時走正式的Layer3流程；軌道二B組（見
     run_shadow_b.py）會傳入注入了 Layer2-only 候選來源的 SelectorAgent。
+
+    event_log：main() 傳入時，把決策流程與 D-Plan 的異常寫進每晚的事件檔（#21）。
     """
 
     run_started_at = now_taipei_iso()
@@ -142,6 +154,8 @@ def run_pipeline(
 
     for error in final_state.get("errors", []):
         logger.log_error("pipeline", error)
+    if event_log is not None:
+        event_log.record_all(collect_pipeline_events(final_state))
 
     final_decision_status = final_state.get("final_decision", {}).get("final_decision", {}).get(
         "status", "UNKNOWN"
@@ -157,8 +171,10 @@ def run_pipeline(
     # （D-Plan 產出失敗不該連累已經算好的持倉回寫）。
     dplan_path = ""
     submitted_dplan = None
+    dplan_validation_error = None
+    narration_log: dict[str, dict] = {}
     try:
-        dplan = build_dplan(final_state, settings.TEAM_ID, run_started_at)
+        dplan = build_dplan(final_state, settings.TEAM_ID, run_started_at, narration_log=narration_log)
         validate_dplan(
             dplan,
             final_state["current_holdings"],
@@ -170,7 +186,10 @@ def run_pipeline(
         dplan_path = str(write_dplan(dplan))
         submitted_dplan = dplan
     except DPlanValidationError as exc:
-        logger.log_error("dplan", str(exc))
+        dplan_validation_error = str(exc)
+        logger.log_error("dplan", dplan_validation_error)
+    if event_log is not None:
+        event_log.record_all(collect_dplan_events(submitted_dplan, dplan_path, dplan_validation_error, narration_log))
 
     if settle_immediately:
         roll_forward_portfolio(final_state, force=force_rollover)
@@ -190,15 +209,33 @@ def run_pipeline(
     return final_state, log_path, str(report_path), dplan_path
 
 
+def work_date_for_plan(plan_date: str) -> str:
+    """寫 T 日 D-Plan 是在 T-1 晚上，跟結算 T-1 同一晚，事件寫進 T-1 的事件檔。"""
+
+    try:
+        return previous_trading_day(plan_date)
+    except ValueError:  # 日期格式錯誤時後面的流程自己會報錯，事件檔先用原字串
+        return plan_date
+
+
 def main() -> int:
     args = parse_args()
+    event_log = RunEventLog(work_date_for_plan(args.date), "main.py")
+    event_log.run_start({"date": args.date, "test_mode": settings.TEST_MODE})
+    exit_code = run_main(args, event_log)
+    event_log.run_end(exit_code)
+    return exit_code
 
+
+def run_main(args: argparse.Namespace, event_log: RunEventLog) -> int:
     if is_weekend(args.date) and not args.allow_non_trading_day:
+        event_log.record(make_event(STAGE_PREMARKET, FATAL, "NOT_TRADING_DAY", f"{args.date} 是週六或週日，不執行"))
         print(f"[main.py] {args.date} 是週六或週日，不是交易日，不執行。", file=sys.stderr)
         print("如果真的要針對這天執行（例如回放歷史情境測試），加上 --allow-non-trading-day。", file=sys.stderr)
         return 1
 
     if is_market_holiday(args.date) and not args.allow_non_trading_day:
+        event_log.record(make_event(STAGE_PREMARKET, FATAL, "NOT_TRADING_DAY", f"{args.date} 是休市日，不執行"))
         print(f"[main.py] {args.date} 是台灣證券交易所休市日（國定假日），不執行。", file=sys.stderr)
         print(
             "如果真的要針對這天執行（例如回放歷史情境測試），加上 --allow-non-trading-day。"
@@ -213,11 +250,17 @@ def main() -> int:
     try:
         update_active_etf_holdings()
     except Exception as exc:  # noqa: BLE001 - 這支只是輔助更新，失敗不能擋住當天主流程
+        event_log.record(
+            make_event(STAGE_PREMARKET, WARN, "ACTIVE_ETF_UPDATE_FAILED", f"主動型ETF持股更新失敗，沿用現有資料：{exc}")
+        )
         print(f"[main.py] 主動型ETF持股更新失敗，沿用現有資料：{exc}", file=sys.stderr)
 
     try:
-        final_state, log_path, report_path, dplan_path = run_pipeline(args.date)
+        final_state, log_path, report_path, dplan_path = run_pipeline(args.date, event_log=event_log)
     except Exception as exc:  # noqa: BLE001 - 入口點統一攔截，避免整個程式無說明地崩潰
+        event_log.record(
+            make_event(STAGE_PREMARKET, FATAL, "PIPELINE_FAILED", f"Pipeline 執行失敗：{exc}", {"exception": type(exc).__name__})
+        )
         print(f"[main.py] Pipeline 執行失敗：{exc}", file=sys.stderr)
         return 1
 
@@ -229,6 +272,12 @@ def main() -> int:
     print(f"D-Plan：{dplan_path or '（未產生，詳見日誌——多半是 TEAM_ID 未設定或驗證沒過）'}")
     if dplan_path and fetch_official_holdings(args.date) is None:
         # 沒有 trade_date＝這天的資料包，賣出上限只能用自己的帳本
+        event_log.record(
+            make_event(
+                STAGE_PREMARKET, WARN, "DATAPACK_NOT_IMPORTED",
+                f"還沒匯入 trade_date={args.date} 的資料包，賣出股數是用自己的帳本檢查的，繳交前請核對庫存",
+            )
+        )
         print("⚠️ 還沒匯入這天的資料包，賣出股數是用自己的帳本檢查的，繳交前請下載資料包核對庫存。")
     settle_hint = f"--date {args.date}" if settings.TEST_MODE else "--datapack <下載的資料包>"
     print(f"T 日收盤後請執行：python settle.py {settle_hint}")
@@ -255,6 +304,9 @@ def main() -> int:
     save_active_share_streak(active_share_streak)
     active_share_progress = check_active_share_streak_progress(active_share_streak)
     print(active_share_progress["summary"])
+    event_log.record_all(
+        collect_tracker_events(submission_progress, check_warning_progress(warning_log), active_share_progress)
+    )
 
     # 這四項是跨天累積的追蹤結果，MetaAgent 產生 decision_report 的當下（run_pipeline
     # 執行期間）還不知道——報告書「## 7. 警告和注意事項」原本

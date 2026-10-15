@@ -271,7 +271,7 @@ def test_intg10_allow_flag_permits_weekend_execution(monkeypatch, tmp_path):
 
     called = {}
 
-    def stub_run_pipeline(date, force_rollover=False):
+    def stub_run_pipeline(date, force_rollover=False, **kwargs):
         called["date"] = date
         return (
             {"final_decision": {"final_decision": {"status": "ACCEPT"}}},
@@ -310,7 +310,7 @@ def test_intg12_allow_flag_permits_holiday_execution(monkeypatch, tmp_path):
 
     called = {}
 
-    def stub_run_pipeline(date, force_rollover=False):
+    def stub_run_pipeline(date, force_rollover=False, **kwargs):
         called["date"] = date
         return (
             {"final_decision": {"final_decision": {"status": "ACCEPT"}}},

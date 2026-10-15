@@ -35,6 +35,7 @@ from utils.datapack import (
     settled_date_of,
     validate_datapack,
 )
+from utils.logger import RunEventLog
 from utils.market_data import MarketDataLoader
 from utils.portfolio_writer import (
     PortfolioAlreadyRolledForwardError,
@@ -42,6 +43,7 @@ from utils.portfolio_writer import (
     settle_positions,
     write_current_portfolio,
 )
+from utils.run_events import FATAL, STAGE_SETTLE, collect_settlement_events, make_event
 from utils.settlement import (
     SUBMITTED_ORDERS,
     SettlementError,
@@ -234,23 +236,48 @@ def print_result(result: dict) -> None:
     print(f"接著寫 D-Plan：python main.py --date {pack['trade_date']}")
 
 
+def work_date_for_settlement(args: argparse.Namespace) -> str:
+    """事件檔的作業日＝這次結算的交易日；正式模式從資料包讀，讀不到就先用今天（失敗事件才有地方寫）。"""
+
+    if not args.datapack:
+        return args.date
+    try:
+        return settled_date_of(load_datapack(args.datapack))
+    except (DataPackError, KeyError, TypeError, ValueError):
+        return date_cls.today().isoformat()
+
+
 def main() -> int:
     args = parse_args()
+    event_log = RunEventLog(work_date_for_settlement(args), "settle.py")
+    event_log.run_start({"date": args.date, "datapack": args.datapack, "test_mode": settings.TEST_MODE})
+    exit_code = run_settle(args, event_log)
+    event_log.run_end(exit_code)
+    return exit_code
+
+
+def run_settle(args: argparse.Namespace, event_log: RunEventLog) -> int:
     try:
         if args.datapack:
             result = settle_official(args.datapack, force=args.force_rollover)
         elif settings.TEST_MODE:
             if not is_trading_day(args.date) and not args.allow_non_trading_day:
+                event_log.record(make_event(STAGE_SETTLE, FATAL, "NOT_TRADING_DAY", f"{args.date} 不是交易日，不結算"))
                 print(f"[settle.py] {args.date} 不是交易日，不結算。", file=sys.stderr)
                 return 1
             result = settle_practice(args.date, force=args.force_rollover)
         else:
+            event_log.record(make_event(STAGE_SETTLE, FATAL, "DATAPACK_REQUIRED", "正式模式沒有給 --datapack，不結算"))
             print("[settle.py] 正式模式請匯入主辦方資料包：python settle.py --datapack <檔案>", file=sys.stderr)
             return 1
     except (SettlementError, PortfolioAlreadyRolledForwardError, DataPackError) as exc:
+        event_log.record(
+            make_event(STAGE_SETTLE, FATAL, "SETTLE_FAILED", f"結算失敗：{exc}", {"exception": type(exc).__name__})
+        )
         print(f"[settle.py] {exc}", file=sys.stderr)
         return 1
 
+    event_log.record_all(collect_settlement_events(result))
     print_result(result)
     return 0
 

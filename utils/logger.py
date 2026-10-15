@@ -75,3 +75,45 @@ class PipelineLogger:
             return {"value": str(output)[:200]}
         keys = list(output.keys())[:max_keys]
         return {k: output[k] for k in keys}
+
+
+class RunEventLog:
+    """每晚作業的統一異常事件檔 logs/events/{作業日}.jsonl（#21）。
+
+    作業日＝當晚結算的交易日 T：settle.py（結算 T）與 main.py（寫 T+1 的 D-Plan）寫同一個檔。
+    每筆事件當下就追加一行，不像 PipelineLogger 等到最後才寫——程式中途失敗也留得下紀錄；
+    有 RUN_START 沒有對應的 RUN_END，就代表那次執行中途掛了。
+    事件內容（stage／severity／code）由 utils/run_events.py 產生。
+    """
+
+    def __init__(self, work_date: str, program: str) -> None:
+        self.work_date = work_date
+        self.program = program
+        self.path = settings.EVENTS_DIR / f"{work_date}.jsonl"
+
+    def record(self, event: dict) -> None:
+        line = {"timestamp": now_iso(), "program": self.program, **event}
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with open(self.path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(line, ensure_ascii=False, default=str) + "\n")
+
+    def record_all(self, events: list[dict]) -> None:
+        for event in events:
+            self.record(event)
+
+    def run_start(self, arguments: dict) -> None:
+        self.record(
+            {"stage": "run", "severity": "info", "code": "RUN_START", "message": f"{self.program} 開始執行", "detail": arguments}
+        )
+
+    def run_end(self, exit_code: int) -> None:
+        succeeded = exit_code == 0
+        self.record(
+            {
+                "stage": "run",
+                "severity": "info" if succeeded else "fatal",
+                "code": "RUN_END",
+                "message": f"{self.program} {'執行完成' if succeeded else '執行失敗'}（exit {exit_code}）",
+                "detail": {"exit_code": exit_code},
+            }
+        )

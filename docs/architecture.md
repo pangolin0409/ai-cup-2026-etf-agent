@@ -56,6 +56,7 @@ flowchart TB
         DPLAN["D-Plan_&lt;team&gt;_&lt;date&gt;.json<br/>（官方 schema v4.3 驗證）"]
         RPT["decision_report_&lt;date&gt;.txt"]
         LOG["每日執行日誌"]
+        EVT["每晚異常事件檔<br/>logs/events/&lt;作業日&gt;.jsonl<br/>（ADR-0011）"]
     end
 
     TWSE & TPEX & YF --> L1
@@ -80,6 +81,8 @@ flowchart TB
     PLAN --> STL
     TWSE & TPEX --> STL
     STL --> PORT
+    PRE & POST & STL --> EVT
+    EVT --> SKILL["/daily-run skill<br/>判斷能不能上傳"]
 
     SUBMIT["人工繳交<br/>（先到後台庫存明細核對賣出股數）"]
     DPLAN --> SUBMIT
@@ -131,6 +134,7 @@ sequenceDiagram
     participant T as 跨日追蹤
 
     U->>M: python main.py --date T
+    Note over M: 事件檔（T-1 的 jsonl）記 RUN_START；之後各步驟的異常當下追加
     M->>M: 週末／休市日檢查（不是交易日就結束）
     M->>ETF: 從 Fundmeow 更新主動型 ETF 持股
     Note right of ETF: 失敗只印警告，沿用舊資料
@@ -158,6 +162,7 @@ sequenceDiagram
     end
     G->>A: Meta Agent（最終決策 + 報告書）
     G-->>M: final_state（每個節點的更新都寫進日誌）
+    M->>M: 事件檔：final_state 翻成事件（0050／SOX 缺資料、合規、最終判定…）
 
     M->>M: 寫 decision_report_{date}.txt
     M->>D: build_dplan(final_state)
@@ -167,10 +172,12 @@ sequenceDiagram
     else 驗證失敗
         D-->>M: DPlanValidationError（只記錄，不寫檔）
     end
+    M->>M: 事件檔：LLM 撰寫結果、D-Plan 寫出或驗證失敗細項
     M->>S: 存計畫紀錄 plan_{date}.json（盤前持倉、繳交的委託；沒寫出 D-Plan＝無委託）
     M->>M: 儲存超限寬限期、risk-off 狀態、日誌
     M->>T: 繳交進度、警告累計、Active Share 連續天數
     T-->>M: 摘要（附加到報告書第 9 節）
+    M->>M: 事件檔：跨日追蹤、RUN_END（中途失敗則只有 PIPELINE_FAILED，END 為 fatal）
     M-->>U: 印出路徑、提醒到後台核對庫存、提醒收盤後結算
 ```
 
@@ -199,6 +206,7 @@ sequenceDiagram
         ST->>PW: settle_positions（照繳交的委託；無均價＝未成交）
         PW-->>ST: 新持倉、現金（依成交扣手續費／證交稅）、淨值（T 收盤價）
         ST->>PW: 寫 current_portfolio.json + portfolio_history/
+        ST->>ST: 事件檔（T 的 jsonl）：作廢、對帳差異、官方違規、結算後現金比例
         ST-->>U: 未成交清單、現金比例、淨值
     end
 ```
@@ -225,6 +233,7 @@ D-Plan 驗證失敗時仍會留下計畫紀錄（委託為空），結算後持�
 | Compliance Checker | `agents/compliance_checker.py` | 否 | 7 項競賽規則 |
 | Meta Agent | `agents/meta_agent.py` | 敘述文字才用 | 最終決策、報告書 |
 | D-Plan writer | `utils/dplan_writer.py` | 否 | 組出引用鏈，以官方 schema 驗證 |
+| 異常事件檔 | `utils/run_events.py`、`utils/logger.py`（`RunEventLog`） | 否 | 把結算、決策流程、D-Plan、跨日追蹤的結果翻成事件，寫進每晚的 jsonl（ADR-0011） |
 
 ### 練習與實驗（不走正式繳交）
 

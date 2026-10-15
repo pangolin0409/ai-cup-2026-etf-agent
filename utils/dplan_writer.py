@@ -1113,9 +1113,13 @@ def build_dplan(
     run_started_at: str,
     narrator: Callable[[dict[str, dict]], dict[str, dict]] | None = None,
     market_narrator: Callable[[dict], dict] | None = None,
+    narration_log: dict[str, dict] | None = None,
 ) -> dict:
     """narrator（個股推論）、market_narrator（大盤研判）不傳就用 build_default_narrators()
-    （依設定決定要不要用 LLM 寫）。"""
+    （依設定決定要不要用 LLM 寫）。
+
+    narration_log：呼叫端傳一個空 dict 進來，會被填入每段文字用了 LLM 還是模板，
+    main.py 拿來寫事件檔（#21）；不傳就只寫 logs/inference_narration_{date}.json。"""
 
     default_narrator, default_market_narrator = (
         build_default_narrators() if narrator is None or market_narrator is None else (None, None)
@@ -1142,7 +1146,8 @@ def build_dplan(
         else None
     )
 
-    narration_log: dict[str, dict] = {}
+    if narration_log is None:
+        narration_log = {}
     all_layer3_summaries = load_plain_summaries()
     layer3_entries = {code: all_layer3_summaries[code] for code in relevant_codes if code in all_layer3_summaries}
 

@@ -3,9 +3,23 @@
 import sys
 from pathlib import Path
 
+import pytest
+
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
+
+
+@pytest.fixture(autouse=True)
+def isolate_run_event_log(tmp_path, monkeypatch):
+    """main.py／settle.py 每次執行都會追加 logs/events/{作業日}.jsonl（#21），
+
+    測試一律改寫到 tmp_path，不然跑一次 pytest 就在真實事件檔裡塞假事件。
+    """
+
+    from config import settings
+
+    monkeypatch.setattr(settings, "EVENTS_DIR", tmp_path / "events")
 
 
 class StubGeminiClient:

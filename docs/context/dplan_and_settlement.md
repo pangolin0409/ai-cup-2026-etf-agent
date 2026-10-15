@@ -4,7 +4,7 @@
 
 **摘要**：每天的工作分兩段。**寫 D-Plan**（T-1 晚上到 T 開盤前）：把每日決策結果組成一份從資料來源一路引用到委託的 D-Plan，文字由 AI 依「事實黑板」撰寫並經兩層檢查，整份通過官方格式與語意驗證才產出，同時留下一份「計畫紀錄」。**結算**（T 收盤後）：正式比賽匯入主辦方資料包、以它為帳本權威；練習時自己模擬結算並產生同格式的模擬資料包，兩者走同一條匯入流程。每晚順序固定：**先結算今天，再寫明天**。
 
-**來源**：`utils/dplan_writer.py`、`utils/inference_narrator.py`、`utils/market_view_narrator.py`、`utils/narration_review.py`、`utils/datapack.py`、`utils/settlement.py`、`utils/portfolio_writer.py`、`main.py`、`settle.py`、`config/settings.py`、`official_doc/D-Plan_撰寫指南_v4.3.md`、`official_doc/DataPack_規格書_v4.3.md`、`docs/architecture.md` §3、§5、GitHub issues #2、#5、#13、#14。
+**來源**：`utils/dplan_writer.py`、`utils/inference_narrator.py`、`utils/market_view_narrator.py`、`utils/narration_review.py`、`utils/datapack.py`、`utils/settlement.py`、`utils/run_events.py`、`utils/portfolio_writer.py`、`main.py`、`settle.py`、`config/settings.py`、`official_doc/D-Plan_撰寫指南_v4.3.md`、`official_doc/DataPack_規格書_v4.3.md`、`docs/architecture.md` §3、§5、GitHub issues #2、#5、#13、#14。
 
 ---
 
@@ -75,7 +75,24 @@ flowchart LR
 - 第一天（10/27 清晨）的資料包沒有前一日、全現金，匯入後直接成為期初帳本，不用手動重設持倉。
 - 10/13 練習驗證：重跑 11 筆委託，現金與淨值差 0.00。
 
-## 6. 練習模式與正式模式
+## 6. 每晚異常事件檔（#21，10/15 起）
+
+settle.py 與 main.py 把「要人注意的事」寫進同一個檔 `logs/events/{作業日}.jsonl`（練習模式在 `logs/test/events/`），/daily-run 只讀這個檔判斷能不能上傳。
+
+- **作業日＝當晚結算的交易日 T**：settle.py 結算 T、main.py 寫 T+1 的 D-Plan，都寫進 T 的檔。
+- **當下追加**：每筆事件發生就寫一行，不等到最後；兩支程式都記 `RUN_START`／`RUN_END`，**有 START 沒有 END＝中途掛了**。
+- **每行欄位**：`timestamp`、`program`、`stage`（settle／premarket／pipeline／dplan／tracker）、`severity`、`code`、`message`、`detail`。
+
+| severity | 意思 | 例 |
+|---|---|---|
+| info | 正常摘要 | `SETTLEMENT_SUMMARY`、`FINAL_DECISION`（ACCEPT）、`DPLAN_WRITTEN` |
+| warn | 上傳前看一眼 | `INDEX_0050_MISSING`、`SOX_MISSING`、`PIPELINE_ERROR`（個股缺 K 棒等）、`NARRATION_FALLBACK`、`SINGLE_STOCK_OVERAGE_GRACE` |
+| error | 上傳前一定要處理或確認 | `COMPLIANCE_FAIL`、`PREV_ORDERS_VOIDED`、`OFFICIAL_VIOLATION`、`CASH_RATIO_ABOVE_LIMIT`、`ACTIVE_SHARE_STREAK`（連續 ≥1 天） |
+| fatal | 今晚沒有 D-Plan 可上傳 | `DPLAN_VALIDATION_FAILED`、`PIPELINE_FAILED`、`SETTLE_FAILED`、`NOT_TRADING_DAY` |
+
+事件由 `utils/run_events.py`（純函數）產生、`utils/logger.py` 的 `RunEventLog` 寫檔；原本的 daily_log、inference_narration 檔不變，細節仍在那裡。官方 `compliance.incidents` 是累計清單，只列結算日當天新增的。
+
+## 7. 練習模式與正式模式
 
 | 項目 | 練習（TEST_MODE） | 正式 |
 |---|---|---|
