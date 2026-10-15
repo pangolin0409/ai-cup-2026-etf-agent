@@ -43,13 +43,17 @@ def make_event(stage: str, severity: str, code: str, message: str, detail: dict 
 # ---------- 結算（settle.py） ----------
 
 
-def collect_settlement_events(result: dict) -> list[dict]:
-    """settle.py 的 import_datapack() 結果 → 事件。"""
+def collect_settlement_events(result: dict, own_warning_count: int | None = None) -> list[dict]:
+    """settle.py 的 import_datapack() 結果 → 事件。
+
+    own_warning_count：自己 warning_log 記的正賽警告天數；給了就跟官方違規天數對帳。
+    """
 
     snapshot, pack = result["snapshot"], result["pack"]
     events = [_settlement_summary_event(snapshot, pack)]
     events += _previous_orders_events(pack)
     events += _official_compliance_events(pack)
+    events += _warning_count_mismatch_events(pack, own_warning_count)
     events += _cash_ratio_after_settlement_events(snapshot)
 
     if pack.get("missing"):
@@ -110,7 +114,12 @@ def _previous_orders_events(pack: dict) -> list[dict]:
         return [make_event(STAGE_SETTLE, ERROR, "PREV_ORDERS_NONE", "前一交易日沒有繳交（沒有委託）")]
     if outcome == OUTCOME_UNKNOWN:
         # 程式目前照「已成交」繼續結算，結果不一定對，要人確認
-        return [make_event(STAGE_SETTLE, WARN, "PREV_ORDERS_UNKNOWN", "前一交易日委託結果尚未判定，結算照已成交處理，請確認")]
+        return [
+            make_event(
+                STAGE_SETTLE, WARN, "PREV_ORDERS_UNKNOWN",
+                "前一交易日委託結果尚未判定：股數、現金照資料包；跟模擬對不上的檔位，成本價與持有天數沿用盤前紀錄，請到後台確認是否成交",
+            )
+        ]
     excluded = orders.get("excluded_codes") or []
     if excluded:
         return [
@@ -146,6 +155,26 @@ def _official_compliance_events(pack: dict) -> list[dict]:
             )
         )
     return events
+
+
+def _warning_count_mismatch_events(pack: dict, own_warning_count: int | None) -> list[dict]:
+    """官方違規天數是取消資格的依據；自己的 warning_log 只看得到盤前合規檢查與有沒有交，
+    看不到超賣、引用鏈斷裂這類主辦方事後判定的違規，兩邊不一致時以官方為準。
+    練習的模擬資料包是從 warning_log 產生的，跟自己比沒有意義，跳過。"""
+
+    if own_warning_count is None or "_NOTE" in pack:
+        return []
+    official_violations = pack["compliance"].get("violations", 0)
+    if official_violations == own_warning_count:
+        return []
+    return [
+        make_event(
+            STAGE_SETTLE, ERROR, "WARNING_COUNT_MISMATCH",
+            f"官方違規 {official_violations} 天，自己的警告紀錄 {own_warning_count} 天，不一致（取消資格以官方為準，"
+            f"累積 {settings.MAX_WARNING_STRIKES} 次退賽）",
+            {"official_violations": official_violations, "own_warning_count": own_warning_count},
+        )
+    ]
 
 
 def _cash_ratio_after_settlement_events(snapshot: dict) -> list[dict]:

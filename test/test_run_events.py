@@ -264,3 +264,24 @@ def test_evnt14_main_pipeline_crash_is_logged_under_previous_trading_day(monkeyp
     assert _codes(events) == ["RUN_START", "PIPELINE_FAILED", "RUN_END"]
     assert _by_code(events, "PIPELINE_FAILED")["detail"]["exception"] == "SettlementError"
     assert events[-1]["severity"] == "fatal"
+
+
+# EVNT-15: ★ 官方違規天數跟自己的警告紀錄不一致＝error（取消資格以官方為準；
+# 自己的紀錄看不到超賣、引用鏈斷裂這類事後判定，#21）
+def test_evnt15_official_and_own_warning_count_mismatch_is_error():
+    result = _settlement_result()  # 官方 violations=1
+    result["pack"].pop("_NOTE", None)
+
+    mismatch = collect_settlement_events(result, own_warning_count=0)
+    event = _by_code(mismatch, "WARNING_COUNT_MISMATCH")
+    assert event["severity"] == "error"
+    assert event["detail"] == {"official_violations": 1, "own_warning_count": 0}
+
+    assert "WARNING_COUNT_MISMATCH" not in _codes(collect_settlement_events(result, own_warning_count=1))
+
+
+# EVNT-16: 練習的模擬資料包是從自己的 warning_log 產生的，不對帳
+def test_evnt16_mock_datapack_skips_warning_count_check():
+    result = _settlement_result()
+    result["pack"]["_NOTE"] = "練習模擬"
+    assert "WARNING_COUNT_MISMATCH" not in _codes(collect_settlement_events(result, own_warning_count=0))

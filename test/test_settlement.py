@@ -308,3 +308,38 @@ def test_setl15_mock_datapack_valid_and_used_as_sell_limit(tmp_path, monkeypatch
     assert validate_datapack(pack, "TEAM_TEST") == []
     assert fetch_official_holdings("2026-10-12") == {"2890": 3000}
     assert fetch_official_holdings("2026-10-13") is None  # 沒有那天的資料包 → 退回自己的帳本
+
+
+# SETL-16: ★ 前一日委託結果 unknown、其實沒成交（資料包股數＝盤前）：成本價、持有天數沿用盤前，
+# 不能拿「照已成交模擬」的加權成本（硬停損會用錯基準，#21）
+def test_setl16_unknown_outcome_not_filled_keeps_pre_trade_cost(tmp_path, monkeypatch):
+    orders = [{"ticker": "2890", "side": "BUY", "shares": 1000, "decision_ref": "D1"}]
+    _write_plan_and_portfolio(tmp_path, monkeypatch, orders)
+    _stub_prices(monkeypatch, {"2890": {"average_price": 44.0, "close": 44.05}})
+    pack = _official_pack(
+        prev_day_orders={"outcome": "unknown", "void_reasons": [], "excluded_codes": []},
+        account={"cash": 1_000_000.0, "nav_tradable": 1_220_250.0, "aum": 1_220_250.0, "receivable_cash": 0.0},
+        holdings=[{"code": "2890", "shares": 5000, "receivable_shares": 0, "close_price": 44.05, "tradable_weight": 0.18}],
+    )
+
+    holding = settle_module.settle_official(_write_pack(tmp_path, pack))["snapshot"]["holdings"]["2890"]
+
+    assert holding["shares"] == 5000
+    assert holding["avg_cost"] == 40.0  # 盤前成本，不是跟 44 元加權後的成本
+    assert holding["holding_days"] == 3  # 盤前 2 天 +1
+
+
+# SETL-17: 前一日委託結果 unknown、其實有成交（資料包股數＝模擬）：照模擬的成本價（含這次買進）
+def test_setl17_unknown_outcome_filled_uses_simulated_cost(tmp_path, monkeypatch):
+    orders = [{"ticker": "2890", "side": "BUY", "shares": 1000, "decision_ref": "D1"}]
+    _write_plan_and_portfolio(tmp_path, monkeypatch, orders)
+    _stub_prices(monkeypatch, {"2890": {"average_price": 44.0, "close": 44.05}})
+    pack = _official_pack(
+        prev_day_orders={"outcome": "unknown", "void_reasons": [], "excluded_codes": []},
+        holdings=[{"code": "2890", "shares": 6000, "receivable_shares": 0, "close_price": 44.05, "tradable_weight": 0.2}],
+    )
+
+    holding = settle_module.settle_official(_write_pack(tmp_path, pack))["snapshot"]["holdings"]["2890"]
+
+    assert holding["shares"] == 6000
+    assert holding["avg_cost"] > 40.0  # 5000 股 40 元＋1000 股 44 元加權

@@ -94,6 +94,27 @@ def tradable_shares(pack: dict) -> dict[str, int]:
     return {h["code"]: int(h["shares"]) for h in pack["holdings"] if h.get("shares", 0) > 0}
 
 
+def aux_holdings_matching_pack(pack: dict, simulated_holdings: dict, pre_trade_holdings: dict) -> dict:
+    """輔助欄位（成本價、持有天數、倉位標籤）逐檔挑來源：股數跟資料包對得上就用自己模擬的結算，
+    對不上就沿用盤前的紀錄、持有天數 +1。
+
+    為什麼：前一日委託結果 unknown 時，模擬照「已成交」算；如果那筆其實沒成交，模擬出來的成本價
+    會讓硬停損拿錯的基準比較（#21）。反過來也不能整批沿用盤前紀錄——真的成交的減碼會丟掉
+    「半倉」標籤，隔天又砍一次（10/06 修過的重複砍倉）。所以以資料包的股數當裁判，逐檔決定。
+    兩邊都沒有的檔位（例如配股入帳）不放，merge_into_portfolio 會用收盤價當成本。
+    """
+
+    aux_holdings = {}
+    for code, shares in tradable_shares(pack).items():
+        simulated = simulated_holdings.get(code)
+        if simulated is not None and int(simulated.get("shares", 0)) == shares:
+            aux_holdings[code] = simulated
+        elif code in pre_trade_holdings:
+            pre_trade = pre_trade_holdings[code]
+            aux_holdings[code] = {**pre_trade, "holding_days": pre_trade.get("holding_days", 0) + 1}
+    return aux_holdings
+
+
 def merge_into_portfolio(pack: dict, aux_holdings: dict) -> tuple[dict, float, float, dict[str, float]]:
     """資料包＋自己的輔助紀錄 → (持倉, 現金, 淨值, 收盤價)。
 

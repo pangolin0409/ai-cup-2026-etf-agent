@@ -27,6 +27,7 @@ from utils.datapack import (
     OUTCOME_VOIDED,
     DataPackError,
     archive_datapack,
+    aux_holdings_matching_pack,
     build_mock_datapack,
     describe_prev_day_orders,
     load_datapack,
@@ -53,6 +54,7 @@ from utils.settlement import (
     plan_record_path,
 )
 from utils.trading_calendar import is_trading_day, next_trading_day
+from utils.warning_tracker import load_warning_log
 
 
 def parse_args() -> argparse.Namespace:
@@ -124,6 +126,7 @@ def simulate_settlement(
         "warnings": warnings,
         "dplan_submitted": record["dplan_submitted"],
         "order_count": len(record["orders"]),
+        "pre_trade_holdings": old_holdings,
     }
 
 
@@ -138,7 +141,11 @@ def import_datapack(pack: dict, simulated: dict | None, warnings: list[str]) -> 
     """正式／練習共用：資料包寫回持倉（以資料包為準），列出跟自己模擬的差異，存檔資料包。"""
 
     settled_date = settled_date_of(pack)
-    aux_holdings = simulated["holdings"] if simulated else _holdings_carried_forward()
+    aux_holdings = (
+        aux_holdings_matching_pack(pack, simulated["holdings"], simulated["pre_trade_holdings"])
+        if simulated
+        else _holdings_carried_forward()
+    )
     holdings, cash, nav, closing_prices = merge_into_portfolio(pack, aux_holdings)
     differences = reconcile(pack, simulated["holdings"], simulated["cash"], simulated["nav"]) if simulated else []
     summary = {
@@ -236,6 +243,12 @@ def print_result(result: dict) -> None:
     print(f"接著寫 D-Plan：python main.py --date {pack['trade_date']}")
 
 
+def own_warning_count(settled_date: str) -> int:
+    """自己記的正賽警告天數（到結算日為止），拿來跟資料包的官方違規天數對帳。"""
+
+    return len([entry for entry in load_warning_log() if entry["date"] <= settled_date])
+
+
 def work_date_for_settlement(args: argparse.Namespace) -> str:
     """事件檔的作業日＝這次結算的交易日；正式模式從資料包讀，讀不到就先用今天（失敗事件才有地方寫）。"""
 
@@ -277,7 +290,7 @@ def run_settle(args: argparse.Namespace, event_log: RunEventLog) -> int:
         print(f"[settle.py] {exc}", file=sys.stderr)
         return 1
 
-    event_log.record_all(collect_settlement_events(result))
+    event_log.record_all(collect_settlement_events(result, own_warning_count(result["snapshot"]["date"])))
     print_result(result)
     return 0
 

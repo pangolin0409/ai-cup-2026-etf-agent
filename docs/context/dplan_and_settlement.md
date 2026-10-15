@@ -71,6 +71,7 @@ flowchart LR
 
 - 結算一律從計畫紀錄裡的「盤前持倉」算起，同一天重跑不會重複疊加交易。
 - 處理資料包的前日委託結果：整批作廢（voided）→ 全部未成交；個別排除（excluded_codes）→ 只有那幾檔未成交。
+- 成本價、持有天數、倉位標籤逐檔挑來源：股數跟資料包對得上用自己模擬的結算，對不上（例如委託結果 unknown、其實沒成交）沿用盤前紀錄、持有天數 +1（10/16，#21）。
 - 拒收：前一日結算缺漏、隊伍代號不符。
 - 第一天（10/27 清晨）的資料包沒有前一日、全現金，匯入後直接成為期初帳本，不用手動重設持倉。
 - 10/13 練習驗證：重跑 11 筆委託，現金與淨值差 0.00。
@@ -87,7 +88,7 @@ settle.py 與 main.py 把「要人注意的事」寫進同一個檔 `logs/events
 |---|---|---|
 | info | 正常摘要 | `SETTLEMENT_SUMMARY`、`FINAL_DECISION`（ACCEPT）、`DPLAN_WRITTEN` |
 | warn | 上傳前看一眼 | `INDEX_0050_MISSING`、`SOX_MISSING`、`PIPELINE_ERROR`（個股缺 K 棒等）、`NARRATION_FALLBACK`、`SINGLE_STOCK_OVERAGE_GRACE` |
-| error | 上傳前一定要處理或確認 | `COMPLIANCE_FAIL`、`PREV_ORDERS_VOIDED`、`OFFICIAL_VIOLATION`、`CASH_RATIO_ABOVE_LIMIT`、`ACTIVE_SHARE_STREAK`（連續 ≥1 天） |
+| error | 上傳前一定要處理或確認 | `COMPLIANCE_FAIL`、`PREV_ORDERS_VOIDED`、`OFFICIAL_VIOLATION`、`CASH_RATIO_ABOVE_LIMIT`、`ACTIVE_SHARE_STREAK`（連續 ≥1 天）、`WARNING_COUNT_MISMATCH`（官方違規天數≠自己的警告紀錄，只比正式資料包） |
 | fatal | 今晚沒有 D-Plan 可上傳 | `DPLAN_VALIDATION_FAILED`、`PIPELINE_FAILED`、`SETTLE_FAILED`、`NOT_TRADING_DAY` |
 
 事件由 `utils/run_events.py`（純函數）產生、`utils/logger.py` 的 `RunEventLog` 寫檔；原本的 daily_log、inference_narration 檔不變，細節仍在那裡。官方 `compliance.incidents` 是累計清單，只列結算日當天新增的。
