@@ -107,4 +107,4 @@ flowchart LR
 | [glossary](docs/context/glossary.md) | 名詞解釋（含同名不同義的「Layer」） |
 | [docs/architecture.md](docs/architecture.md) | 系統架構圖、流程圖、D-Plan 組成圖（圖的主檔） |
 | [docs/issue_rules.md](docs/issue_rules.md) | GitHub Issues 工作規則、標籤、開賽凍結規則 |
-| docs/adr/（待建立） | 架構決定紀錄（黑板模式、資料包為帳本權威等，見 #9） |
+| [docs/adr/README.md](docs/adr/README.md) | 架構決定紀錄（ADR 0001–0010）索引：多 Agent 流程、每週選股、資料包為帳本權威、D-Plan 文字黑板模式等 |
