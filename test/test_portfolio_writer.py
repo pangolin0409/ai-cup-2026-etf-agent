@@ -1,4 +1,4 @@
-"""對應 test/07_portfolio_writer.txt 的測試案例（PORT-01 ~ PORT-09），
+"""對應 docs/archive/test_cases/07_portfolio_writer.txt 的測試案例（PORT-01 ~ PORT-09），
 PORT-10 起是 2026-10-12 拆成「寫 D-Plan／收盤後結算」兩段後新增的結算核心測試。"""
 
 import pytest

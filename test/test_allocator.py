@@ -1,4 +1,4 @@
-"""對應 test/03_allocator.txt 的測試案例（ALO-01 ~ ALO-19）。
+"""對應 docs/archive/test_cases/03_allocator.txt 的測試案例（ALO-01 ~ ALO-19）。
 
 2026-09-24 之後新增的測試（load_layer2_scores / calculate_layer2_score_weight）
 接在檔案最後，不佔用 ALO 編號——修正基礎配置權重來源從舊版 historical_return

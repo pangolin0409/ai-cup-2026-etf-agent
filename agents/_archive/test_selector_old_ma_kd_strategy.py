@@ -1,4 +1,4 @@
-"""【已封存 2026-09-24】對應 test/01_selector.txt 的 SEL-10 ~ SEL-14，測試舊版
+"""【已封存 2026-09-24】對應 docs/archive/test_cases/01_selector.txt 的 SEL-10 ~ SEL-14，測試舊版
 MA/KD+歷史報酬選股策略（classify_signal_strength、select_stocks_by_rules）。
 
 這套策略已被 stock_selection/ 的 Layer1→2→3 取代，見

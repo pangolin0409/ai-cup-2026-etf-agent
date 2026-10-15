@@ -1,4 +1,4 @@
-"""對應 test/05_compliance_checker.txt 的測試案例（COMP-01 ~ COMP-15）。"""
+"""對應 docs/archive/test_cases/05_compliance_checker.txt 的測試案例（COMP-01 ~ COMP-15）。"""
 
 from config import settings
 from agents.compliance_checker import (

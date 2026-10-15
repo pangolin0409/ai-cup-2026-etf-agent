@@ -1,4 +1,4 @@
-"""對應 test/02_strategist.txt 的測試案例（STR-01 ~ STR-14）。"""
+"""對應 docs/archive/test_cases/02_strategist.txt 的測試案例（STR-01 ~ STR-14）。"""
 
 from conftest import make_indicators, StubGeminiClient
 

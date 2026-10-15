@@ -1,4 +1,4 @@
-"""對應 test/08_integration.txt 的測試案例（INTG-01 ~ INTG-10）。
+"""對應 docs/archive/test_cases/08_integration.txt 的測試案例（INTG-01 ~ INTG-10）。
 
 這裡不透過完整的 LangGraph（那需要真的連線抓 yfinance/TWSE 資料，太慢也不
 穩定），改成把各個機器人的真實函數依照 orchestrator.py 的順序串起來呼叫，

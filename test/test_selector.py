@@ -1,4 +1,4 @@
-"""對應 test/01_selector.txt 的測試案例（SEL-01 ~ SEL-09，通用工具函數部分）。
+"""對應 docs/archive/test_cases/01_selector.txt 的測試案例（SEL-01 ~ SEL-09，通用工具函數部分）。
 
 SEL-10 ~ SEL-14（classify_signal_strength、select_stocks_by_rules，舊版
 MA/KD+歷史報酬選股策略）已隨該策略一起封存，見

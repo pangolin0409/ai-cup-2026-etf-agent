@@ -1,4 +1,4 @@
-"""對應 test/04_risk_checker.txt 的測試案例（RISK-01 ~ RISK-12）。"""
+"""對應 docs/archive/test_cases/04_risk_checker.txt 的測試案例（RISK-01 ~ RISK-12）。"""
 
 from config import settings
 from agents.risk_checker import (

@@ -1,4 +1,4 @@
-"""對應 test/06_meta_agent.txt 的測試案例（META-01 ~ META-09）。"""
+"""對應 docs/archive/test_cases/06_meta_agent.txt 的測試案例（META-01 ~ META-09）。"""
 
 from conftest import make_indicators, StubGeminiClient
 
