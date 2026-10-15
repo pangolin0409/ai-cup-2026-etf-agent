@@ -1,7 +1,7 @@
 """
 Agent 基類
 
-對應 dev_requirement.txt 第 4.2 節的 Agent 介面：
+所有 Agent 共用的介面：
     輸入：PipelineState
     輸出：更新的 State 欄位（dict）
     異常處理：記錄錯誤並繼續，不讓單一 Agent 的例外中斷整條 pipeline

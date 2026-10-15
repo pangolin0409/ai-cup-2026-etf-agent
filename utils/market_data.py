@@ -1,7 +1,7 @@
 """
 市場數據加載
 
-對應 dev_requirement.txt 第 5.2 節的 MarketDataLoader。技術指標公式沿用
+MarketDataLoader：行情、技術指標與大盤代理。技術指標公式沿用
 專案 CLAUDE.md 規定的「易讀」寫法：每個中間步驟都用有意義的變數名。
 
 MVP 簡化說明：

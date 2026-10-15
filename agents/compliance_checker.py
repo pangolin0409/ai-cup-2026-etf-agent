@@ -12,7 +12,7 @@ settings.ACTIVE_ETF_HOLDINGS_TOP_N），對每一檔目前市面上流通的主�
 settings.ACTIVE_SHARE_MINIMUM_RATIO 就判定違規，不是之前那種
 「沒資料就跳過」的假通過。
 
-【2026-10-07 主辦方公告（簡訊通知，不是新版比賽辦法檔案；repo 裡的比賽辦法 PDF 與 official_doc/Rules 仍是舊版「前10大、20%」）】
+【2026-10-07 主辦方公告（簡訊通知，不是新版比賽辦法檔案；repo 裡的比賽辦法 PDF 與已封存的 docs/archive/Rules.md 仍是舊版「前10大、20%」）】
 比較範圍從前10大改成前15大、
 門檻從20%改成15%——data/active_etf_holdings.json 原本卡死在人工抓的前10大
 沒有更新機制，已經換成每天自動抓取、可以抓到前15大的版本（見

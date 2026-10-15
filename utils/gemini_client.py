@@ -1,7 +1,7 @@
 """
 Gemini API 包裝
 
-對應 dev_requirement.txt 第 5.1 節。除了 Strategist（信心度敘述）與
+除了 Strategist（信心度敘述）與
 Meta Agent（報告書開頭摘要）這兩個主線 pipeline 的用途外，stock_selection
 的 Layer3（總經旗標判斷、跨股排序）也共用這支 client（見
 config/settings.py 的 ENABLE_LLM_NARRATIVE 說明與開發計畫討論的「混合式」

@@ -34,7 +34,7 @@ flowchart LR
 | 連續虧損 | 不得連續虧損 3 季以上 |
 | 跌停 | 最近 10 日沒有跌停 |
 
-註：`layer1_filter.py` 其中一段說明文字寫融資比 ≤15%，但實際生效的數值是 5%；已刪除的舊文件 `my_doc/stock_selection_strategy.md` 也寫 15%，以程式數值為準。
+註：已刪除的舊文件 `my_doc/stock_selection_strategy.md` 寫融資比 ≤15%，實際生效的數值是 5%（`layer1_filter.py` 的說明已於 2026-10-15 更正）。
 
 ## 3. Layer2：三因子打分（滿分 100）
 

@@ -1,8 +1,7 @@
 """
 Orchestrator - LangGraph 流程編排
 
-節點與邊的設計對應 dev_requirement.txt 第 2 節（架構圖）、第 4.4 節
-（邊界定義）、第 4.5 節（條件判斷）、以及 prompts/orchestrator.txt 的
+節點與邊的設計見 docs/adr/0001（多 Agent LangGraph 流程）與 prompts/orchestrator.txt 的
 Layer 1 / Layer 2 / Layer 3 反饋迴圈說明。
 
 迴圈預算（與 prompts/orchestrator.txt「迴圈計數規則」一致）：
@@ -79,7 +78,7 @@ def prepare_reselection_node(state: PipelineState) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# 條件邊（對應 dev_requirement.txt 第 4.5 節）
+# 條件邊
 # ---------------------------------------------------------------------------
 
 

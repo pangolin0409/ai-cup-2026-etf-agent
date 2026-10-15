@@ -1,8 +1,6 @@
 """
 主入口點 - 每日寫 D-Plan（T-1 晚上～T 開盤前執行）
 
-對應 dev_requirement.txt 第 6.2 節（日誌）、第 8.2 節（定時任務）。
-
 只寫 D-Plan、不回寫持倉：T 開盤前 T 的成交均價還不存在，結算交給 T 收盤後
 的 settle.py（見 utils/portfolio_writer.py 模組說明）。每天晚上的順序是
 先 settle.py 結算今天，再 main.py 寫明天。
@@ -63,7 +61,7 @@ def parse_args() -> argparse.Namespace:
 def _run_and_log_each_step(graph, initial_state: dict, logger: PipelineLogger) -> dict:
     """用 LangGraph 的 stream(stream_mode="updates") 逐節點執行，
 
-    這樣才能對應 dev_requirement.txt 第 6.2 節要求的
+    這樣才能記錄
     log_agent_execution（每個 Agent 執行一次）與 log_feedback（每次反饋迴圈）。
     graph.invoke() 只會回傳最終 state，看不到中間每個節點跑了幾次、
     反饋觸發了幾次，所以改用 stream 逐步累積 state。
@@ -259,7 +257,7 @@ def main() -> int:
     print(active_share_progress["summary"])
 
     # 這四項是跨天累積的追蹤結果，MetaAgent 產生 decision_report 的當下（run_pipeline
-    # 執行期間）還不知道——dev_requirement.txt 6.3節「## 7. 警告和注意事項」原本
+    # 執行期間）還不知道——報告書「## 7. 警告和注意事項」原本
     # 只收Risk Checker/Compliance Checker當天單日的警告，不會有跨天資訊。這裡另外
     # 加一節附加在報告書最後，不然這些追蹤結果只印在終端機、跑完這次就消失了，
     # 之後想回頭查某一天的警告紀錄會查不到。

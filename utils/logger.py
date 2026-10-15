@@ -1,7 +1,7 @@
 """
 日誌系統
 
-對應 dev_requirement.txt 第 6.2 節。每次執行 main.py 會建立一個
+每次執行 main.py 會建立一個
 PipelineLogger 實例，累積這一天所有事件，最後一次寫成
 logs/daily_log_{date}.json。
 """

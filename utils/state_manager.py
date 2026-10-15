@@ -1,10 +1,9 @@
 """
 State 管理
 
-定義貫穿整個 LangGraph pipeline 的 PipelineState，對應
-dev_requirement.txt 第 4.1 節。
+定義貫穿整個 LangGraph pipeline 的 PipelineState。
 
-除了 spec 原本定義的欄位，這裡額外加了幾個「訂單管理用」欄位，並在下面的
+除了最初需求（見 docs/adr/0001）定義的欄位，這裡額外加了幾個「訂單管理用」欄位，並在下面的
 「MVP 擴充欄位」區塊註明原因，避免之後看程式碼的人誤以為是 spec 遺漏。
 """
 
@@ -50,7 +49,7 @@ class MarketCondition(TypedDict):
 
 
 class PipelineState(TypedDict, total=False):
-    """系統全局狀態，對應 dev_requirement.txt 第 4.1 節。"""
+    """系統全局狀態。"""
 
     # 基礎信息
     date: str

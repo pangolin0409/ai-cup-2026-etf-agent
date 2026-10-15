@@ -1,7 +1,7 @@
 """
 第一層篩選 - 判斷邏輯
 
-對應 my_doc/stock_selection_strategy.md 第一層的 6 個條件。每個條件各自一個
+第一層的 6 個條件（規則見 docs/context/stock_selection.md）。每個條件各自一個
 純函數，輸入原始資料、輸出「實際數值 + 有沒有通過」，不是只回傳布林值——
 這樣看得出「差在哪裡沒過」，不是黑箱判斷。缺資料一律視為不通過（保守處理，
 不是預設放行），並在結果裡註明原因，跟「有查到資料但真的不合格」分開看。
@@ -84,7 +84,7 @@ def check_revenue_yoy(sector_main: str, single_month_yoy_pct: float | None, cumu
 
 
 def check_margin_to_market_cap(margin_balance_lots: float | None, latest_close: float | None, market_cap: float | None) -> dict:
-    """融資餘額 / 市值 ≤ 15%。融資餘額原始單位是「張」，要換算成金額
+    """融資餘額 / 市值 ≤ 5%（MARGIN_TO_MARKET_CAP_MAX_RATIO）。融資餘額原始單位是「張」，要換算成金額
     （張數 × 1000股 × 股價）才能跟市值比。
     """
 

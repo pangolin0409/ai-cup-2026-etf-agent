@@ -191,7 +191,7 @@ def render_report_markdown(
     warnings: list[str],
     narrative: dict,
 ) -> str:
-    """組出 8 個部分的 Markdown 報告書（對應 dev_requirement.txt 第 6.3 節格式）。
+    """組出 8 個部分的 Markdown 報告書。
 
     每節先放條列重點（保證精確、一定看得到關鍵數字），
     如果 narrative 裡對應欄位有內容，再接一段 LLM 寫的完整說明。
