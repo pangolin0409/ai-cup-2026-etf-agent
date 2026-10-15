@@ -1,4 +1,4 @@
-# Taiwan Stock Backtest Module - Development Style Guide
+# 台股主動式 ETF Agent - 開發風格指南
 
 專案背景（比賽目的、限制、架構、目前問題）見 @CONTEXT.md；架構決定見 `docs/adr/`。
 
@@ -17,7 +17,7 @@
 # ❌ 難讀
 k = sum([max(c[i]-min(l[i:i+9]), 0) / (max(h[i:i+9])-min(l[i:i+9])) * 100 for i in range(len(c))])
 
-# ✅ 易讀（見 strategy.py 實際做法）
+# ✅ 易讀
 lowest_low = low_series.rolling(window=9).min()
 highest_high = high_series.rolling(window=9).max()
 rsv = 100 * (close - lowest_low) / (highest_high - lowest_low)
@@ -31,54 +31,7 @@ k_line = rsv.ewm(com=2).mean()
 
 ### 3. 模組化設計
 
-```
-app/practice/invest/
-├── strategy.py           # 技術指標計算（MA、KD 等）
-├── backtest.py          # 回測執行引擎
-├── indicators/          # 指標庫（未來擴展）
-│   ├── moving_average.py
-│   ├── momentum.py
-│   └── volatility.py
-├── models/              # 數據模型
-│   ├── trade.py         # 交易對結構
-│   └── portfolio.py     # 組合狀態
-└── utils/              # 輔助工具
-    ├── validators.py    # 數據驗證
-    └── formatters.py    # 輸出格式化
-```
-
-當前只有 `strategy.py` 和 `backtest.py`，滿足 MVP 需求。擴展時按上述結構分裂。
-
----
-
-## 當前模組責任
-
-### strategy.py - 技術指標計算
-- **輸入**：完整 K 線 DataFrame（Open, High, Low, Close, Volume）
-- **輸出**：action 信號 Series（'buy', 'sell', 'hold'）
-- **職責**：
-  - 計算所有技術指標（MA、KD、動態邊界）
-  - 根據指標組合決策 action
-  - **不涉及**：交易執行、資金管理、績效計算
-
-**設計原則**：
-- `analyze_stock()` 是純函數：相同輸入 → 相同輸出，無副作用
-- 所有計算步驟可獨立驗證（有單元測試覆蓋）
-- 參數化指標週期（`ma_short=20`, `ma_long=60`, `kd_lookback=120`），支持回測調參
-
-### backtest.py - 回測執行引擎
-- **輸入**：股票列表、時間範圍、初始金額
-- **輸出**：績效指標（報酬率、勝率、夏普比率）、交易明細
-- **職責**：
-  - 加載歷史數據
-  - 一次性預計算指標（性能優化：避免每天重新計算）
-  - 模擬交易執行
-  - 計算績效指標
-
-**設計原則**：
-- 熱身期（60 天）與交易期分離
-- 交易對記錄完整（買入價、賣出價、報酬率）
-- 勝率基於交易對而非股票維度
+架構與各模組職責見 `docs/architecture.md`。
 
 ---
 
