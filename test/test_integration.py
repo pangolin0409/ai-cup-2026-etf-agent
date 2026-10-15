@@ -264,7 +264,7 @@ def test_intg09_weekend_blocked_without_allow_flag(monkeypatch):
 
 
 # INTG-10: 加了允許非交易日執行的參數時，才能真的針對週末跑
-def test_intg10_allow_flag_permits_weekend_execution(monkeypatch):
+def test_intg10_allow_flag_permits_weekend_execution(monkeypatch, tmp_path):
     import main as main_module
 
     monkeypatch.setattr(sys, "argv", ["main.py", "--date", "2026-09-19", "--allow-non-trading-day"])
@@ -275,9 +275,9 @@ def test_intg10_allow_flag_permits_weekend_execution(monkeypatch):
         called["date"] = date
         return (
             {"final_decision": {"final_decision": {"status": "ACCEPT"}}},
-            "fake_log.json",
-            "fake_report.txt",
-            "fake_dplan.json",
+            str(tmp_path / "fake_log.json"),
+            str(tmp_path / "fake_report.txt"),  # main() 會把跨日追蹤節附加到報告書，放 tmp_path 才不會寫進 repo
+            str(tmp_path / "fake_dplan.json"),
         )
 
     monkeypatch.setattr(main_module, "run_pipeline", stub_run_pipeline)
@@ -303,7 +303,7 @@ def test_intg11_market_holiday_blocked_without_allow_flag(monkeypatch):
 
 
 # INTG-12: 加了允許非交易日執行的參數時，才能真的針對休市日跑
-def test_intg12_allow_flag_permits_holiday_execution(monkeypatch):
+def test_intg12_allow_flag_permits_holiday_execution(monkeypatch, tmp_path):
     import main as main_module
 
     monkeypatch.setattr(sys, "argv", ["main.py", "--date", "2026-10-26", "--allow-non-trading-day"])
@@ -314,9 +314,9 @@ def test_intg12_allow_flag_permits_holiday_execution(monkeypatch):
         called["date"] = date
         return (
             {"final_decision": {"final_decision": {"status": "ACCEPT"}}},
-            "fake_log.json",
-            "fake_report.txt",
-            "fake_dplan.json",
+            str(tmp_path / "fake_log.json"),
+            str(tmp_path / "fake_report.txt"),  # main() 會把跨日追蹤節附加到報告書，放 tmp_path 才不會寫進 repo
+            str(tmp_path / "fake_dplan.json"),
         )
 
     monkeypatch.setattr(main_module, "run_pipeline", stub_run_pipeline)
