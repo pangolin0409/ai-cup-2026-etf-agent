@@ -1,5 +1,7 @@
 # Taiwan Stock Backtest Module - Development Style Guide
 
+專案背景（比賽目的、限制、架構、目前問題）見 @CONTEXT.md；架構決定見 `docs/adr/`。
+
 ## 核心原則
 
 ### 1. Clean Code
