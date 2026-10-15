@@ -116,30 +116,37 @@ if len(series) > MIN_HISTORY_DAYS:
 
 ## 測試與驗證
 
+### 跑測試
+- 一律用 profolio 環境：`/Users/gordonfang/opt/anaconda3/envs/profolio/bin/python3 -m pytest`（`test/` 與 `stock_selection/` 的測試一起跑，約 6 秒）。
+- **不呼叫 Gemini**：Agent 建構子注入 `test/conftest.py` 的 `StubGeminiClient`，強制走規則版／模板路徑——真的呼叫既慢又不穩定，結果也不固定。
+- **不碰真實資料與網路**：會讀寫 `data/` 追蹤檔、連網更新 ETF 持股、寫報告書的地方，一律 stub 掉或寫到 `tmp_path`（曾因相對路徑在 repo 根目錄累積 `fake_report.txt`，#17）。
+- 技術指標用 `make_indicators()`（`test/conftest.py`）組出測試輸入；測試編號沿用 `ALO-01`、`INTG-13` 這類前綴往下編。
+
 ### 計算公式驗證
-每個新指標都應有驗證：
+新指標或改公式時，要有「已知輸入 → 手算預期值」的測試：
 ```python
-# 例：KD 指標驗證
+# 例：KD 指標驗證（指標在 utils/market_data.py 的 _calculate_indicators() 計算）
 # 已知輸入：連續 9 天的 High=[100,101,102,...], Low=[90,91,92,...]
-# 預期 RSV = 某個值
-# 驗證 analyze_stock() 輸出是否符合
+# 手算 RSV、K、D 的預期值，驗證輸出是否一致
 ```
 
-### 回測邏輯驗證
-- 熱身期（Day 1-60）無交易
-- Day 61+ 根據信號買賣
-- 勝率 = 獲利交易 / 總交易對
+### 策略改動的回放驗證
+會改變買賣決策的改動（issue 標 `策略`、`需回測`），上線前要用練習期真實資料回放，範例見 `agents/strategist_turnover_backtest.py`：
+- **用當天實際跑出來的指標**（`logs/daily_log_*.json`），不要重抓 yfinance 重算——重算的數字可能跟正式執行時對不起來。
+- **起點用當天真實的持股狀態**，不要從空手開始——空手起點幾乎測不到停損、超買、趨勢反轉等賣出訊號。
+- **不能用到 T 日以後的資料**（避免偷看未來）。
+- 結果整理成「改前 vs 改後」的表格：交易筆數、來回交易、交易成本、淨值差異，經使用者確認才上線。
 
 ---
 
 ## 未來擴展指南
 
-當加功能時，保持這些原則：
-
-1. **新指標**：加到 `strategy.py`，保持 action 信號格式不變
-2. **新風險指標**（最大回撤、索提諾比率）：加到 `backtest.py`，不影響交易邏輯
-3. **參數優化**：將硬編碼改成參數（見 `ma_short`, `kd_lookback`）
-4. **交易成本**：新增費用計算函數，在 backtest 中調用，不改變核心邏輯
+1. **新技術指標**：在 `utils/market_data.py` 的 `_calculate_indicators()` 計算，週期參數放 `config/settings.py`「技術指標參數」區；買賣規則加在 `agents/strategist.py` 的 `evaluate_*` 純函數。硬停損一律由程式直接下單，不經 LLM。
+2. **新門檻或參數**：放 `config/settings.py` 對應區塊（現金水位、配置、風險評估、合規檢查、交易成本等），註解寫來源——官方規則或公告日期、回放驗證的日期與結果。
+3. **新風險維度／合規規則**：分別加在 `agents/risk_checker.py`、`agents/compliance_checker.py`，只回報分數或違規，不直接改權重；要調整由 Allocator 重算（反饋迴圈見 `docs/architecture.md` §2）。
+4. **交易成本**：費率放 `config/settings.py`「交易成本」區，Allocator 與 Compliance Checker 共用，不在各處寫死。
+5. **D-Plan 說明文字**：數字一律來自程式算好的事實（黑板），LLM 只負責寫說明（`utils/inference_narrator.py`、`utils/market_view_narrator.py`，提示詞在 `prompts/`）；LLM 失敗時要能退回模板，D-Plan 照常通過官方 schema 驗證。
+6. **架構或決策有變動**：同步更新 `docs/architecture.md`、`CONTEXT.md`／`docs/context/`；重大設計決定寫成 ADR（`docs/adr/`）。
 
 ---
 
