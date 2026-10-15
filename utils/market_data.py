@@ -325,20 +325,45 @@ class MarketDataLoader:
             market_data["_errors"] = errors
         return market_data
 
+    MARKET_PROXY_CODE = "0050"
+
+    def _market_proxy_history(self, date: str) -> pd.DataFrame | None:
+        """0050 在 T 日以前的K棒，並確保「前一交易日」與「再前一交易日」兩根都在。
+
+        前一交易日由交易日曆決定，不是「yfinance 最後一根」：2026-10-14 實測 yfinance 的 0050
+        漏掉 10/13，系統把 10/12 當成前一交易日、漏看當天 -2.09%。缺的K棒用交易所官方數字補
+        （跟個股同一套 _fill_missing_basis_bar）；補不到回傳 None，不拿更舊的日子充數。
+        """
+
+        history_start = (pd.Timestamp(date) - pd.Timedelta(days=15)).strftime("%Y-%m-%d")
+        index_history = yf.Ticker(f"{self.MARKET_PROXY_CODE}.TW").history(start=history_start, end=date, auto_adjust=False)
+        index_history = index_history.dropna(subset=["Open", "High", "Low", "Close"])
+
+        basis_date = previous_trading_day(date)
+        for needed_date, as_of in ((basis_date, date), (previous_trading_day(basis_date), basis_date)):
+            if (index_history.index.date == date_cls.fromisoformat(needed_date)).any():
+                continue
+            quote = twse_data.load_daily_quotes(needed_date).get(self.MARKET_PROXY_CODE)
+            index_history = self._fill_missing_basis_bar(index_history, as_of, needed_date, quote)
+            if index_history is None:
+                return None
+        return index_history
+
     def load_market_condition(self, date: str) -> dict:
-        """用 0050（台灣 50 ETF）當大盤代理，算出 T 日開盤前看得到的最近一個交易日漲跌幅。
+        """用 0050（台灣 50 ETF）當大盤代理，算出 T 日開盤前看得到的前一交易日漲跌幅。
 
         只取 T 日以前的K棒（yfinance 的 end 不含當天）：D-Plan 是 T-1 晚上寫的，不能用到 T 日行情。
         2026-10-14 以前 end 設成 T+1，練習重跑或收盤後才執行時會偷看到 T 日當天的漲跌。
-        index_as_of_date 記錄實際用到哪一天（yfinance 偶爾漏掉前一交易日，要照實寫）；
-        抓不到資料時用 0% 讓 pipeline 能繼續跑，但 index_data_available=False，D-Plan 照實寫「資料未取得」。
+        index_as_of_date 記錄實際用到哪一天；抓不到資料時用 0% 讓 pipeline 能繼續跑，
+        但 index_data_available=False，D-Plan 照實寫「資料未取得」。
         """
 
-        history_start = (pd.Timestamp(date) - pd.Timedelta(days=10)).strftime("%Y-%m-%d")
         change_pct, as_of_date = 0.0, None
         try:
-            index_history = yf.Ticker("0050.TW").history(start=history_start, end=date, auto_adjust=False)
-            closing_prices = index_history["Close"].dropna()
+            index_history = self._market_proxy_history(date)
+            if index_history is None:
+                raise MarketDataError("大盤代理缺前一交易日行情，交易所也查不到")
+            closing_prices = index_history["Close"]
             if len(closing_prices) < 2:
                 raise MarketDataError("大盤代理資料不足，無法計算漲跌幅")
             change_pct = float(closing_prices.iloc[-1] / closing_prices.iloc[-2] - 1)

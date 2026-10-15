@@ -101,8 +101,8 @@ def test_mv06_market_observation_says_data_missing_instead_of_fake_zero():
     assert "資料未取得" in dplan["market_view"]["logic"]
 
 
-def test_mv07_market_condition_never_uses_trade_date_bar(monkeypatch):
-    """D-Plan 在 T 日開盤前寫：抓 0050 時 end（不含）必須是 T，資料日期照實回報。"""
+def _fake_0050(monkeypatch, bar_dates, closes, exchange_quotes=None):
+    """假的 yfinance（只有指定的K棒）與假的交易所行情；回傳記錄 yfinance end 參數的 dict。"""
 
     requested = {}
 
@@ -112,13 +112,45 @@ def test_mv07_market_condition_never_uses_trade_date_bar(monkeypatch):
 
         def history(self, start, end, auto_adjust):
             requested["end"] = end
-            index = pd.to_datetime(["2026-10-07", "2026-10-08", "2026-10-12"])
-            return pd.DataFrame({"Close": [100.0, 101.0, 100.0]}, index=index)
+            index = pd.to_datetime(bar_dates).tz_localize("Asia/Taipei")
+            frame = pd.DataFrame({"Open": closes, "High": closes, "Low": closes, "Close": closes}, index=index)
+            return frame[frame.index < pd.Timestamp(end).tz_localize("Asia/Taipei")]
 
     monkeypatch.setattr(market_data.yf, "Ticker", FakeTicker)
+    monkeypatch.setattr(
+        market_data.twse_data, "load_daily_quotes", lambda date: {"0050": (exchange_quotes or {})[date]} if date in (exchange_quotes or {}) else {}
+    )
+    return requested
+
+
+def test_mv07_market_condition_never_uses_trade_date_bar(monkeypatch):
+    """D-Plan 在 T 日開盤前寫：抓 0050 時 end（不含）必須是 T，T 日當天的K棒不能用。"""
+
+    requested = _fake_0050(monkeypatch, ["2026-10-08", "2026-10-12", "2026-10-13"], [101.0, 100.0, 90.0])
     condition = MarketDataLoader.__new__(MarketDataLoader).load_market_condition("2026-10-13")
 
     assert requested["end"] == "2026-10-13"
     assert condition["index_as_of_date"] == "2026-10-12"
-    assert condition["index_change_pct"] == round(100.0 / 101.0 - 1, 4)
-    assert condition["index_data_available"] is True
+    assert condition["index_change_pct"] == round(100.0 / 101.0 - 1, 4)  # 不是 10/13 當天的 -10%
+
+
+def test_mv08_missing_previous_day_bar_filled_from_exchange(monkeypatch):
+    """★ 2026-10-14 實測：yfinance 的 0050 漏掉 10/13，系統把 10/12 當前一交易日、漏看 -2.09%。
+    前一交易日由交易日曆決定，缺的K棒用交易所行情補。"""
+
+    quote_1013 = {"Open": 112.55, "High": 113.2, "Low": 111.9, "Close": 112.4}
+    _fake_0050(monkeypatch, ["2026-10-08", "2026-10-12"], [114.95, 114.8], {"2026-10-13": quote_1013})
+    condition = MarketDataLoader.__new__(MarketDataLoader).load_market_condition("2026-10-14")
+
+    assert condition["index_as_of_date"] == "2026-10-13"
+    assert condition["index_change_pct"] == round(112.4 / 114.8 - 1, 4)  # -2.09%
+    assert condition["volatility_level"] == "HIGH"
+
+
+def test_mv09_missing_bar_without_exchange_data_is_marked_unavailable(monkeypatch):
+    """交易所也查不到就照實標「資料未取得」，不拿更舊的日子充數。"""
+
+    _fake_0050(monkeypatch, ["2026-10-08", "2026-10-12"], [114.95, 114.8])
+    condition = MarketDataLoader.__new__(MarketDataLoader).load_market_condition("2026-10-14")
+
+    assert condition["index_data_available"] is False and condition["index_as_of_date"] is None
