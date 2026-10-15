@@ -206,3 +206,13 @@ if len(series) > MIN_HISTORY_DAYS:
 - Clean Code: Robert C. Martin
 - Pandas 最佳實踐：官方文檔
 - 本專案的技術指標邏輯應該能讓量化分析師看懂
+
+---
+
+## 待辦與 Issue 規則
+
+待辦一律記在 GitHub Issues（`gh issue list`），規則見 `docs/issue_rules.md`。重點：
+- 開新 session 先看 issue，一個 session 處理一張；結束前在 issue 留言寫進度。
+- commit 訊息附 issue 編號，例如「冷卻期 (#5)」。
+- 做完附證據（測試、真實資料重跑數字），**由使用者確認才關閉**。
+- 10/27 開賽後只修 `bug`；`策略` 類改動要先回測、經使用者確認才上線。
