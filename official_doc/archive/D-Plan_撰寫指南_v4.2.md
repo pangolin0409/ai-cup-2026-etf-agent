@@ -1,3 +1,5 @@
+【歷史文件，2026-10-15 封存；已被 official_doc/D-Plan_撰寫指南_v4.3.md 取代】
+
 # D-Plan 撰寫指南
 
 每個交易日提交一份 JSON 檔（D-Plan）。

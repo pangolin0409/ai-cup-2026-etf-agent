@@ -1,6 +1,6 @@
 # ADR 0006: 寫 D-Plan（main.py）與結算（settle.py）拆成兩段，以計畫紀錄銜接
 
-日期：2026-10-12　｜　證據：`0df8e68`；`main.py`、`settle.py`、`utils/portfolio_writer.py` 模組說明；`docs/architecture.md` §3；被取代的做法見 memory `portfolio_rollover_and_multiday_bugs.md`
+日期：2026-10-12　｜　證據：`0df8e68`；`main.py`、`settle.py`、`utils/portfolio_writer.py` 模組說明；`docs/architecture.md` §3；被取代的做法原記錄於 memory `portfolio_rollover_and_multiday_bugs.md`（已於 2026-10-15 刪除）
 
 ## Status (狀態)
 Accepted。取代原本「main.py 跑完當場回寫持倉」的做法。

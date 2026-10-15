@@ -1,6 +1,6 @@
 # ADR 0009: 價格與交易日以交易日曆及證交所／櫃買中心為權威來源
 
-日期：2026-10-12（前日收盤價）／2026-10-13（個股缺 K 棒）／2026-10-15（0050）　｜　證據：`0df8e68`、`7c7129d`、`af38f2d`、issue #1；`utils/trading_calendar.py`、`utils/twse_data.py`、`utils/tpex_data.py`、`utils/market_data.py`；成交均價決定（2026-09-20）見 memory `average_price_and_trading_day_fix.md`
+日期：2026-10-12（前日收盤價）／2026-10-13（個股缺 K 棒）／2026-10-15（0050）　｜　證據：`0df8e68`、`7c7129d`、`af38f2d`、issue #1；`utils/trading_calendar.py`、`utils/twse_data.py`、`utils/tpex_data.py`、`utils/market_data.py`；成交均價決定（2026-09-20）原記錄於 memory `average_price_and_trading_day_fix.md`（已於 2026-10-15 刪除）
 
 ## Status (狀態)
 Accepted

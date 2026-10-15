@@ -1,6 +1,6 @@
 # ADR 0007: 主辦方資料包為帳本權威；練習模式產生模擬資料包走同一路徑
 
-日期：2026-10-13　｜　證據：`7c7129d`；`utils/datapack.py`、`settle.py` 模組說明；`official_doc/DataPack_規格書_v4.3.md`；memory `competition_start_checklist.md`
+日期：2026-10-13　｜　證據：`7c7129d`；`utils/datapack.py`、`settle.py` 模組說明；`official_doc/DataPack_規格書_v4.3.md`；開賽檢查清單（原為 memory `competition_start_checklist.md`，2026-10-15 移到 issue #4）
 
 ## Status (狀態)
 Accepted

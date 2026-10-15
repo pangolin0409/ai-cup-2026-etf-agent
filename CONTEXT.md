@@ -72,7 +72,7 @@
 | D-Plan 文字 | 標題句沒交代被上限推回的原因；事實黑板缺近期交易紀錄 | #13、#14 |
 | 文件／流程 | **10/21 繳交前**，策略說明文件草稿的「產業集中度管理」等措辭要與系統現況一致 | #16 |
 | | 補 ADR 與 CLAUDE.md 設計原則 | #9、#10 |
-| | 過時文件與 memory 待整理（README 上半段、CLAUDE.md 前段、my_doc、舊測試案例書等**不是現況依據**） | #17 |
+| | 過時文件待整理（README 上半段、CLAUDE.md 前段、舊測試案例書等**不是現況依據**；memory、my_doc、舊版官方文件已於 10/15 清理） | #17 |
 
 ## 6. 架構圖
 
@@ -108,3 +108,4 @@ flowchart LR
 | [docs/architecture.md](docs/architecture.md) | 系統架構圖、流程圖、D-Plan 組成圖（圖的主檔） |
 | [docs/issue_rules.md](docs/issue_rules.md) | GitHub Issues 工作規則、標籤、開賽凍結規則 |
 | [docs/adr/README.md](docs/adr/README.md) | 架構決定紀錄（ADR 0001–0010）索引：多 Agent 流程、每週選股、資料包為帳本權威、D-Plan 文字黑板模式等 |
+| [docs/archive/](docs/archive/README.md)、`official_doc/archive/` | 封存區：歷史文件，**不是現況依據**（舊規則整理、v4.2 官方文件） |

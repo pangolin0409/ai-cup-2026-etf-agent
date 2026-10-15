@@ -1,6 +1,6 @@
 # ADR 0003: Active Share 改由配置後的 Compliance 精確驗證與精確反饋
 
-日期：2026-09-25　｜　證據：`agents/selector.py` 模組說明【2026-09-25 拔掉 Active Share 預防性排除】；`config/settings.py`（`ACTIVE_SHARE_TRIM_RATIO`、`ACTIVE_SHARE_ADJUSTMENT_MAX_STOCKS`）；`agents/compliance_checker.py` `check_active_share()`；`agents/allocator.py` `apply_active_share_feedback()`；被取代的設計見 memory `active_share_crowdedness_design.md`（9/20）；後續 `f89844f`、`93fb122`
+日期：2026-09-25　｜　證據：`agents/selector.py` 模組說明【2026-09-25 拔掉 Active Share 預防性排除】；`config/settings.py`（`ACTIVE_SHARE_TRIM_RATIO`、`ACTIVE_SHARE_ADJUSTMENT_MAX_STOCKS`）；`agents/compliance_checker.py` `check_active_share()`；`agents/allocator.py` `apply_active_share_feedback()`；被取代的設計原記錄於 memory `active_share_crowdedness_design.md`（9/20；已於 2026-10-15 刪除）；後續 `f89844f`、`93fb122`
 
 > 證據說明：決定早於 git 歷史，以模組說明與設定檔註解為證據。
 

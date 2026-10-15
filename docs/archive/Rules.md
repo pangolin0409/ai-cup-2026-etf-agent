@@ -1,3 +1,5 @@
+【歷史文件，2026-10-15 封存；現況見 docs/context/competition_rules.md】
+
 # AI CUP 2026 玉山人工智慧公開挑戰賽 — 交易相關規則整理
 
 來源：official_doc/AI CUP 2026玉山人工智慧公開挑戰賽_比賽辦法.pdf（權威版）+ 主辦方另發的
