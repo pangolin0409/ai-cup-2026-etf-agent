@@ -50,6 +50,10 @@ class GeminiClient:
     def _get_client(self):
         if self._client is None:
             from google import genai  # 延遲載入，避免沒裝套件時整個專案無法 import
+            from google.genai import types
+
+            # SDK 預設不設逾時，連線卡住會一直等；逾時後丟例外，走下面 call_agent 的退避重試
+            http_options = types.HttpOptions(timeout=settings.GEMINI_REQUEST_TIMEOUT_SECONDS * 1000)  # SDK 單位是毫秒
 
             if self.project and self.json_key_path:
                 from google.oauth2 import service_account  # 同樣延遲載入
@@ -63,9 +67,10 @@ class GeminiClient:
                     project=self.project,
                     location=self.location,
                     credentials=credentials,
+                    http_options=http_options,
                 )
             else:
-                self._client = genai.Client(api_key=self.api_key)
+                self._client = genai.Client(api_key=self.api_key, http_options=http_options)
         return self._client
 
     def call_agent(self, prompt: str, json_mode: bool = True) -> dict:
