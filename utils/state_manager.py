@@ -63,7 +63,7 @@ class PipelineState(TypedDict, total=False):
     market_condition: MarketCondition
     candidate_pool: list  # 候選股池（含產業別）
     historical_return: dict  # {stock_code: {return_pct, trades}}，方案A報酬優先策略：選股排序、配置權重的依據
-    active_etf_holdings: dict  # {etf_code: {stock_code: weight}}，主動型 ETF 前10大持股，供 Compliance Checker 算 Active Share
+    active_etf_holdings: dict  # {etf_code: {stock_code: weight}}，主動型 ETF 持股（每日自動更新，至少前 15 大），供 Compliance Checker 算 Active Share
     overage_tracker: dict  # {stock_code: {"over_since": "YYYY-MM-DD"}}，單股超限5天寬限期的跨天追蹤紀錄
 
     # 半導體 risk-off 防禦訊號（見 utils/macro_risk_signals.py 的模組說明）：

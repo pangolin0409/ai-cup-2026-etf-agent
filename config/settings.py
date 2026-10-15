@@ -297,12 +297,13 @@ ROUNDING_TOLERANCE = 0.001  # 舍入誤差容許值（< 0.1%）
 # 越低代表跟那檔 ETF 持股越像。任何一檔 ETF 算出來低於此門檻就算違規。
 # 主動型 ETF 清單與持股權重見 data/active_etf_holdings.json。
 #
-# 【2026-10-07官方規則更新，比賽辦法1005更新版】主辦方考量主動式ETF持股多
+# 【2026-10-07 主辦方公告（簡訊通知，不是新版比賽辦法檔案；repo 裡的比賽辦法 PDF 與 official_doc/Rules 仍是舊版「前10大、20%」）】
+# 主辦方考量主動式ETF持股多
 # 集中大型權值股/特定產業，比較前10大易誤判，宣布改成「比較前15大持股，
 # Active Share低於15%才算違規」——門檻改成0.15，比較範圍改成
 # ACTIVE_ETF_HOLDINGS_TOP_N=15。原本data/active_etf_top10_holdings.json是
 # 2026-09-19人工抓的、卡死在前10大沒有更新機制，已經換成
-# update_active_etf_holdings.py自動抓wantgoo.com的完整持股清單（見該檔案
+# update_active_etf_holdings.py自動抓 Fundmeow 的完整持股清單（見該檔案
 # 說明），可以抓到前15大甚至更多，不再受限於「只能比前10大」，main.py每天
 # 執行時會自動呼叫更新，也可以獨立執行。
 ACTIVE_SHARE_MINIMUM_RATIO = 0.15
@@ -320,7 +321,7 @@ MAX_COMPLIANCE_CHECK_RETRIES = 2  # Compliance 反饋 Allocator 的最大次數
 # ---------------------------------------------------------------------------
 # 選股階段的 Active Share 預防措施（selector.txt）
 # ---------------------------------------------------------------------------
-# 這不是官方規則本身（官方規則只看 Allocator 配完權重後的前 10 大，見上面
+# 這不是官方規則本身（官方規則只看 Allocator 配完權重後的前 15 大，見上面
 # ACTIVE_SHARE_MINIMUM_RATIO），是選股當下的預防性提示：一檔股票如果在很多
 # 檔主動型 ETF 的前十大都有出現，代表它是「市場共識持股」，投組一旦持有這種
 # 股票，不管哪一檔 ETF 來比對，Active Share 都容易被拖低（同時拖低對所有 ETF

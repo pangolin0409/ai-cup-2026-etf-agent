@@ -14,7 +14,7 @@ COMPLIANCE_CHECKER_PROMPT = """
 - 其他單支占比：≤ 10%
 - 現金比例：15% ≤ 現金 ≤ 25%
 - 所有股票必須在 150 檔清單內
-- Active Share > 20%（不能完全複製 ETF）
+- Active Share ≥ 15%（比較前 15 大持股；2026-10-07 主辦方公告，原為前 10 大、20%）
 - 只能現股交易（整股）
 
 【檢查邏輯】
@@ -61,11 +61,11 @@ COMPLIANCE_CHECKER_PROMPT = """
       if 股票 not in 150檔清單：
         VIOLATION：「股票 X 不在合法清單內」
 
-檢查 5️⃣：Active Share > 20%
+檢查 5️⃣：Active Share ≥ 15%（前 15 大）
   規則：不能完全複製 ETF（例如 0050）
   簡化檢查：
-    如果前 10 大持股與 0050 重疊 > 8 檔
-      VIOLATION：「Active Share 可能 < 20%」
+    如果前 15 大持股與主動型 ETF 前 15 大高度重疊
+      VIOLATION：「Active Share 可能 < 15%」
     否則通常滿足（你選了 25 檔多樣股票）
 
 檢查 6️⃣：交易限制
