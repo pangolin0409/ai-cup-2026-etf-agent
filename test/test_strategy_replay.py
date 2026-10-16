@@ -1,0 +1,224 @@
+"""strategy_replay.py：回放的資料挑選、結算價、統計與表格（純函數，不跑 pipeline、不碰真實資料）。"""
+
+import strategy_replay as replay
+
+
+def _record(date: str, trades: list[tuple[str, str]], transaction_cost: float = 0.0, account_value: float = 100.0,
+            compliance_status: str = "PASS") -> dict:
+    return {
+        "date": date,
+        "trades": [{"code": code, "action": action, "shares": 1000} for code, action in trades],
+        "transaction_cost": transaction_cost,
+        "compliance_status": compliance_status,
+        "account_value": account_value,
+    }
+
+
+# --- 挑回放日 ---
+
+
+def test_replayable_days_need_previous_snapshot_and_next_log():
+    """RPL-01：第一天沒有前一天的持股快照、最後一天沒有隔天收盤價，都不能回放。"""
+
+    log_dates = ["2026-09-21", "2026-09-22", "2026-09-23", "2026-09-24"]
+    snapshot_dates = ["2026-09-21", "2026-09-22", "2026-09-23"]
+    assert replay.list_replayable_days(log_dates, snapshot_dates) == ["2026-09-22", "2026-09-23"]
+
+
+def test_replayable_days_skip_day_without_starting_snapshot():
+    """RPL-02：前一天沒有快照（起點不明）就跳過那天。"""
+
+    log_dates = ["2026-09-21", "2026-09-22", "2026-09-23", "2026-09-24"]
+    snapshot_dates = ["2026-09-22"]
+    assert replay.list_replayable_days(log_dates, snapshot_dates) == ["2026-09-23"]
+
+
+def test_choose_replay_days_takes_most_recent_n():
+    """RPL-03：N 天取最近的 N 天。"""
+
+    days, warning = replay.choose_replay_days(["d1", "d2", "d3"], 2)
+    assert days == ["d2", "d3"]
+    assert warning is None
+
+
+def test_choose_replay_days_warns_when_n_exceeds_available():
+    """RPL-04：N 超過可用天數，用全部天數並提醒。"""
+
+    days, warning = replay.choose_replay_days(["d1", "d2"], 5)
+    assert days == ["d1", "d2"]
+    assert "只有 2 天" in warning
+
+
+def test_choose_replay_days_defaults_to_all():
+    """RPL-05：不給 N 就用全部天數。"""
+
+    assert replay.choose_replay_days(["d1", "d2"], None) == (["d1", "d2"], None)
+
+
+# --- 讀日誌 ---
+
+
+def test_parse_daily_log_restores_risk_off_from_allocator_output():
+    """RPL-06：risk-off 狀態從 Allocator 的 semiconductor_risk_off_applied 還原，取最後一次執行的輸出。"""
+
+    log = {
+        "events": [
+            {"agent": "load_market_data", "output_summary": {"market_data": {"2330": {"close": 1.0}}, "market_condition": {"x": 1}}},
+            {"agent": "allocator", "output_summary": {"adjustment_history": {"semiconductor_risk_off_applied": False}}},
+            {"agent": "allocator", "output_summary": {"adjustment_history": {"semiconductor_risk_off_applied": True}}},
+        ]
+    }
+    parsed = replay.parse_daily_log(log)
+    assert parsed["market_data"] == {"2330": {"close": 1.0}}
+    assert parsed["market_condition"] == {"x": 1}
+    assert parsed["semiconductor_risk_off_active"] is True
+
+
+# --- 結算價 ---
+
+
+def test_settlement_prices_old_log_uses_logged_average_and_next_close():
+    """RPL-07：舊日誌（沒有 order_sizing_date）有 T 日均價就用；收盤價看下一份日誌的前日收盤價。"""
+
+    today = {"2330": {"close": 2480.0, "average_price": 2472.43, "order_sizing_close": 2460.0}}
+    next_day = {"2330": {"order_sizing_close": 2480.0}}
+    prices = replay.build_settlement_prices(today, next_day)
+    assert prices["2330"] == {"average_price": 2472.43, "close": 2480.0}
+
+
+def test_settlement_prices_plan_only_log_uses_next_close_for_both():
+    """RPL-08：只寫 D-Plan 的日誌，close／均價都是 T-1 收盤價，T 日改用下一份日誌的 order_sizing_close。"""
+
+    today = {"2330": {"close": 2550.0, "average_price": 2550.0, "order_sizing_close": 2550.0,
+                      "order_sizing_date": "2026-10-08"}}
+    next_day = {"2330": {"order_sizing_close": 2540.0, "order_sizing_date": "2026-10-12"}}
+    prices = replay.build_settlement_prices(today, next_day)
+    assert prices["2330"] == {"average_price": 2540.0, "close": 2540.0}
+
+
+def test_settlement_prices_fall_back_to_today_close_when_next_log_missing_code():
+    """RPL-09：下一份日誌查不到這檔，退回 T 日誌自己的 close，不能讓淨值算成 0。"""
+
+    today = {"9999": {"close": 50.0, "average_price": 49.0, "order_sizing_close": 48.0}}
+    prices = replay.build_settlement_prices(today, {})
+    assert prices["9999"] == {"average_price": 49.0, "close": 50.0}
+
+
+# --- 交易與統計 ---
+
+
+def test_extract_trades_lists_buys_and_sells_by_share_change():
+    """RPL-10：結算前後股數變多＝買、變少＝賣、不變不算交易。"""
+
+    trades = replay.extract_trades({"A": 1000, "B": 2000, "C": 500}, {"A": 3000, "C": 500, "D": 1000})
+    assert trades == [
+        {"code": "A", "action": "BUY", "shares": 2000},
+        {"code": "B", "action": "SELL", "shares": 2000},
+        {"code": "D", "action": "BUY", "shares": 1000},
+    ]
+
+
+def test_round_trip_counts_buyback_within_window():
+    """RPL-11：第 0 天賣 A、第 2 天買回 → 1 次來回；第 0 天賣 B、第 7 天才買回 → 超過 5 日窗口，不算。"""
+
+    records = [
+        _record("d0", [("A", "SELL"), ("B", "SELL")]),
+        _record("d1", []),
+        _record("d2", [("A", "BUY")]),
+        _record("d3", []),
+        _record("d4", []),
+        _record("d5", []),
+        _record("d6", []),
+        _record("d7", [("B", "BUY")]),
+    ]
+    assert replay.count_round_trips(records, window_trading_days=5) == 1
+
+
+def test_round_trip_buy_without_prior_sell_not_counted():
+    """RPL-12：先買後賣不是「賣了又買回」。"""
+
+    records = [_record("d0", [("A", "BUY")]), _record("d1", [("A", "SELL")])]
+    assert replay.count_round_trips(records) == 0
+
+
+def test_summarize_replay_hand_calculated():
+    """RPL-13：手算預期——3 筆交易（2 買 1 賣）、成本 100+50、1 天合規沒過、淨值取最後一天。"""
+
+    replay_result = {
+        "start": {"date": "d0", "account_value": 1000.0},
+        "daily": [
+            _record("d1", [("A", "BUY"), ("B", "SELL")], transaction_cost=100.0, account_value=990.0),
+            _record("d2", [("C", "BUY")], transaction_cost=50.0, account_value=1010.0,
+                    compliance_status="FAIL_BUT_PROCEED"),
+        ],
+    }
+    assert replay.summarize_replay(replay_result) == {
+        "trade_count": 3,
+        "buy_count": 2,
+        "sell_count": 1,
+        "round_trip_count": 0,
+        "transaction_cost": 150.0,
+        "compliance_fail_days": 1,
+        "final_account_value": 1010.0,
+    }
+
+
+def test_agreement_rate_is_intersection_over_union():
+    """RPL-14：回放 {A買, B賣}、實際 {A買, C買} → 交集 1 ÷ 聯集 3。"""
+
+    replay_records = [_record("d1", [("A", "BUY"), ("B", "SELL")])]
+    actual_records = [_record("d1", [("A", "BUY"), ("C", "BUY")])]
+    assert replay.compute_agreement_rate(replay_records, actual_records) == 1 / 3
+
+
+def test_agreement_rate_none_when_no_trades_either_side():
+    """RPL-15：兩邊都沒交易，吻合率無法計算。"""
+
+    assert replay.compute_agreement_rate([_record("d1", [])], [_record("d1", [])]) is None
+
+
+def test_actual_daily_trades_diff_consecutive_snapshots():
+    """RPL-16：實際交易＝相鄰兩天真實持股快照的股數差。"""
+
+    snapshots = {
+        "d0": {"holdings": {"A": {"shares": 1000}}},
+        "d1": {"holdings": {"A": {"shares": 3000}}},
+        "d2": {"holdings": {}},
+    }
+    records = replay.actual_daily_trades(["d1", "d2"], "d0", snapshots)
+    assert [r["trades"] for r in records] == [
+        [{"code": "A", "action": "BUY", "shares": 2000}],
+        [{"code": "A", "action": "SELL", "shares": 3000}],
+    ]
+
+
+# --- 表格 ---
+
+
+def test_comparison_table_shows_signed_difference():
+    """RPL-17：差異欄帶正負號，沒變寫 0。"""
+
+    before = {"trade_count": 10, "buy_count": 4, "sell_count": 6, "round_trip_count": 2,
+              "transaction_cost": 1000.0, "compliance_fail_days": 0, "final_account_value": 5000.0}
+    after = {**before, "trade_count": 7, "final_account_value": 5200.0}
+    table = replay.render_comparison_table(before, after)
+    assert "| 交易筆數 | 10 | 7 | −3 |" in table
+    assert "| 期末淨值（元） | 5,000 | 5,200 | +200 |" in table
+    assert "| 合規沒過的天數 | 0 | 0 | 0 |" in table
+
+
+def test_daily_differences_only_lists_changed_days():
+    """RPL-18：逐日差異只列改前改後交易不同的日子。"""
+
+    before = [_record("d1", [("A", "BUY")]), _record("d2", [("B", "SELL")])]
+    after = [_record("d1", [("A", "BUY")]), _record("d2", [])]
+    text = replay.render_daily_differences(before, after)
+    assert "d1" not in text
+    assert "| d2 | 賣 B | — |" in text
+
+
+def test_daily_differences_says_identical_when_nothing_changed():
+    """RPL-19：完全一樣時明講，不輸出空表格。"""
+
+    records = [_record("d1", [("A", "BUY")])]
+    assert replay.render_daily_differences(records, records) == "（每天的交易都一樣）"

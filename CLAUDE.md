@@ -131,7 +131,7 @@ if len(series) > MIN_HISTORY_DAYS:
 ```
 
 ### 策略改動的回放驗證
-會改變買賣決策的改動（issue 標 `策略`、`需回測`），上線前要用練習期真實資料回放，範例見 `agents/strategist_turnover_backtest.py`：
+會改變買賣決策的改動（issue 標 `策略`、`需回測`），上線前要用練習期真實資料回放——由使用者下 `/strategy-replay [N]`（`strategy_replay.py`，比對 `main` 與工作目錄），規則已內建：
 - **用當天實際跑出來的指標**（`logs/daily_log_*.json`），不要重抓 yfinance 重算——重算的數字可能跟正式執行時對不起來。
 - **起點用當天真實的持股狀態**，不要從空手開始——空手起點幾乎測不到停損、超買、趨勢反轉等賣出訊號。
 - **不能用到 T 日以後的資料**（避免偷看未來）。
