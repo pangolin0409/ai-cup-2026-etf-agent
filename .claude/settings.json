@@ -3,5 +3,18 @@
     "allow": [
       "WebFetch(domain:blog.fugle.tw)"
     ]
+  },
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/Users/gordonfang/opt/anaconda3/envs/profolio/bin/python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/pytest_on_stop.py\"",
+            "timeout": 180
+          }
+        ]
+      }
+    ]
   }
 }
