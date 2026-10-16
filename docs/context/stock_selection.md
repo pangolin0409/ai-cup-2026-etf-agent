@@ -1,8 +1,8 @@
 # 每週選股（Layer1／2／3）
 
-> 最後更新日期：2026-10-15｜回到 [CONTEXT](../../CONTEXT.md)
+> 最後更新日期：2026-10-16｜回到 [CONTEXT](../../CONTEXT.md)
 
-**摘要**：「誰是好股票」由每週跑一次的三層選股決定，每天的流程只讀這份名單、套當日安全閥。Layer1 用 6 個基本面條件淘汰體質差的股票；Layer2 用動能（5 日均量比）、法人籌碼、營收加速度三個因子打分，取前 40 名；Layer3 由 AI 逐檔讀總經旗標與法說會原文，再跨股排序，最後由程式依風險旗標數量裁切成 20–30 檔。選幾檔、留哪檔是程式決定，AI 只負責判斷與排序。本檔取代過時的舊文件 `my_doc/stock_selection_strategy.md`（已刪除，可從 git 歷史取回）。
+**摘要**：「誰是好股票」由每週五晚跑一次的三層選股決定（`/weekly-selection`），每天的流程只讀這份名單、套當日安全閥。Layer1 用 6 個基本面條件淘汰體質差的股票；Layer2 用動能（5 日均量比）、法人籌碼、營收加速度三個因子打分，取前 40 名；Layer3 由 AI 逐檔讀總經旗標與法說會原文，再跨股排序，最後由程式依風險旗標數量裁切成 20–30 檔。選幾檔、留哪檔是程式決定，AI 只負責判斷與排序。本檔取代過時的舊文件 `my_doc/stock_selection_strategy.md`（已刪除，可從 git 歷史取回）。
 
 **來源**：`stock_selection/layer1_filter.py`、`layer2_filter.py`、`run_layer2.py`、`layer3_macro_flags.py`、`layer3_stage1.py`、`layer3_stage2.py`、`layer3_cutoff.py`、`layer3_plain_summary.py`、`總經背景_Layer3提示區塊.txt`、`agents/selector.py`、`config/settings.py`、`docs/architecture.md`。
 
@@ -82,4 +82,20 @@ flowchart LR
 - 合規嚴重失敗觸發「重新選股」時，會拿到同一份名單（同一週名單、同一天行情）；但練習期日誌中從未發生，已接受不修。
 - Layer3 的價值無法回測（AI 讀的是現在的報告），9/29–10/12 曾用「有／無 Layer3」雙軌前瞻對照，已退役；結論：**Layer3 有加分**（使用者 2026-10-15 確認；當時沒有留下量化紀錄）。
 - 練習模式固定使用 9/21 重建的名單，正式模式用最新名單，所以練習結果不代表正式選股。
-- 選股多久重跑一次、由誰觸發，目前沒有寫成固定程序（文件只寫「約每週一次」）。
+- `stock_selection/output/` 不進 git；每次重跑前由 `/weekly-selection` 封存到 `output/history/<選股日>/`，上週名單才比得到。
+- `data_sources.py` 的快取沒有過期機制：重跑前要把行情、財報類快取搬走，否則會用到舊資料（`/weekly-selection` 第 2 步處理）。
+
+## 7. 重跑時機與作業程序
+
+**結論：每週五收盤後、`/daily-run` 之前，由使用者下 `/weekly-selection` 重跑；新名單從當晚寫的 D-Plan（下週一交易）生效。**（使用者 2026-10-16 決定，#20）
+
+| 項目 | 決定 |
+|---|---|
+| 時機 | 每週五晚；週五休市改在本週最後一個交易日晚上 |
+| 生效 | 當晚 `/daily-run` 寫的 D-Plan 起 |
+| 觸發 | 人工下指令，不做自動排程 |
+| 初賽排程 | 10/23（首次）、10/30、11/6、11/13、11/20，共 5 次 |
+
+- 選週五：用到整週最新行情，週末前就換好名單，週一第一筆交易就照新名單。
+- 步驟：封存上週結果 → Layer1 → Layer2 → 用新前 40 名抓法說會 → Layer3（明確帶 `TEST_MODE=false`）→ 比對上週名單。細節與各層檢查點見 `.claude/skills/weekly-selection/SKILL.md`。
+- 只影響正式模式；練習模式仍固定用 9/21 名單（`PRACTICE_SELECTION_AS_OF`）。
