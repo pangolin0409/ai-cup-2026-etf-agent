@@ -30,7 +30,7 @@ Python 一律用 `/Users/gordonfang/opt/anaconda3/envs/profolio/bin/python3`，�
 | 有 `GOOGLE_API_KEY` | `.env` 有這個 key（不要印出值） | 停下來；沒 key 的 Layer3 全走 fallback，等於沒有 AI 判斷 |
 | 上次選股日期 | `$OUT/layer3_final_selection.json` 的修改時間 | 只告知使用者 |
 
-先跟使用者講一句：上次選股是哪天、這次預計約 20–30 分鐘、會呼叫 Gemini 約 40 次。
+先跟使用者講一句：上次選股是哪天、這次預計約 25 分鐘、會呼叫 Gemini 約 80 次（10/16 實跑：24 分鐘、83 次）。
 
 ## 2. 封存上週結果
 
@@ -67,7 +67,7 @@ $PY stock_selection/run_layer1.py 2>&1 | tee $OUT/run_layer1.log
 - 用 `run_in_background` 執行，約數分鐘；等完成通知，不要一直讀輸出。
 - 檢查：
   - 處理檔數接近 150；「跳過」超過 10 檔要回報（多半是網路或資料源問題）。
-  - 抽一檔 `raw_cache/daily_history_2330.json` 的最後一筆，確認是今天的行情。
+  - 確認行情是今天的：快取沒有日期欄位，改用 yfinance 查 `2330.TW` 最後一個交易日，再比對 `raw_cache/daily_history_2330.json` 最後一筆收盤價相同。
   - 通過檔數跟上週（`history/$PREV/layer1_result.csv`）差超過 ±20 檔要回報。
 
 ## 4. Layer2：三因子打分
@@ -92,6 +92,8 @@ $PY stock_selection/fetch_earnings_calls.py --codes $CODES
 
 - 回報最後一行統計：存檔、沒有文章、太舊、失敗各幾檔。
 - 「失敗」不為 0 時列出代號，問使用者要不要重抓；沒有文章或太舊是正常的，Layer3 會註明查無資料。
+- 已有的檔案會被重寫，常常只差第二行的抓取時間：用 `git diff --stat -- stock_selection/法說文本/` 找出只改 1 行的檔，`git checkout` 還原，只留真正新增或改內容的檔。
+- 回報有沒有**新的法說會**（檔名日期比上次新），不是只看新增檔數——新進候選股的舊文章也會算成新增。
 
 ## 6. Layer3：AI 判斷＋裁切
 
