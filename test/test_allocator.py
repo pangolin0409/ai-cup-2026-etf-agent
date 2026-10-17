@@ -786,3 +786,93 @@ def test_allocation_trace_records_each_step_and_ignores_noise():
         {"reason": "risk_off", "delta": -0.025},
     ]
     assert trace.adjustments["B"] == [{"reason": "selection_score", "delta": 0.03}]
+
+
+
+# ---------------------------------------------------------------------------
+# HOLD 信號閘門（#6）：HOLD 不准加碼，空出來的錢依配置比例分給 BUY
+# 共用情境：淨值 1,000、股價都是 5（order_sizing_close）
+#   A：HOLD、持有 10 股 → 目前 5%
+#   B：HOLD、沒持股     → 目前 0%
+#   C：BUY、持有 8 股   → 目前 4%，可加到 min(10%, 4%+5%) = 9%
+#   D：BUY、持有 4 股   → 目前 2%，可加到 min(10%, 2%+5%) = 7%
+# ---------------------------------------------------------------------------
+
+from agents.allocator import apply_hold_signal_gate, cap_hold_signals_at_current
+import pytest
+
+GATE_ACCOUNT_VALUE = 1000
+GATE_SIGNALS = {"A": {"action": HOLD}, "B": {"action": HOLD}, "C": {"action": BUY}, "D": {"action": BUY}}
+GATE_HOLDINGS = {"A": {"shares": 10}, "C": {"shares": 8}, "D": {"shares": 4}}
+GATE_MARKET_DATA = {code: {"order_sizing_close": 5.0} for code in "ABCD"}
+
+
+def _gate(allocation, exempt_codes=frozenset(), ineligible_buy_codes=frozenset()):
+    return apply_hold_signal_gate(
+        allocation, GATE_SIGNALS, GATE_HOLDINGS, GATE_MARKET_DATA, GATE_ACCOUNT_VALUE,
+        exempt_codes=set(exempt_codes), ineligible_buy_codes=set(ineligible_buy_codes),
+    )
+
+
+# ALO-21: HOLD 有持股 → 壓回目前權重；沒持股 → 0；可以減碼；BUY 不受影響
+def test_alo21_hold_capped_at_current_weight():
+    adjusted, surplus = cap_hold_signals_at_current(
+        {"A": 0.08, "B": 0.03, "C": 0.06}, GATE_SIGNALS, GATE_HOLDINGS, GATE_MARKET_DATA, GATE_ACCOUNT_VALUE, set()
+    )
+    assert adjusted["A"] == pytest.approx(0.05)  # 8% → 5%（目前持股）
+    assert adjusted["B"] == 0.0  # 沒持股的 HOLD 不開新倉
+    assert adjusted["C"] == 0.06  # BUY 不動
+    assert surplus == pytest.approx(0.06)  # 3% + 3%
+
+    reduced, surplus = cap_hold_signals_at_current(
+        {"A": 0.04}, GATE_SIGNALS, GATE_HOLDINGS, GATE_MARKET_DATA, GATE_ACCOUNT_VALUE, set()
+    )
+    assert reduced["A"] == 0.04 and surplus == 0.0  # 減碼照做
+
+
+# ALO-22: 依比例分給 BUY：空出 3%（B），依 C:D = 6:3 → C +2%、D +1%
+def test_alo22_pro_rata_splits_by_weight():
+    result = _gate({"A": 0.05, "B": 0.03, "C": 0.06, "D": 0.03})
+    assert result == pytest.approx({"A": 0.05, "B": 0.0, "C": 0.08, "D": 0.04})
+
+
+# ALO-23: 依比例分到頂 → 多的再分給還有空間的；空出 6%：
+#   第一輪 C 應得 4% 但只剩 3% 空間 → C 9%；D +2% → 5%；剩 1%
+#   第二輪只剩 D → D +1% → 6%
+def test_alo23_pro_rata_refills_after_cap():
+    result = _gate({"A": 0.08, "B": 0.03, "C": 0.06, "D": 0.03})
+    assert result == pytest.approx({"A": 0.05, "B": 0.0, "C": 0.09, "D": 0.06})
+
+
+# ALO-24: BUY 都滿了，塞不下的留現金（C 9%、D 7% 已頂到單日上限）
+def test_alo24_surplus_beyond_buy_room_stays_cash():
+    result = _gate({"A": 0.08, "B": 0.03, "C": 0.09, "D": 0.07})
+    assert result == pytest.approx({"A": 0.05, "B": 0.0, "C": 0.09, "D": 0.07})
+
+
+# ALO-25: 合規補檔數加進來的 HOLD 不砍；半導體防禦期間的 BUY 不收錢
+def test_alo25_exempt_and_ineligible_codes():
+    result = _gate({"A": 0.05, "B": 0.03, "C": 0.06, "D": 0.03}, exempt_codes={"B"}, ineligible_buy_codes={"C"})
+    assert result == pytest.approx({"A": 0.05, "B": 0.03, "C": 0.06, "D": 0.03})  # B 豁免 → 沒錢可分
+
+    result = _gate({"A": 0.08, "B": 0.0, "C": 0.06, "D": 0.03}, ineligible_buy_codes={"C"})
+    assert result == pytest.approx({"A": 0.05, "B": 0.0, "C": 0.06, "D": 0.06})  # 3% 只給 D
+
+
+# ALO-26: 轉給 BUY 最多補到目標投資比例：目標 16%、閘門後合計 14% → 只分 2%（C:D = 6:3 → +4/3%、+2/3%）
+def test_alo26_redistribution_capped_at_investment_target(monkeypatch):
+    monkeypatch.setattr(settings, "TARGET_INVESTMENT_RATIO", 0.16)
+    result = _gate({"A": 0.08, "B": 0.03, "C": 0.06, "D": 0.03})
+    assert result == pytest.approx({"A": 0.05, "B": 0.0, "C": 0.06 + 0.02 * 2 / 3, "D": 0.03 + 0.02 / 3})
+
+
+# ALO-27: 檔數只算配置 > 0 的股票：A、B 有配置、C 是 0% → 2 檔，下限 3 → 補 1 檔（C 也可以被補回）
+def test_alo27_stock_count_ignores_zero_weight(monkeypatch):
+    from agents.allocator import decide_stock_list_by_rules
+
+    monkeypatch.setattr(settings, "SELECTOR_TARGET_MIN", 3)
+    candidate_pool = [{"code": code, "sector": "金融"} for code in "ABCD"]
+    market_data = {code: make_indicators(close=100, ma20=110, ma60=100, k=60, d=50) for code in "ABCD"}
+    decision = decide_stock_list_by_rules({}, {"A": 0.1, "B": 0.1, "C": 0.0}, candidate_pool, market_data)
+    assert len(decision["stocks_to_add"]) == 1
+    assert decision["stocks_to_add"][0] in ("C", "D")

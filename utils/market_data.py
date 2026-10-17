@@ -134,7 +134,27 @@ class MarketDataLoader:
             "K_10_percentile": round(float(k_10_percentile.iloc[latest]), 2),
             "bb_pct_b": round(float(bb_pct_b.iloc[latest]), 4),
             "recent_3day_change_pct": MarketDataLoader._recent_trend_pct(close_price),
+            # 前幾天的指標（由舊到新，不含最新一天）：Strategist 用來確認 BUY↔HOLD
+            # 是否連續成立（#6，見 agents/strategist.py decide_buy_signal）
+            "indicator_history": MarketDataLoader._indicator_history(
+                ma_short, ma_long, k_line, d_line, bb_pct_b, settings.SIGNAL_HISTORY_DAYS
+            ),
         }
+
+    @staticmethod
+    def _indicator_history(
+        ma_short: pd.Series, ma_long: pd.Series, k_line: pd.Series, d_line: pd.Series, bb_pct_b: pd.Series,
+        history_days: int,
+    ) -> list[dict]:
+        """最新一天之前 history_days 天的 MA20、MA60、K、D、%B；指標還算不出來（NaN）的天數跳過。"""
+
+        history_frame = pd.DataFrame(
+            {"MA20": ma_short, "MA60": ma_long, "K": k_line, "D": d_line, "bb_pct_b": bb_pct_b}
+        ).iloc[-history_days - 1:-1].dropna()
+        return [
+            {field: round(float(value), 4) for field, value in row.items()}
+            for _, row in history_frame.iterrows()
+        ]
 
     @staticmethod
     def _recent_trend_pct(close_price: pd.Series, lookback_days: int = 3) -> float:

@@ -301,3 +301,69 @@ def test_str21_ensure_breakout_seen_backfills_llm_output():
     already_set_signal = {"action": SELL, "sell_type": "OVERBOUGHT", "breakout_seen": True}
     unchanged = _ensure_breakout_seen(already_set_signal, {"is_held": True, "breakout_seen": False})
     assert unchanged["breakout_seen"] is True  # 已經有值就不覆蓋
+
+
+
+# ---------------------------------------------------------------------------
+# BUY↔HOLD 連續 2 天確認（#6）
+# ---------------------------------------------------------------------------
+
+from agents.strategist import (
+    confirm_buy_state,
+    decide_buy_signal,
+    _ensure_buy_hold_follows_confirmation,
+    _strip_indicator_history,
+)
+
+BULLISH_DAY = {"MA20": 110, "MA60": 100, "K": 60, "D": 50, "bb_pct_b": 0.5}  # 三項全成立
+BEARISH_KD_DAY = {**BULLISH_DAY, "K": 48}  # 只有 K<D 不成立
+
+
+# STR-22: 連續確認：單日翻轉不算；連滿天數才切換
+def test_str22_confirm_buy_state():
+    assert confirm_buy_state([True, False], confirm_days=2) is True  # 只翻 1 天
+    assert confirm_buy_state([True, False, False], confirm_days=2) is False  # 連 2 天 → 切換
+    assert confirm_buy_state([True, False, True], confirm_days=2) is True  # 翻 1 天又回來
+    assert confirm_buy_state([False, True, True, True], confirm_days=3) is True
+    assert confirm_buy_state([False, True, True], confirm_days=3) is False
+
+
+# STR-23: 沒有歷史時退回只看今天
+def test_str23_no_history_uses_today_only():
+    assert decide_buy_signal(make_indicators(close=100, ma20=110, ma60=100, k=60, d=50)) is True
+    assert decide_buy_signal(make_indicators(close=100, ma20=110, ma60=100, k=48, d=50)) is False
+
+
+# STR-24: 昨天 BUY、今天 K<D（第 1 天）→ 仍 BUY；連 2 天 K<D → HOLD
+def test_str24_one_day_kd_flip_keeps_buy():
+    today = {**make_indicators(close=100, ma20=110, ma60=100, k=48, d=50), "indicator_history": [BULLISH_DAY]}
+    assert decide_buy_signal(today) is True
+    today["indicator_history"] = [BULLISH_DAY, BEARISH_KD_DAY]
+    assert decide_buy_signal(today) is False
+
+
+# STR-25: 規則版用確認後的結果：今天三項全成立但昨天不成立 → 還沒確認，HOLD
+def test_str25_rule_signal_follows_confirmation():
+    indicators = {**make_indicators(close=100, ma20=110, ma60=100, k=60, d=50), "indicator_history": [BEARISH_KD_DAY]}
+    features = build_stock_features("2330", indicators, holding=None, is_large_decline_day=False)
+    assert features["buy_conditions_met_count"] == 3
+    assert features["buy_signal_active"] is False
+    assert generate_signal_by_rules("2330", features)["action"] == HOLD
+
+
+# STR-26: LLM 的 BUY／HOLD 跟確認結果不同 → 校正並註明；SELL 不動
+def test_str26_llm_buy_hold_corrected_to_confirmation():
+    features = {"buy_signal_active": False}
+    corrected = _ensure_buy_hold_follows_confirmation({"action": BUY, "reasoning": "三條件滿足"}, features)
+    assert corrected["action"] == HOLD
+    assert "連續" in corrected["reasoning"]
+    sell = {"action": SELL, "reasoning": "超買"}
+    assert _ensure_buy_hold_follows_confirmation(sell, features) == sell
+
+
+# STR-27: 提示詞不放指標歷史（省 token），原本的 features 不被改動
+def test_str27_prompt_strips_indicator_history():
+    features = {"A": {"indicators": {"K": 60, "indicator_history": [BULLISH_DAY]}, "is_held": False}}
+    stripped = _strip_indicator_history(features)
+    assert "indicator_history" not in stripped["A"]["indicators"]
+    assert "indicator_history" in features["A"]["indicators"]

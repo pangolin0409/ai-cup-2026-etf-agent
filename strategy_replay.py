@@ -41,7 +41,7 @@ ROUND_TRIP_WINDOW_TRADING_DAYS = 5
 
 REPLAY_HASH_SEED = "0"  # 見 _ensure_fixed_hash_seed()
 
-BUY, SELL = "BUY", "SELL"
+BUY, SELL, HOLD = "BUY", "SELL", "HOLD"
 COMPLIANCE_PASS_STATUSES = {"PASS"}
 
 # 屬於「程式」而不是「資料」的 settings 路徑，跟著 --code-root 走
@@ -103,6 +103,30 @@ def load_daily_inputs(logs_dir: Path) -> dict[str, dict]:
         log = json.loads(path.read_text(encoding="utf-8"))
         daily_inputs[_date_from_filename(path, DAILY_LOG_PREFIX)] = parse_daily_log(log)
     return daily_inputs
+
+
+HISTORY_INDICATOR_FIELDS = ("MA20", "MA60", "K", "D", "bb_pct_b")
+INDICATOR_HISTORY_DAYS = 10  # 跟 settings.SIGNAL_HISTORY_DAYS 對齊；這支腳本不載入專案設定，所以另外寫
+
+
+def attach_indicator_history(daily_inputs: dict[str, dict], history_days: int = INDICATOR_HISTORY_DAYS) -> None:
+    """把前幾份日誌的指標掛到當天 market_data[代號]["indicator_history"]（由舊到新，不含當天）。
+
+    信號平滑（#6）要知道前幾天的條件；舊日誌沒有存歷史，從相鄰日誌補。只用 T 日以前的日誌，
+    不會偷看未來。日誌缺天（例如 9/25–9/26）就當成相鄰，跟正式流程用交易日序列一樣。
+    """
+
+    dates = list(daily_inputs)
+    for index, day in enumerate(dates):
+        previous_days = dates[max(index - history_days, 0):index]
+        for code, indicators in daily_inputs[day]["market_data"].items():
+            if "indicator_history" in indicators:
+                continue  # 新日誌已經存了從 K 線算的真實歷史，比相鄰日誌補的準（不會漏掉缺天）
+            indicators["indicator_history"] = [
+                {field: daily_inputs[previous]["market_data"][code][field] for field in HISTORY_INDICATOR_FIELDS}
+                for previous in previous_days
+                if code in daily_inputs[previous]["market_data"]
+            ]
 
 
 def load_portfolio_snapshots(history_dir: Path) -> dict[str, dict]:
@@ -197,6 +221,18 @@ def count_round_trips(daily_records: list[dict], window_trading_days: int = ROUN
     return round_trips
 
 
+def count_buy_hold_flips(daily_records: list[dict]) -> int:
+    """同一檔股票相鄰兩天信號 BUY↔HOLD 互換的次數（#6 信號平滑要降的就是這個）。"""
+
+    flips = 0
+    for previous_record, record in zip(daily_records, daily_records[1:]):
+        previous_actions = previous_record.get("signal_actions", {})
+        for code, action in record.get("signal_actions", {}).items():
+            if {previous_actions.get(code), action} == {BUY, HOLD}:
+                flips += 1
+    return flips
+
+
 def summarize_replay(replay_result: dict) -> dict:
     daily_records = replay_result["daily"]
     all_trades = [trade for record in daily_records for trade in record["trades"]]
@@ -210,6 +246,9 @@ def summarize_replay(replay_result: dict) -> dict:
             1 for record in daily_records if record["compliance_status"] not in COMPLIANCE_PASS_STATUSES
         ),
         "final_account_value": daily_records[-1]["account_value"] if daily_records else replay_result["start"]["account_value"],
+        "buy_hold_flip_count": count_buy_hold_flips(daily_records),
+        "hold_signal_buy_count": sum(len(record.get("hold_signal_buy_codes", [])) for record in daily_records),
+        "max_cash_ratio": max((record.get("cash_ratio", 0.0) for record in daily_records), default=0.0),
     }
 
 
@@ -257,6 +296,9 @@ COMPARISON_ROWS = [
     ("transaction_cost", "交易成本（元）", "{:,.0f}"),
     ("compliance_fail_days", "合規沒過的天數", "{:,.0f}"),
     ("final_account_value", "期末淨值（元）", "{:,.0f}"),
+    ("buy_hold_flip_count", "BUY↔HOLD 信號翻轉", "{:,.0f}"),
+    ("hold_signal_buy_count", "HOLD 信號卻買進", "{:,.0f}"),
+    ("max_cash_ratio", "現金比例最高", "{:.1%}"),
 ]
 
 
@@ -276,6 +318,22 @@ def render_comparison_table(before_summary: dict, after_summary: dict) -> str:
             f"| {label} | {number_format.format(value_before)} | {number_format.format(value_after)} | "
             f"{_format_difference(value_after, value_before, number_format)} |"
         )
+    return "\n".join(lines)
+
+
+def render_multi_comparison_table(labeled_results: list[tuple[str, dict]]) -> str:
+    """多組回放並排比較（#6 四組實驗）：第一組當基準，其餘欄位附上跟基準的差異。"""
+
+    labels = [label for label, _ in labeled_results]
+    summaries = [summarize_replay(result) for _, result in labeled_results]
+    lines = ["| 指標 | " + " | ".join(labels) + " |", "|---|" + "---|" * len(labels)]
+    for key, label, number_format in COMPARISON_ROWS:
+        baseline_value = summaries[0][key]
+        cells = [number_format.format(baseline_value)]
+        for summary in summaries[1:]:
+            difference = _format_difference(summary[key], baseline_value, number_format)
+            cells.append(f"{number_format.format(summary[key])}（{difference}）")
+        lines.append(f"| {label} | " + " | ".join(cells) + " |")
     return "\n".join(lines)
 
 
@@ -442,6 +500,7 @@ def _replay_one_day(project: dict, graph, daily_input_holder: dict, portfolio: d
         settlement_prices,
     )
     trades = extract_trades(holdings_shares(portfolio["holdings"]), holdings_shares(new_holdings))
+    signal_analysis = final_state.get("signal_analysis", {})
     new_portfolio = {
         "holdings": new_holdings,
         "cash": new_cash,
@@ -456,16 +515,44 @@ def _replay_one_day(project: dict, graph, daily_input_holder: dict, portfolio: d
         "compliance_status": final_state.get("compliance_check", {}).get("compliance_status", "UNKNOWN"),
         "final_decision": final_state["final_decision"]["final_decision"]["status"],
         "account_value": new_account_value,
+        "cash_ratio": new_cash / new_account_value if new_account_value else 0.0,
+        "signal_actions": {code: signal.get("action") for code, signal in signal_analysis.items()},
+        "hold_signal_buy_codes": [
+            trade["code"] for trade in trades
+            if trade["action"] == BUY and signal_analysis.get(trade["code"], {}).get("action") == HOLD
+        ],
     }
     return new_portfolio, record
 
 
-def run_replay(code_root: Path, requested_days: int | None) -> dict:
+def _apply_setting_overrides(settings, overrides: list[str]) -> dict[str, str]:
+    """--setting NAME=VALUE：同一版程式切換實驗組（#6）。只接受 settings 已有的名稱，打錯直接報錯；值照原本型別轉換。"""
+
+    applied = {}
+    for override in overrides:
+        name, _, value = override.partition("=")
+        if not hasattr(settings, name):
+            raise ValueError(f"settings 沒有 {name}，無法覆寫")
+        current_value = getattr(settings, name)
+        if isinstance(current_value, bool):
+            typed_value = value.lower() in ("true", "1")
+        elif isinstance(current_value, (int, float)):
+            typed_value = type(current_value)(value)  # 照原本型別轉換，數字門檻才不會變成字串
+        else:
+            typed_value = value
+        setattr(settings, name, typed_value)
+        applied[name] = value
+    return applied
+
+
+def run_replay(code_root: Path, requested_days: int | None, setting_overrides: list[str] | None = None) -> dict:
     project = _import_project(code_root)
+    applied_overrides = _apply_setting_overrides(project["settings"], setting_overrides or [])
     sandbox_dir = Path(tempfile.mkdtemp(prefix="strategy_replay_"))
     _redirect_settings_paths(project["settings"], code_root, DATA_ROOT, sandbox_dir)
 
     daily_inputs = load_daily_inputs(PRACTICE_LOGS_DIR)
+    attach_indicator_history(daily_inputs)
     snapshots = load_portfolio_snapshots(PRACTICE_PORTFOLIO_HISTORY_DIR)
     log_dates = list(daily_inputs)
     replay_days, warning = choose_replay_days(list_replayable_days(log_dates, list(snapshots)), requested_days)
@@ -500,6 +587,7 @@ def run_replay(code_root: Path, requested_days: int | None) -> dict:
 
     return {
         "code_root": str(code_root),
+        "setting_overrides": applied_overrides,
         "warning": warning,
         "start": {"date": start_date, "account_value": start_snapshot["account_value"]},
         "daily": daily_records,
@@ -519,10 +607,16 @@ def parse_args() -> argparse.Namespace:
     run_parser.add_argument("--code-root", required=True, help="要用哪一版程式做決策（repo 或 worktree 路徑）")
     run_parser.add_argument("--days", type=int, default=None, help="回放最近幾天（預設全部可用天數）")
     run_parser.add_argument("--output", required=True, help="結果 JSON 路徑")
+    run_parser.add_argument(
+        "--setting", action="append", default=[], help="覆寫 settings 值，例如 NO_TRADE_BAND_PCT=0.01（可重複）"
+    )
 
     compare_parser = subparsers.add_parser("compare", help="比對兩次回放，印出改前改後表格")
     compare_parser.add_argument("before", help="改前（main）的回放結果 JSON")
     compare_parser.add_argument("after", help="改後（工作目錄）的回放結果 JSON")
+
+    compare_many_parser = subparsers.add_parser("compare-many", help="多組回放並排比較，第一組當基準")
+    compare_many_parser.add_argument("results", nargs="+", help="標籤=回放結果JSON，例如 ①現況=before.json")
     return parser.parse_args()
 
 
@@ -542,11 +636,19 @@ def main() -> int:
     _ensure_fixed_hash_seed()
     args = parse_args()
     if args.command == "run":
-        result = run_replay(Path(args.code_root).resolve(), args.days)
+        result = run_replay(Path(args.code_root).resolve(), args.days, args.setting)
         Path(args.output).write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
         if result["warning"]:
             print(f"⚠️ {result['warning']}")
         print(f"回放完成：{len(result['daily'])} 天 → {args.output}")
+        return 0
+
+    if args.command == "compare-many":
+        labeled_results = []
+        for item in args.results:
+            label, _, path = item.partition("=")
+            labeled_results.append((label, json.loads(Path(path).read_text(encoding="utf-8"))))
+        print(render_multi_comparison_table(labeled_results))
         return 0
 
     before = json.loads(Path(args.before).read_text(encoding="utf-8"))

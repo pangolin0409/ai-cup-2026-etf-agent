@@ -75,6 +75,34 @@ def evaluate_buy_conditions(indicators: dict) -> dict:
     }
 
 
+def confirm_buy_state(raw_buy_states: list[bool], confirm_days: int) -> bool:
+    """連續確認：當天條件跟目前狀態不同，要連續 confirm_days 天都不同才切換。
+
+    raw_buy_states 由舊到新（每天「三項條件是否全成立」）；第一天直接當起始狀態。
+    """
+
+    confirmed_state = raw_buy_states[0]
+    streak_value, streak_length = None, 0
+    for raw_state in raw_buy_states:
+        streak_length = streak_length + 1 if raw_state == streak_value else 1
+        streak_value = raw_state
+        if raw_state != confirmed_state and streak_length >= confirm_days:
+            confirmed_state = raw_state
+    return confirmed_state
+
+
+def decide_buy_signal(indicators: dict) -> bool:
+    """今天要不要給 BUY：三項買入條件連續 BUY_SIGNAL_CONFIRM_DAYS 天成立才從 HOLD 轉 BUY，
+    連續同樣天數不成立才從 BUY 轉 HOLD（#6，見 settings 的回放比較）。
+
+    indicators["indicator_history"]：前幾天的指標（由舊到新，不含今天）。沒有歷史時退回只看今天。
+    """
+
+    history = indicators.get("indicator_history", [])[-settings.SIGNAL_HISTORY_DAYS:]
+    raw_buy_states = [all(evaluate_buy_conditions(day).values()) for day in [*history, indicators]]
+    return confirm_buy_state(raw_buy_states, settings.BUY_SIGNAL_CONFIRM_DAYS)
+
+
 def evaluate_hard_stop_loss(pnl_pct: float) -> dict | None:
     """類型 1 - 硬停損：跌幅 > -5% 賣 50%，跌幅 > -7% 全賣。必須執行，不受大跌日特殊處理影響，也不經過 LLM。"""
 
@@ -191,6 +219,7 @@ def build_stock_features(
         "pnl_pct": round(pnl_pct, 4),
         "buy_conditions": buy_conditions,
         "buy_conditions_met_count": sum(buy_conditions.values()),
+        "buy_signal_active": decide_buy_signal(indicators),
         "overbought_sell_candidate": overbought_candidate,
         "trend_reverse_sell_candidate": trend_reverse_candidate,
     }
@@ -244,7 +273,7 @@ def generate_signal_by_rules(code: str, features: dict) -> dict:
     buy_conditions = features["buy_conditions"]
     confidence = classify_buy_confidence(buy_conditions)
     is_held = features["is_held"]
-    if all(buy_conditions.values()):
+    if features["buy_signal_active"]:
         action = BUY
         reasoning = f"（規則版）三項買入條件皆滿足，信心度 {confidence:.2f}"
         # 新進場（原本沒持股）才重置成Full／清空breakout_seen；已持股的加碼
@@ -372,9 +401,38 @@ def _ensure_breakout_seen(signal: dict, features: dict) -> dict:
     return signal
 
 
+def _strip_indicator_history(stock_features: dict) -> dict:
+    """提示詞不放前幾天的指標：確認結果已經算成 buy_signal_active，省 token、避免 LLM 自己重算。"""
+
+    stripped = {}
+    for code, features in stock_features.items():
+        indicators = {k: v for k, v in features["indicators"].items() if k != "indicator_history"}
+        stripped[code] = {**features, "indicators": indicators}
+    return stripped
+
+
+def _ensure_buy_hold_follows_confirmation(signal: dict, features: dict) -> dict:
+    """BUY／HOLD 一律照程式算好的 buy_signal_active（#6）：LLM 只寫理由，不改方向。
+
+    SELL 不動（超買／趨勢反轉的取捨仍由 LLM 判斷）；硬停損沒有 features，也不動。
+    """
+
+    if signal.get("action") not in (BUY, HOLD) or "buy_signal_active" not in features:
+        return signal
+    confirmed_action = BUY if features["buy_signal_active"] else HOLD
+    if signal["action"] == confirmed_action:
+        return signal
+    corrected = dict(signal)
+    corrected["action"] = confirmed_action
+    corrected["reasoning"] = (
+        f"{signal.get('reasoning', '')}（系統依連續 {settings.BUY_SIGNAL_CONFIRM_DAYS} 天確認規則校正為 {confirmed_action}）"
+    )
+    return corrected
+
+
 def build_strategist_prompt(stock_features: dict, market_condition: dict) -> str:
     base_prompt = load_prompt_text(str(STRATEGIST_PROMPT_PATH))
-    context = {"stocks": stock_features, "market_condition": market_condition}
+    context = {"stocks": _strip_indicator_history(stock_features), "market_condition": market_condition}
     return (
         f"{base_prompt}\n\n"
         "【本次真實輸入資料】（硬停損已由系統直接執行，不在這份清單內，不用你判斷）\n"
@@ -461,6 +519,7 @@ class StrategistAgent(BaseAgent):
 
         def _finalize_signal(code: str, signal: dict) -> dict:
             features = stock_features.get(code, {})
+            signal = _ensure_buy_hold_follows_confirmation(signal, features)
             signal = _ensure_position_tag(signal, features)
             signal = _ensure_breakout_seen(signal, features)
             return _ensure_position_action(signal)

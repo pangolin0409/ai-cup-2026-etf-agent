@@ -160,6 +160,9 @@ def test_summarize_replay_hand_calculated():
         "transaction_cost": 150.0,
         "compliance_fail_days": 1,
         "final_account_value": 1010.0,
+        "buy_hold_flip_count": 0,  # 舊格式紀錄沒有這三個欄位，視為 0
+        "hold_signal_buy_count": 0,
+        "max_cash_ratio": 0.0,
     }
 
 
@@ -199,7 +202,8 @@ def test_comparison_table_shows_signed_difference():
     """RPL-17：差異欄帶正負號，沒變寫 0。"""
 
     before = {"trade_count": 10, "buy_count": 4, "sell_count": 6, "round_trip_count": 2,
-              "transaction_cost": 1000.0, "compliance_fail_days": 0, "final_account_value": 5000.0}
+              "transaction_cost": 1000.0, "compliance_fail_days": 0, "final_account_value": 5000.0,
+              "buy_hold_flip_count": 0, "hold_signal_buy_count": 0, "max_cash_ratio": 0.12}
     after = {**before, "trade_count": 7, "final_account_value": 5200.0}
     table = replay.render_comparison_table(before, after)
     assert "| 交易筆數 | 10 | 7 | −3 |" in table
@@ -222,3 +226,65 @@ def test_daily_differences_says_identical_when_nothing_changed():
 
     records = [_record("d1", [("A", "BUY")])]
     assert replay.render_daily_differences(records, records) == "（每天的交易都一樣）"
+
+
+def test_summarize_counts_hold_signal_buys_and_max_cash():
+    """RPL-20：HOLD 信號卻買進 d1 有 2 檔、d2 有 1 檔 → 3；現金比例取最高 18%（#6）。"""
+
+    first_day = {**_record("d1", []), "hold_signal_buy_codes": ["A", "B"], "cash_ratio": 0.12}
+    second_day = {**_record("d2", []), "hold_signal_buy_codes": ["C"], "cash_ratio": 0.18}
+    summary = replay.summarize_replay({"start": {"date": "d0", "account_value": 100.0}, "daily": [first_day, second_day]})
+    assert summary["hold_signal_buy_count"] == 3
+    assert summary["max_cash_ratio"] == 0.18
+
+
+def test_setting_override_rejects_unknown_name():
+    """RPL-21：--setting 只能覆寫 settings 已有的名稱，打錯直接報錯，不能默默跑錯組。"""
+
+    class FakeSettings:
+        SOME_MODE = "a"
+        SOME_RATIO = 0.02
+
+    settings = FakeSettings()
+    assert replay._apply_setting_overrides(settings, ["SOME_MODE=b"]) == {"SOME_MODE": "b"}
+    assert settings.SOME_MODE == "b"
+    replay._apply_setting_overrides(settings, ["SOME_RATIO=0.01"])
+    assert settings.SOME_RATIO == 0.01  # 數字照原本型別轉換，不會變字串
+    try:
+        replay._apply_setting_overrides(settings, ["SOME_MOD=b"])
+    except ValueError:
+        return
+    raise AssertionError("打錯名稱應該報錯")
+
+
+def test_multi_comparison_table_diffs_against_first_group():
+    """RPL-22：多組並排，第一組當基準，其他欄附差異。"""
+
+    baseline = {"start": {"date": "d0", "account_value": 100.0}, "daily": [_record("d1", [("A", "BUY"), ("B", "BUY")])]}
+    variant = {"start": {"date": "d0", "account_value": 100.0}, "daily": [_record("d1", [("A", "BUY")])]}
+    table = replay.render_multi_comparison_table([("①", baseline), ("②", variant)])
+    assert "| 指標 | ① | ② |" in table
+    assert "| 交易筆數 | 2 | 1（−1） |" in table
+
+
+def test_attach_indicator_history_uses_only_previous_logs():
+    """RPL-23：當天的 indicator_history 只含前幾份日誌（由舊到新），不含當天、不含未來。"""
+
+    def day(k):
+        return {"market_data": {"A": {"MA20": 1, "MA60": 1, "K": k, "D": 0, "bb_pct_b": 0.5}}}
+
+    daily_inputs = {"d1": day(10), "d2": day(20), "d3": day(30)}
+    replay.attach_indicator_history(daily_inputs, history_days=10)
+    assert daily_inputs["d1"]["market_data"]["A"]["indicator_history"] == []
+    assert [h["K"] for h in daily_inputs["d3"]["market_data"]["A"]["indicator_history"]] == [10, 20]
+
+
+def test_count_buy_hold_flips():
+    """RPL-24：A 走 BUY→HOLD→BUY 算 2 次；B 走 HOLD→SELL→HOLD 不算（SELL 不屬於 BUY↔HOLD）。"""
+
+    records = [
+        {"signal_actions": {"A": "BUY", "B": "HOLD"}},
+        {"signal_actions": {"A": "HOLD", "B": "SELL"}},
+        {"signal_actions": {"A": "BUY", "B": "HOLD"}},
+    ]
+    assert replay.count_buy_hold_flips(records) == 2

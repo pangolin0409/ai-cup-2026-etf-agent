@@ -267,6 +267,140 @@ def apply_daily_allocation_shift_cap(
     return adjusted
 
 
+MIN_DISTRIBUTABLE_SURPLUS = 1e-9  # 剩下的資金小於此值視為分完，避免浮點雜訊讓迴圈空轉
+
+
+def _current_allocation_pct(code: str, current_holdings: dict, market_data: dict, account_value: float) -> float:
+    """目前實際持股權重 = 持股股數 × 前一日收盤價 ÷ 帳戶淨值（跟 apply_signal_adjustment 同一個基準）。"""
+
+    current_shares = current_holdings.get(code, {}).get("shares", 0)
+    indicators = market_data.get(code)
+    if not current_shares or not indicators or not account_value:
+        return 0.0
+    return current_shares * indicators["order_sizing_close"] / account_value
+
+
+def cap_hold_signals_at_current(
+    allocation: dict,
+    signal_analysis: dict,
+    current_holdings: dict,
+    market_data: dict,
+    account_value: float,
+    exempt_codes: set[str],
+) -> tuple[dict, float]:
+    """HOLD 信號的股票，目標配置不得高於目前實際持股權重（#6）。
+
+    HOLD 的意思是「觀望」：沒持股就是不開新倉（目標 0），有持股就是不加碼（可以
+    減碼，例如配置上限、Active Share 要求降權）。Allocator 原本只看 SELL，HOLD
+    跟 BUY 一樣照分數配置——10/14 的 2303 停損隔天 Strategist 判「不符合開倉條件」，
+    Allocator 還是照分數買回 98 張。
+
+    exempt_codes：合規要求補足檔數時加進來的股票，那是為了符合官方檔數規則，
+    不是信號決定，砍掉會讓檔數補不回來、合規重試空轉。
+
+    Returns:
+        (調整後的配置, 被砍掉的配置合計＝空出來要重新分配的資金%)
+    """
+
+    adjusted = dict(allocation)
+    surplus = 0.0
+    for code, target in allocation.items():
+        if code in exempt_codes or signal_analysis.get(code, {}).get("action") != HOLD:
+            continue
+        current_pct = _current_allocation_pct(code, current_holdings, market_data, account_value)
+        if target > current_pct:
+            adjusted[code] = current_pct
+            surplus += target - current_pct
+    return adjusted, surplus
+
+
+def _buy_signal_room(
+    code: str, allocation: dict, current_holdings: dict, market_data: dict, account_value: float
+) -> float:
+    """BUY 股票還能加碼多少%：同時受單股上限、單日變動上限（MAX_DAILY_ALLOCATION_SHIFT_PCT）限制。"""
+
+    single_stock_limit = (
+        settings.TSMC_ALLOCATION_LIMIT if code == settings.TSMC_STOCK_CODE else settings.OTHER_STOCK_ALLOCATION_LIMIT
+    )
+    yesterday_pct = _current_allocation_pct(code, current_holdings, market_data, account_value)
+    ceiling = min(single_stock_limit, yesterday_pct + MAX_DAILY_ALLOCATION_SHIFT_PCT)
+    return max(ceiling - allocation.get(code, 0.0), 0.0)
+
+
+def _fill_pro_rata(allocation: dict, rooms: dict[str, float], surplus: float) -> dict:
+    """依目前配置比例分攤；某檔頂到加碼空間，多的再依比例分給其他還有空間的股票（注水法）。"""
+
+    adjusted = dict(allocation)
+    remaining_rooms = dict(rooms)
+    remaining = surplus
+    while remaining > MIN_DISTRIBUTABLE_SURPLUS:
+        open_codes = [code for code, room in remaining_rooms.items() if room > MIN_DISTRIBUTABLE_SURPLUS]
+        if not open_codes:
+            break
+        weight_by_code = {code: adjusted.get(code, 0.0) for code in open_codes}
+        total_weight = sum(weight_by_code.values())
+        if total_weight <= 0:
+            weight_by_code = {code: 1.0 for code in open_codes}  # 全部是 0% 時改均分，避免除以 0
+            total_weight = float(len(open_codes))
+        distributed_this_round = 0.0
+        for code in open_codes:
+            share_of_surplus = remaining * weight_by_code[code] / total_weight
+            add = min(share_of_surplus, remaining_rooms[code])
+            adjusted[code] = adjusted.get(code, 0.0) + add
+            remaining_rooms[code] -= add
+            distributed_this_round += add
+        remaining -= distributed_this_round
+    return adjusted
+
+
+def apply_hold_signal_gate(
+    allocation: dict,
+    signal_analysis: dict,
+    current_holdings: dict,
+    market_data: dict,
+    account_value: float,
+    exempt_codes: set[str],
+    ineligible_buy_codes: set[str],
+) -> dict:
+    """HOLD 不准加碼，空出來的錢依配置比例分給 BUY 信號的股票（#6）。
+
+    2026-10-17 用 9/22–10/16 練習期回放比較四組（使用者 10/18 選定依比例）：
+    | 組別 | HOLD卻買進 | 來回交易 | 成本 | 合規沒過 | 現金最高 |
+    | 現況（照分數配置） | 22 | 32 | 661萬 | 0 | 23.2% |
+    | 空出來留現金 | 0 | 16 | 663萬 | 6天 | 35.1%（超過官方25%） |
+    | 由大到小塞給BUY | 0 | 19 | 878萬 | 0 | 21.9% |
+    | 依比例分給BUY（採用） | 0 | 21 | 913萬 | 0 | 19.7% |
+    依比例比由大到小多 35 萬成本，換來分散在多檔、現金離 25% 上限較遠。
+
+    AllocatorAgent.run() 呼叫兩次：反饋調整之前一次（補檔數、現金反饋才看得到真實配置），
+    單股上限之前再一次（攔住現金反饋加回 HOLD 的錢），不用在每個調整步驟各自判斷信號。
+
+    轉給 BUY 的錢最多補到 settings.TARGET_INVESTMENT_RATIO，其餘留現金。
+
+    ineligible_buy_codes：不收空出來資金的 BUY 股票（半導體防禦期間的半導體股，
+    不能把防禦模式減掉的錢又塞回去）。
+    """
+
+    adjusted, surplus = cap_hold_signals_at_current(
+        allocation, signal_analysis, current_holdings, market_data, account_value, exempt_codes
+    )
+    if surplus <= 0:
+        return adjusted
+
+    # 轉給 BUY 最多補到目標投資比例，不能把現金壓到安全水位以下——回放實測沒有這條
+    # 上限時，10/02 現金只剩 0.2%、10/05 現金變負數，整組觸發 100% 現金保底。
+    room_to_investment_target = max(settings.TARGET_INVESTMENT_RATIO - sum(adjusted.values()), 0.0)
+    surplus = min(surplus, room_to_investment_target)
+
+    buy_codes = [
+        code
+        for code, signal in signal_analysis.items()
+        if signal.get("action") == BUY and code in adjusted and code not in ineligible_buy_codes
+    ]
+    rooms = {code: _buy_signal_room(code, adjusted, current_holdings, market_data, account_value) for code in buy_codes}
+    return _fill_pro_rata(adjusted, rooms, surplus)
+
+
 def apply_semiconductor_risk_off_adjustment(allocation: dict, sector_by_code: dict) -> dict:
     """半導體risk-off防禦模式觸發時的配置調整（見
     utils/macro_risk_signals.py、agents/selector.py 的模組說明）：
@@ -391,20 +525,24 @@ def decide_stock_list_by_rules(
     """
 
     stock_sectors = {c["code"]: c.get("sector", "未分類") for c in candidate_pool}
-    current_count = len(allocation)
+    # 檔數只算配置 > 0 的股票，跟 Compliance check_stock_count() 算 target_shares > 0 一致。
+    # 2026-10-18（#6）：原本用 len(allocation)，連配置 0% 的股票（SELL 出清、HOLD 閘門歸零）
+    # 都算進去——合規說只剩 19 檔，這裡卻算成不缺，重試 2 次都沒補，回放 10/16 實測。
+    held_codes = [code for code, weight in allocation.items() if weight > 0]
+    current_count = len(held_codes)
 
     if current_count > settings.SELECTOR_TARGET_MAX:
         excess = current_count - settings.SELECTOR_TARGET_MAX
         sector_totals = _compute_sector_totals(allocation, stock_sectors)
         # 配置比例低的優先移除；比例相近時，該股票所屬產業占比越高的越優先移除（鼓勵分散）
         removal_ranking = sorted(
-            allocation,
+            held_codes,
             key=lambda c: (allocation[c], -sector_totals.get(stock_sectors.get(c, "未分類"), 0.0)),
         )
         return {"stocks_to_add": [], "stocks_to_remove": removal_ranking[:excess]}
 
     shortage = max(settings.SELECTOR_TARGET_MIN - current_count, 0)
-    already_selected = set(allocation)
+    already_selected = set(held_codes)  # 配置 0% 的股票也可以再補回來
     addable_candidates = _describe_addable_candidates(candidate_pool, already_selected, market_data)
     sector_totals = _compute_sector_totals(allocation, stock_sectors)
 
@@ -850,8 +988,8 @@ class AllocatorAgent(BaseAgent):
         trace.record("shift_cap", allocation)
 
         risk_off_active = state.get("semiconductor_risk_off", {}).get("active", False)
+        sector_by_code = {c["code"]: c.get("sector", "未分類") for c in state.get("candidate_pool", [])}
         if risk_off_active:
-            sector_by_code = {c["code"]: c.get("sector", "未分類") for c in state["candidate_pool"]}
             allocation = apply_semiconductor_risk_off_adjustment(allocation, sector_by_code)
             trace.record("risk_off", allocation)
 
@@ -862,6 +1000,24 @@ class AllocatorAgent(BaseAgent):
             "semiconductor_risk_off_applied": risk_off_active,
             "retry_count": 0,
         }
+        stock_count_added_codes: set[str] = set()  # 合規補檔數加進來的股票，HOLD 閘門不砍
+        semiconductor_codes_during_risk_off = {
+            code for code, sector in sector_by_code.items() if sector == settings.SEMICONDUCTOR_SECTOR_NAME
+        } if risk_off_active else set()
+
+        # HOLD 閘門跑兩次（#6）：這裡先跑，反饋調整（補檔數、現金）才看得到真實的配置——
+        # 回放 10/16 實測：閘門只在最後跑時，補檔數算成 21 檔不用補，閘門歸零後只剩 17 檔。
+        # 最後再跑一次，攔住現金反饋加回 HOLD 的錢。
+        allocation = apply_hold_signal_gate(
+            allocation,
+            signal_analysis,
+            state["current_holdings"],
+            state["market_data"],
+            state["account_value"],
+            exempt_codes=set(),
+            ineligible_buy_codes=semiconductor_codes_during_risk_off,
+        )
+        trace.record("hold_gate", allocation)
 
         feedback_source = state.get("pending_feedback_source")
         if feedback_source == "risk":
@@ -885,6 +1041,7 @@ class AllocatorAgent(BaseAgent):
                 allocation = apply_stock_list_changes(
                     allocation, list_decision["stocks_to_add"], list_decision["stocks_to_remove"]
                 )
+                stock_count_added_codes.update(list_decision["stocks_to_add"])
                 trace.record("stock_count", allocation)
 
             cash_adjustment = suggested_adjustments.get("cash")
@@ -914,6 +1071,7 @@ class AllocatorAgent(BaseAgent):
                 allocation = apply_stock_list_changes(
                     allocation, list_decision["stocks_to_add"], list_decision["stocks_to_remove"]
                 )
+                stock_count_added_codes.update(list_decision["stocks_to_add"])
                 trace.record("stock_count", allocation)
 
             # Active Share 調整要在 cash_adjustment 之前：降低重疊股權重會釋出
@@ -938,6 +1096,18 @@ class AllocatorAgent(BaseAgent):
 
             adjustment_history["compliance_adjusted"] = True
             adjustment_history["retry_count"] = state.get("compliance_attempt", 0)
+
+        # 第二次 HOLD 閘門：攔住反饋調整（現金反饋加碼占比最高的股票）加回 HOLD 的錢
+        allocation = apply_hold_signal_gate(
+            allocation,
+            signal_analysis,
+            state["current_holdings"],
+            state["market_data"],
+            state["account_value"],
+            exempt_codes=stock_count_added_codes,
+            ineligible_buy_codes=semiconductor_codes_during_risk_off,
+        )
+        trace.record("hold_gate", allocation)
 
         allocation = enforce_allocation_caps(allocation)
         trace.record("allocation_cap", allocation)

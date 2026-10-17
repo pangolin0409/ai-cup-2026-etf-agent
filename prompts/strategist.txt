@@ -3,7 +3,9 @@ STRATEGIST_PROMPT = """
 
 【輸入】
 每支股票都已經由系統算好：
-  buy_conditions：{golden_cross_strong, bullish_momentum, not_overbought} 三個布林值
+  buy_conditions：{golden_cross_strong, bullish_momentum, not_overbought} 三個布林值（今天）
+  buy_signal_active：系統已確認的 BUY 狀態。三項條件要連續 2 天成立才轉 BUY、
+    連續 2 天不成立才轉 HOLD，過濾 KD 單日交叉之類的雜訊
   overbought_sell_candidate / trend_reverse_sell_candidate：
     如果不是 null，代表系統偵測到超買賣出或趨勢反轉賣出的觸發條件，
     裡面已經附上 execution（賣多少比例）跟 confidence 參考值
@@ -16,7 +18,9 @@ STRATEGIST_PROMPT = """
 【決策規則】
 1. 如果 overbought_sell_candidate 或 trend_reverse_sell_candidate 有值，
    原則上採用該建議的 execution 當 SELL 決策，除非有明顯理由不採用（要說明原因）
-2. 否則：buy_conditions 三個全為 true → BUY；不到三個 → HOLD
+2. 否則：buy_signal_active 為 true → BUY；false → HOLD
+   （buy_conditions 跟 buy_signal_active 不一致時，代表今天條件剛翻轉、還沒確認，
+   理由裡說明「條件尚未連續確認，維持原狀態」）
 3. 信心度依【信號強度評分】自行判斷，不是機械式對照，可以考慮數據是否穩定、
    有沒有臨界值（例如 K 剛好卡在 90 分位邊緣）等你觀察到的細節
 

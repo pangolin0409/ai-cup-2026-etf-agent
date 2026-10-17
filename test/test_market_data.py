@@ -124,3 +124,24 @@ def test_fill_keeps_timezone_aware_index():
     filled = MarketDataLoader._fill_missing_basis_bar(history, "2026-10-13", "2026-10-12", QUOTE_1012)
     assert str(filled.index.tz) == "Asia/Taipei"
     assert list(filled.index.date.astype(str)) == ["2026-10-08", "2026-10-12"]
+
+
+def test_indicator_history_takes_days_before_latest_and_skips_nan():
+    """#6：indicator_history 取最新一天「之前」的 N 天，由舊到新；指標還是 NaN 的天跳過。
+
+    手算：5 天資料、N=3 → 取第 2–4 天（不含第 5 天＝最新）；第 2 天 MA60 是 NaN → 只剩第 3、4 天。
+    """
+
+    nan = float("nan")
+    history = MarketDataLoader._indicator_history(
+        ma_short=pd.Series([1.0, 2.0, 3.0, 4.0, 5.0]),
+        ma_long=pd.Series([nan, nan, 30.0, 40.0, 50.0]),
+        k_line=pd.Series([10.0, 20.0, 30.0, 40.0, 50.0]),
+        d_line=pd.Series([5.0, 15.0, 25.0, 35.0, 45.0]),
+        bb_pct_b=pd.Series([0.1, 0.2, 0.3, 0.4, 0.5]),
+        history_days=3,
+    )
+    assert history == [
+        {"MA20": 3.0, "MA60": 30.0, "K": 30.0, "D": 25.0, "bb_pct_b": 0.3},
+        {"MA20": 4.0, "MA60": 40.0, "K": 40.0, "D": 35.0, "bb_pct_b": 0.4},
+    ]
