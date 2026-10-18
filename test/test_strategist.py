@@ -470,3 +470,54 @@ def test_str36_buy_pct_b_threshold_independent_of_overbought_line(monkeypatch):
     features = build_stock_features("X", indicators, None, is_large_decline_day=False)
     assert features["buy_conditions"]["not_overbought"] is False
     assert evaluate_overbought_sell(indicators, True, POSITION_TAG_FULL, breakout_seen=True) is not None
+
+
+# ---------------------------------------------------------------------------
+# LLM 決定先不賣（HOLD），不被校正成 BUY 加碼（#30）
+# ---------------------------------------------------------------------------
+
+
+# STR-37: 有超買或死叉賣出候選、LLM 給 HOLD → 維持 HOLD；沒有候選時照常校正成 BUY
+def test_str37_llm_hold_kept_when_sell_candidate_exists():
+    llm_hold = {"action": HOLD, "reasoning": "超買但動能仍強，先不賣"}
+    for candidate_key in ("overbought_sell_candidate", "trend_reverse_sell_candidate"):
+        features = {"buy_signal_active": True, candidate_key: {"action": "SELL_50_PERCENT", "sell_amount": 0.5}}
+        assert _ensure_buy_hold_follows_confirmation(llm_hold, features) == llm_hold
+
+    no_candidate = {"buy_signal_active": True, "overbought_sell_candidate": None, "trend_reverse_sell_candidate": None}
+    assert _ensure_buy_hold_follows_confirmation(llm_hold, no_candidate)["action"] == BUY
+
+
+class _LlmSaysHoldClient:
+    """假 LLM：先拿規則版結果，再把每檔都改成 HOLD（模擬 LLM 決定不執行超買賣出）。"""
+
+    def call_with_guardrail(self, prompt, schema_validator, fallback_fn):
+        result = fallback_fn()
+        for signal in result["signal_analysis"].values():
+            signal["action"] = HOLD
+            signal.pop("position_action", None)
+            signal.pop("sell_type", None)
+        return result, "llm"
+
+
+# STR-38: ★ 跨函式：持股站上通道後跌回（超買候選），BUY 三條件也成立，LLM 給 HOLD → 最終 HOLD、不加碼
+def test_str38_strategist_keeps_llm_hold_with_overbought_candidate():
+    bullish_inside_band = {**BULLISH_DAY, "bb_pct_b": 0.95}
+    indicators = {
+        **make_indicators(close=100, ma20=110, ma60=100, k=60, d=50, bb_pct_b=0.95),
+        "indicator_history": [bullish_inside_band, bullish_inside_band],
+    }
+    holding = {"shares": 1000, "avg_cost": 100.0, "holding_days": 10, "position_tag": POSITION_TAG_FULL, "breakout_seen": True}
+    state = {
+        "market_data": {"2882": indicators},
+        "current_holdings": {"2882": holding},
+        "market_condition": {"is_large_decline": False, "index_change_pct": 0.0},
+        "selected_stocks": ["2882"],
+        "decision_sources": {},
+    }
+
+    features = build_stock_features("2882", indicators, holding, is_large_decline_day=False)
+    assert features["overbought_sell_candidate"] and features["buy_signal_active"]  # 情境成立：兩個訊號同時存在
+
+    signal = StrategistAgent(gemini_client=_LlmSaysHoldClient()).run(state)["signal_analysis"]["2882"]
+    assert signal["action"] == HOLD

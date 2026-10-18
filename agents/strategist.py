@@ -468,9 +468,14 @@ def _ensure_buy_hold_follows_confirmation(signal: dict, features: dict) -> dict:
     """BUY／HOLD 一律照程式算好的 buy_signal_active（#6）：LLM 只寫理由，不改方向。
 
     SELL 不動（超買／趨勢反轉的取捨仍由 LLM 判斷）；硬停損沒有 features，也不動。
+    有超買或死叉賣出候選、LLM 決定先不賣而給 HOLD 時，維持 HOLD（#30）：
+    超買候選跟 BUY 共用 %B ≤ 1 那條線（#25），不擋的話「先不賣」會被校正成「加碼」。
     """
 
     if signal.get("action") not in (BUY, HOLD) or "buy_signal_active" not in features:
+        return signal
+    has_sell_candidate = bool(features.get("overbought_sell_candidate") or features.get("trend_reverse_sell_candidate"))
+    if signal["action"] == HOLD and has_sell_candidate:
         return signal
     confirmed_action = BUY if features["buy_signal_active"] else HOLD
     if signal["action"] == confirmed_action:
