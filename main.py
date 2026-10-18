@@ -17,16 +17,11 @@ from datetime import date as date_cls
 from config import settings
 from agents.selector import SelectorAgent
 from orchestrator import build_orchestrator
-from utils.active_share_streak import (
-    check_active_share_streak_progress,
-    load_active_share_streak,
-    save_active_share_streak,
-    update_active_share_streak,
-)
+from utils.active_share_streak import check_active_share_streak_progress, update_active_share_streak
 from utils.holdings_reconciliation import fetch_official_holdings
 from utils.dplan_writer import DPlanValidationError, build_dplan, now_taipei_iso, validate_dplan, write_dplan
 from utils.logger import PipelineLogger, RunEventLog
-from utils.macro_risk_signals import evaluate_semiconductor_risk_off, load_risk_off_state, save_risk_off_state
+from utils.macro_risk_signals import evaluate_semiconductor_risk_off
 from utils.market_data import MarketDataLoader
 from utils.portfolio_writer import roll_forward_portfolio
 from utils.run_events import (
@@ -40,8 +35,14 @@ from utils.run_events import (
 )
 from utils.settlement import build_plan_record, ensure_portfolio_settled_for_plan, save_plan_record
 from update_active_etf_holdings import update_active_etf_holdings
-from utils.reentry_cooldown import load_reentry_cooldown_tracker, save_reentry_cooldown_tracker
-from utils.single_stock_overage import load_overage_tracker, save_overage_tracker
+from utils.memory_store import (
+    attach_position_memory,
+    build_memory_proposal,
+    commit_memory,
+    load_memory_store,
+    memory_to_pipeline_inputs,
+    save_memory_store,
+)
 from utils.state_manager import create_initial_state
 from utils.submission_tracker import check_submission_progress
 from utils.trading_calendar import is_market_holiday, is_weekend, previous_trading_day
@@ -126,22 +127,20 @@ def run_pipeline(
     candidate_pool = loader.load_candidate_pool()
     historical_return = loader.load_historical_return()
     active_etf_holdings = loader.load_active_etf_holdings()
-    overage_tracker = load_overage_tracker()
-    reentry_cooldown_tracker = load_reentry_cooldown_tracker()
-
-    risk_off_state = load_risk_off_state()
-    risk_off_evaluation = evaluate_semiconductor_risk_off(date, risk_off_state)
+    memory = load_memory_store()
+    memory_inputs = memory_to_pipeline_inputs(memory)
+    risk_off_evaluation = evaluate_semiconductor_risk_off(date, memory_inputs["risk_off_state"])
 
     initial_state = create_initial_state(
         date=date,
         account_value=portfolio.get("account_value", settings.INITIAL_CAPITAL),
         current_cash=portfolio.get("cash", settings.INITIAL_CAPITAL),
-        current_holdings=portfolio.get("holdings", {}),
+        current_holdings=attach_position_memory(portfolio.get("holdings", {}), memory),
         candidate_pool=candidate_pool,
         historical_return=historical_return,
         active_etf_holdings=active_etf_holdings,
-        overage_tracker=overage_tracker,
-        reentry_cooldown_tracker=reentry_cooldown_tracker,
+        overage_tracker=memory_inputs["overage_tracker"],
+        reentry_cooldown_tracker=memory_inputs["reentry_cooldown_tracker"],
         semiconductor_risk_off={
             "active": risk_off_evaluation["active"],
             "sox_cumulative_return_pct": risk_off_evaluation["sox_cumulative_return_pct"],
@@ -193,18 +192,23 @@ def run_pipeline(
     if event_log is not None:
         event_log.record_all(collect_dplan_events(submitted_dplan, dplan_path, dplan_validation_error, narration_log))
 
+    # 跨天記憶只收 pipeline 最後一次的結果（Compliance 重試會被呼叫好幾次），存成提案；
+    # 由 settle.py 依實際成交落定才寫進記憶庫（ADR-0012）。
+    active_share_status = final_state.get("compliance_check", {}).get("checks", {}).get("active_share", {}).get("status", "PASS")
+    memory_proposal = build_memory_proposal(
+        final_state,
+        risk_off_evaluation["updated_state"],
+        update_active_share_streak(memory_inputs["active_share_streak"], active_share_status, date),
+    )
+    final_state["memory_proposal"] = memory_proposal
+
     if settle_immediately:
-        roll_forward_portfolio(final_state, force=force_rollover)
+        snapshot = roll_forward_portfolio(final_state, force=force_rollover)
+        save_memory_store(commit_memory(memory, memory_proposal, snapshot["holdings"], date))
     else:
         # settle.py 照實際繳交的委託結算；D-Plan 沒寫出來就記成沒有委託
-        save_plan_record(build_plan_record(final_state, portfolio.get("date", ""), submitted_dplan))
-
-    # 單股超限5天寬限期的追蹤狀態，統一在這裡（pipeline真正跑完一次之後）才寫回硬碟，
-    # 不在 compliance_checker.py 裡面寫——同一天可能因為重試被呼叫好幾次，只有最後
-    # 真正的執行結果才該落地。
-    save_overage_tracker(final_state.get("overage_tracker", overage_tracker))
-    save_reentry_cooldown_tracker(final_state.get("reentry_cooldown_tracker", reentry_cooldown_tracker))
-    save_risk_off_state(risk_off_evaluation["updated_state"])
+        plan_record = build_plan_record(final_state, portfolio.get("date", ""), submitted_dplan)
+        save_plan_record({**plan_record, "memory_proposal": memory_proposal})
 
     logger.log_final_decision(final_decision_status, str(report_path))
     log_path = logger.save_daily_log(date)
@@ -300,12 +304,7 @@ def run_main(args: argparse.Namespace, event_log: RunEventLog) -> int:
     save_warning_log(warning_log)
     print(check_warning_progress(warning_log)["summary"])
 
-    active_share_streak = load_active_share_streak()
-    active_share_streak = update_active_share_streak(
-        active_share_streak, checks.get("active_share", {}).get("status", "PASS"), args.date
-    )
-    save_active_share_streak(active_share_streak)
-    active_share_progress = check_active_share_streak_progress(active_share_streak)
+    active_share_progress = check_active_share_streak_progress(final_state["memory_proposal"]["active_share_streak"])
     print(active_share_progress["summary"])
     event_log.record_all(
         collect_tracker_events(submission_progress, check_warning_progress(warning_log), active_share_progress)

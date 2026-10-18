@@ -138,7 +138,7 @@ sequenceDiagram
     M->>M: 週末／休市日檢查（不是交易日就結束）
     M->>ETF: 從 Fundmeow 更新主動型 ETF 持股
     Note right of ETF: 失敗只印警告，沿用舊資料
-    M->>M: 讀 current_portfolio、候選池、超限寬限期追蹤
+    M->>M: 讀 current_portfolio、候選池、記憶庫 memory_store（倉位標籤補回持股，ADR-0012）
     M->>S: 持倉是否剛好結算到 T-1（空倉放行）
     Note right of S: 沒結算到 T-1 就拒絕執行，提示先跑 settle.py
     M->>MR: 用 ^SOX 判斷半導體 risk-off
@@ -173,9 +173,9 @@ sequenceDiagram
         D-->>M: DPlanValidationError（只記錄，不寫檔）
     end
     M->>M: 事件檔：LLM 撰寫結果、D-Plan 寫出或驗證失敗細項
-    M->>S: 存計畫紀錄 plan_{date}.json（盤前持倉、繳交的委託；沒寫出 D-Plan＝無委託）
-    M->>M: 儲存超限寬限期、risk-off 狀態、日誌
-    M->>T: 繳交進度、警告累計、Active Share 連續天數
+    M->>S: 存計畫紀錄 plan_{date}.json（盤前持倉、繳交的委託、記憶提案；沒寫出 D-Plan＝無委託）
+    M->>M: 儲存日誌（記憶庫不在這裡寫，由 settle.py 依成交落定）
+    M->>T: 繳交進度、警告累計、Active Share 連續天數（取自記憶提案）
     T-->>M: 摘要（附加到報告書第 9 節）
     M->>M: 事件檔：跨日追蹤、RUN_END（中途失敗則只有 PIPELINE_FAILED，END 為 fatal）
     M-->>U: 印出路徑、提醒到後台核對庫存、提醒收盤後結算
@@ -205,7 +205,8 @@ sequenceDiagram
         X-->>S: 均價、收盤價
         ST->>PW: settle_positions（照繳交的委託；無均價＝未成交）
         PW-->>ST: 新持倉、現金（依成交扣手續費／證交稅）、淨值（T 收盤價）
-        ST->>PW: 寫 current_portfolio.json + portfolio_history/
+        ST->>PW: 寫 current_portfolio.json + portfolio_history/（不含倉位標籤）
+        ST->>ST: 記憶提案＋實際成交 → 落定 memory_store.json + memory_history/
         ST->>ST: 事件檔（T 的 jsonl）：作廢、對帳差異、官方違規、結算後現金比例
         ST-->>U: 未成交清單、現金比例、淨值
     end
@@ -233,6 +234,7 @@ D-Plan 驗證失敗時仍會留下計畫紀錄（委託為空），結算後持�
 | Compliance Checker | `agents/compliance_checker.py` | 否 | 7 項競賽規則 |
 | Meta Agent | `agents/meta_agent.py` | 敘述文字才用 | 最終決策、報告書 |
 | D-Plan writer | `utils/dplan_writer.py` | 否 | 組出引用鏈，以官方 schema 驗證 |
+| 跨天記憶庫 | `utils/memory_store.py` | 否 | 個股／投組／市場三層記憶；main 存提案、settle 依成交落定（ADR-0012） |
 | 異常事件檔 | `utils/run_events.py`、`utils/logger.py`（`RunEventLog`） | 否 | 把結算、決策流程、D-Plan、跨日追蹤的結果翻成事件，寫進每晚的 jsonl（ADR-0011） |
 
 ### 練習與實驗（不走正式繳交）

@@ -102,14 +102,14 @@ ACTIVE_ETF_HOLDINGS_PATH = DATA_DIR / "active_etf_holdings.json"
 ACTIVE_ETF_HOLDINGS_SOURCE_URL = "https://act-etf.fundmeow.com/data.json"  # S3 原始外部來源（公開不需認證）
 ACTIVE_ETF_HOLDINGS_TOP_N = 15  # 見update_active_etf_holdings.py、agents/compliance_checker.py的Active Share比較範圍
 
-# 全賣後的冷卻期追蹤（#25）：{代號: 全賣日期}，跨天記住「哪檔剛賣光」，見 agents/strategist.py
-REENTRY_COOLDOWN_TRACKER_PATH = _DATA_DIR_ACTIVE / "reentry_cooldown_tracker.json"
+# 跨天記憶庫（ADR-0012，#26）：倉位標籤、冷卻期、單股超限、Active Share 連續天數、
+# 半導體 risk-off、昨天的目標權重，集中存一份，見 utils/memory_store.py。跟著 TEST_MODE
+# 換到 data/test/ 底下，練習期的記憶不會混進正賽。每次 settle 落定另存一份歷史檔給回放用。
+MEMORY_STORE_PATH = _DATA_DIR_ACTIVE / "memory_store.json"
+MEMORY_HISTORY_DIR = _DATA_DIR_ACTIVE / "memory_history"
 
-# 單股超限5天寬限期追蹤（比賽辦法第六節第(十三)點註3）：股價波動（不是加碼）造成單股
+# 單股超限5天寬限期（比賽辦法第六節第(十三)點註3）：股價波動（不是加碼）造成單股
 # 持股比例超過10%/25%上限時，有5個交易日可以自行減碼，第6個交易日還超標才算違規。
-# 需要跨天記住「這檔股票是哪一天開始超標的」，所以獨立存一份持久化檔案，也跟著
-# TEST_MODE 換到 data/test/ 底下，避免練習期的追蹤紀錄跟真實比賽的搞混。
-SINGLE_STOCK_OVERAGE_TRACKER_PATH = _DATA_DIR_ACTIVE / "single_stock_overage_tracker.json"
 SINGLE_STOCK_OVERAGE_GRACE_TRADING_DAYS = 5
 # 違規（加碼造成、或寬限期滿5天到期）時，把目標權重砍到上限的80%，留安全邊際——
 # 不是砍到剛好貼著上限，避免隔天股價再小漲一點又立刻回到超標邊緣。
@@ -121,7 +121,6 @@ MAX_WARNING_STRIKES = 3
 
 # Active Share 是獨立的「連續2個交易日」退賽規則（比賽辦法第六節第(十三)點），
 # 跟上面累積3次的6項條件是分開的兩套機制，門檻更嚴，沒有容錯空間。
-ACTIVE_SHARE_STREAK_PATH = _DATA_DIR_ACTIVE / "active_share_streak.json"
 ACTIVE_SHARE_MAX_CONSECUTIVE_FAIL_DAYS = 2
 
 # stock_selection/ 是獨立的三層篩選子系統（run_layer1.py→run_layer2.py→
@@ -179,7 +178,6 @@ PROJECT_REPO_BLOB_URL = "https://github.com/pangolin0409/ai-cup-2026-etf-agent/b
 SOX_LOOKBACK_WINDOW_DAYS = 5
 SOX_CUMULATIVE_DECLINE_THRESHOLD_PCT = -3.0
 SOX_RISK_OFF_MIN_HOLD_DAYS = 2
-MACRO_RISK_OFF_STATE_PATH = _DATA_DIR_ACTIVE / "macro_risk_off_state.json"
 
 # 中華電/台灣大/遠傳——150檔候選池裡「通信網路業」分類下，sector_sub明確標註
 # 「低Beta防禦」的電信運營商，跟同產業分類下的網通/光通訊元件股（智邦、聯亞

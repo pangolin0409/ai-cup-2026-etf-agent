@@ -271,8 +271,13 @@ def load_trackers(paths: ModePaths, mode: str) -> dict:
     """三個跨日追蹤器的原始紀錄。正式模式只算正賽開始日之後（跟主程式的計數一致）。"""
 
     warning_log = _read_json(paths.data_dir / "warning_log.json") or []
-    streak = _read_json(paths.data_dir / "active_share_streak.json") or {"consecutive_fail_days": 0, "last_date": None}
-    overage = _read_json(paths.data_dir / "single_stock_overage_tracker.json") or {}
+    memory = _read_json(paths.data_dir / "memory_store.json") or {}  # 跨天記憶庫（ADR-0012）
+    streak = memory.get("portfolio", {}).get("active_share_streak") or {"consecutive_fail_days": 0, "last_date": None}
+    overage = {
+        code: {"over_since": entry["over_limit_since"]}
+        for code, entry in memory.get("stocks", {}).items()
+        if entry.get("over_limit_since")
+    }
 
     if mode == MODE_OFFICIAL:
         warning_log = [entry for entry in warning_log if is_on_or_after_competition_start(entry["date"])]

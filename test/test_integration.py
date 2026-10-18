@@ -227,10 +227,9 @@ def test_intg08_orphaned_holding_flows_through_to_allocation():
 
 def _stub_out_tracker_disk_io(monkeypatch, main_module) -> None:
     """main_module.main() 在 run_pipeline 跑完之後，還會呼叫累積3次警告／Active Share
-    連續天數這兩個追蹤器的 load/save——這兩個函數真的會讀寫硬碟（見
-    utils/warning_tracker.py、utils/active_share_streak.py），pytest 執行環境沒有
-    設定 TEST_MODE=true，會直接寫到真實的 data/warning_log.json、
-    data/active_share_streak.json，汙染真實的比賽追蹤紀錄。這裡測的是 main() 的
+    連續天數這兩個追蹤器——累積警告的 load/save 真的會讀寫硬碟（見
+    utils/warning_tracker.py），pytest 執行環境沒有設定 TEST_MODE=true，會直接寫到
+    真實的 data/warning_log.json，汙染真實的比賽追蹤紀錄（記憶庫由 conftest 導到 tmp_path）。這裡測的是 main() 的
     CLI流程本身（週末/休市日擋不擋得住），不是這兩個追蹤器的邏輯（那些已經有
     test_warning_tracker.py / test_active_share_streak.py 專門測），所以直接
     stub掉，不讓它們真的碰硬碟。
@@ -244,8 +243,6 @@ def _stub_out_tracker_disk_io(monkeypatch, main_module) -> None:
 
     monkeypatch.setattr(main_module, "load_warning_log", lambda: [])
     monkeypatch.setattr(main_module, "save_warning_log", lambda log: None)
-    monkeypatch.setattr(main_module, "load_active_share_streak", lambda: {"consecutive_fail_days": 0, "last_date": None})
-    monkeypatch.setattr(main_module, "save_active_share_streak", lambda streak: None)
     monkeypatch.setattr(main_module, "update_active_etf_holdings", lambda: None)
 
 
@@ -274,7 +271,10 @@ def test_intg10_allow_flag_permits_weekend_execution(monkeypatch, tmp_path):
     def stub_run_pipeline(date, force_rollover=False, **kwargs):
         called["date"] = date
         return (
-            {"final_decision": {"final_decision": {"status": "ACCEPT"}}},
+            {
+                "final_decision": {"final_decision": {"status": "ACCEPT"}},
+                "memory_proposal": {"active_share_streak": {"consecutive_fail_days": 0, "last_date": date}},
+            },
             str(tmp_path / "fake_log.json"),
             str(tmp_path / "fake_report.txt"),  # main() 會把跨日追蹤節附加到報告書，放 tmp_path 才不會寫進 repo
             str(tmp_path / "fake_dplan.json"),
@@ -313,7 +313,10 @@ def test_intg12_allow_flag_permits_holiday_execution(monkeypatch, tmp_path):
     def stub_run_pipeline(date, force_rollover=False, **kwargs):
         called["date"] = date
         return (
-            {"final_decision": {"final_decision": {"status": "ACCEPT"}}},
+            {
+                "final_decision": {"final_decision": {"status": "ACCEPT"}},
+                "memory_proposal": {"active_share_streak": {"consecutive_fail_days": 0, "last_date": date}},
+            },
             str(tmp_path / "fake_log.json"),
             str(tmp_path / "fake_report.txt"),  # main() 會把跨日追蹤節附加到報告書，放 tmp_path 才不會寫進 repo
             str(tmp_path / "fake_dplan.json"),

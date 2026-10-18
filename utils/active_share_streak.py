@@ -7,46 +7,19 @@ ACTIVE_SHARE_MINIMUM_RATIO，2026-10-07 官方改成前15大、15%）。
 這是獨立於 utils/warning_tracker.py（累積3次、不用連續）的另一套機制，門檻更嚴、
 沒有容錯空間，所以用「連續天數」而不是「累積次數」追蹤：只要中間有一天回到PASS，
 連續計數就重置為0。
+
+跨天狀態存在記憶庫投組層（utils/memory_store.py），最後一筆在開賽日之前就從0天
+重新起算——練習期最後一天不及格，不能讓正賽第一天被誤判成「連續2天」。
 """
 
-import json
-
 from config import settings
-from utils.trading_calendar import is_on_or_after_competition_start
-
-INITIAL_STREAK = {"consecutive_fail_days": 0, "last_date": None}
-
-
-def load_active_share_streak() -> dict:
-    """讀取連續超標天數，檔案不存在就回傳初始狀態（0天）。
-
-    最後一筆紀錄在正賽開始日之前（練習期）就從0天重新起算——練習期最後一天
-    不及格，不能讓正賽第一天的不及格被誤判成「連續2天」。
-    """
-
-    path = settings.ACTIVE_SHARE_STREAK_PATH
-    if not path.exists():
-        return dict(INITIAL_STREAK)
-    with open(path, encoding="utf-8") as f:
-        streak = json.load(f)
-    last_date = streak.get("last_date")
-    if not last_date or not is_on_or_after_competition_start(last_date):
-        return dict(INITIAL_STREAK)
-    return streak
-
-
-def save_active_share_streak(streak: dict) -> None:
-    settings.ACTIVE_SHARE_STREAK_PATH.parent.mkdir(parents=True, exist_ok=True)
-    settings.ACTIVE_SHARE_STREAK_PATH.write_text(
-        json.dumps(streak, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
 
 
 def update_active_share_streak(streak: dict, active_share_status: str, date: str) -> dict:
     """依今天的 Active Share 檢查結果更新連續天數：FAIL累加，PASS歸零。
 
     Args:
-        streak: 目前的追蹤狀態（load_active_share_streak() 的回傳格式）。
+        streak: 目前的追蹤狀態 {"consecutive_fail_days", "last_date"}。
         active_share_status: agents/compliance_checker.py 的
             checks["active_share"]["status"]（"PASS" 或 "FAIL"）。
         date: 今天的交易日，記錄進 last_date 方便事後查核。

@@ -86,17 +86,4 @@ def test_evaluate_treats_fetch_failure_as_not_triggered(monkeypatch):
     assert result["active"] is False  # 既有防禦模式倒數原本就剩1天，沒有新觸發，倒數到0解除
 
 
-def test_load_risk_off_state_missing_file_returns_default(tmp_path, monkeypatch):
-    monkeypatch.setattr(settings, "MACRO_RISK_OFF_STATE_PATH", tmp_path / "does_not_exist.json")
-    assert signals_mod.load_risk_off_state() == {"active": False, "hold_days_remaining": 0}
 
-
-def test_save_and_load_risk_off_state_roundtrip(tmp_path, monkeypatch):
-    path = tmp_path / "macro_risk_off_state.json"
-    monkeypatch.setattr(settings, "MACRO_RISK_OFF_STATE_PATH", path)
-
-    state = {"active": True, "hold_days_remaining": 2}
-    signals_mod.save_risk_off_state(state)
-
-    assert json.loads(path.read_text(encoding="utf-8")) == state
-    assert signals_mod.load_risk_off_state() == state

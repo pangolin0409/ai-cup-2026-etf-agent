@@ -32,6 +32,7 @@ from pathlib import Path
 DATA_ROOT = Path(__file__).resolve().parent
 PRACTICE_LOGS_DIR = DATA_ROOT / "logs" / "test"
 PRACTICE_PORTFOLIO_HISTORY_DIR = DATA_ROOT / "data" / "test" / "portfolio_history"
+PRACTICE_MEMORY_HISTORY_DIR = DATA_ROOT / "data" / "test" / "memory_history"  # 記憶庫每日落定版本（ADR-0012）
 
 DAILY_LOG_PREFIX = "daily_log_"
 PORTFOLIO_SNAPSHOT_PREFIX = "portfolio_"
@@ -60,7 +61,9 @@ WRITABLE_SETTING_NAMES = [
     "REENTRY_COOLDOWN_TRACKER_PATH",
     "WARNING_LOG_PATH",
     "ACTIVE_SHARE_STREAK_PATH",
-    "MACRO_RISK_OFF_STATE_PATH",
+    "MACRO_RISK_OFF_STATE_PATH",  # 以上四個是記憶庫之前的舊路徑，回放 main 舊版程式時仍要導走
+    "MEMORY_STORE_PATH",
+    "MEMORY_HISTORY_DIR",
 ]
 
 
@@ -471,6 +474,42 @@ def _transaction_cost(project: dict, trades: list[dict], settlement_prices: dict
     )
 
 
+def load_memory_snapshot(memory_history_dir: Path, date: str) -> dict | None:
+    """起點那天落定的記憶庫；記憶庫上線（ADR-0012）之前的日子沒有，回傳 None。"""
+
+    path = memory_history_dir / f"memory_{date}.json"
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+
+
+def build_start_portfolio(start_snapshot: dict, memory: dict | None, competition_start: str) -> dict:
+    """回放起點：持股快照＋當天真實的記憶。
+
+    記憶庫上線前沒有記憶：倉位標籤用快照裡的，寬限期與冷卻期追蹤沒有歷史紀錄，起點空白。
+    單股超限照正式流程丟掉開賽前的紀錄（utils/memory_store.py memory_to_pipeline_inputs()）。
+    回放只接倉位標籤、冷卻期、單股超限；Active Share 連續天數、risk-off 回放各自處理。
+    """
+
+    stocks = (memory or {}).get("stocks", {})
+    holdings = {
+        code: {
+            **holding,
+            **{key: stocks[code][key] for key in ("position_tag", "breakout_seen") if key in stocks.get(code, {})},
+        }
+        for code, holding in start_snapshot["holdings"].items()
+    }
+    return {
+        "holdings": holdings,
+        "cash": start_snapshot["cash"],
+        "account_value": start_snapshot["account_value"],
+        "overage_tracker": {
+            code: {"over_since": entry["over_limit_since"]}
+            for code, entry in stocks.items()
+            if entry.get("over_limit_since") and entry["over_limit_since"] >= competition_start
+        },
+        "reentry_cooldown_tracker": {code: entry["sold_out_on"] for code, entry in stocks.items() if entry.get("sold_out_on")},
+    }
+
+
 def _replay_one_day(project: dict, graph, daily_input_holder: dict, portfolio: dict, day: str, day_input: dict,
                     next_day_input: dict, static_inputs: dict) -> tuple[dict, dict]:
     """跑一天：決策（正式流程）→ 結算（正式的 settle_positions），回傳 (新持股, 當天紀錄)。"""
@@ -566,13 +605,9 @@ def run_replay(code_root: Path, requested_days: int | None, setting_overrides: l
 
     start_date = log_dates[log_dates.index(replay_days[0]) - 1]
     start_snapshot = snapshots[start_date]
-    portfolio = {
-        "holdings": start_snapshot["holdings"],
-        "cash": start_snapshot["cash"],
-        "account_value": start_snapshot["account_value"],
-        "overage_tracker": {},  # 寬限期追蹤沒有歷史紀錄，起點一律空白
-        "reentry_cooldown_tracker": {},  # 冷卻期追蹤同上
-    }
+    portfolio = build_start_portfolio(
+        start_snapshot, load_memory_snapshot(PRACTICE_MEMORY_HISTORY_DIR, start_date), project["settings"].COMPETITION_START
+    )
 
     loader = project["MarketDataLoader"]()
     static_inputs = {

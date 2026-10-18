@@ -16,38 +16,12 @@ enforce_allocation_caps() 管不到的情況（它只管未來的下單目標，
 「加碼」的判斷：看 allocation_plan 裡今天這檔股票的 shares_to_trade 是不是 > 0——
 今天如果有主動買進，不管是不是造成/加重超標，都不適用寬限期，直接算違規。
 
-需要跨天記住「這檔股票是哪一天開始超標的」，所以 tracker 是持久化到硬碟的
-{code: {"over_since": "YYYY-MM-DD"}}，靠 config.settings.SINGLE_STOCK_OVERAGE_TRACKER_PATH
-存讀。
+需要跨天記住「這檔股票是哪一天開始超標的」：tracker 是 {code: {"over_since": "YYYY-MM-DD"}}，
+存在記憶庫個股層的 over_limit_since（utils/memory_store.py，讀取時丟棄開賽前的紀錄）。
 """
 
-import json
-
 from config import settings
-from utils.trading_calendar import is_on_or_after_competition_start, list_trading_days
-
-
-def load_overage_tracker() -> dict:
-    """讀取超限追蹤紀錄，檔案不存在（例如第一次跑）就回傳空字典，不當成錯誤。
-
-    超標起始日在正賽開始日之前（練習期部位）的紀錄不計入，寬限期從正賽重新算。
-    """
-
-    path = settings.SINGLE_STOCK_OVERAGE_TRACKER_PATH
-    if not path.exists():
-        return {}
-    with open(path, encoding="utf-8") as f:
-        tracker = json.load(f)
-    return {
-        code: entry for code, entry in tracker.items() if is_on_or_after_competition_start(entry["over_since"])
-    }
-
-
-def save_overage_tracker(tracker: dict) -> None:
-    settings.SINGLE_STOCK_OVERAGE_TRACKER_PATH.parent.mkdir(parents=True, exist_ok=True)
-    settings.SINGLE_STOCK_OVERAGE_TRACKER_PATH.write_text(
-        json.dumps(tracker, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
+from utils.trading_calendar import list_trading_days
 
 
 def limit_for(code: str) -> float:

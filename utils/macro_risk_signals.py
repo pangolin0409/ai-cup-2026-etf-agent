@@ -31,33 +31,11 @@ _apply_min_hold_transition()）。觸發期間：
 - agents/selector.py：把排名最弱的半導體持股換成電信三雄裡還沒持有的一檔
 - agents/allocator.py：半導體持股配置打五折，電信三雄保底拿到一筆配置
 
-跨天狀態（目前是不是在防禦模式、還剩幾天冷卻）需要持久化，見
-load_risk_off_state() / save_risk_off_state()，存讀模式跟
-utils/single_stock_overage.py 的 overage_tracker 一致。
+跨天狀態（目前是不是在防禦模式、還剩幾天冷卻）存在記憶庫市場層
+（utils/memory_store.py 的 semiconductor_risk_off）。
 """
 
-import json
-
 from config import settings
-
-
-def load_risk_off_state() -> dict:
-    """讀取跨天持久化的防禦模式狀態，檔案不存在（第一次跑）就回傳預設的
-    「目前沒有觸發」狀態，不當成錯誤。
-    """
-
-    path = settings.MACRO_RISK_OFF_STATE_PATH
-    if not path.exists():
-        return {"active": False, "hold_days_remaining": 0}
-    with open(path, encoding="utf-8") as f:
-        return json.load(f)
-
-
-def save_risk_off_state(state: dict) -> None:
-    settings.MACRO_RISK_OFF_STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    settings.MACRO_RISK_OFF_STATE_PATH.write_text(
-        json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
 
 
 def fetch_sox_cumulative_return(as_of_date: str) -> tuple[float | None, str | None]:

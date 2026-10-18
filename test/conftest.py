@@ -22,6 +22,16 @@ def isolate_run_event_log(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "EVENTS_DIR", tmp_path / "events")
 
 
+@pytest.fixture(autouse=True)
+def isolate_memory_store(tmp_path, monkeypatch):
+    """settle.py 落定、main.py 讀取的跨天記憶庫（ADR-0012）一律導到 tmp_path，不碰真實的 data/memory_store.json。"""
+
+    from config import settings
+
+    monkeypatch.setattr(settings, "MEMORY_STORE_PATH", tmp_path / "memory" / "memory_store.json")
+    monkeypatch.setattr(settings, "MEMORY_HISTORY_DIR", tmp_path / "memory" / "memory_history")
+
+
 class StubGeminiClient:
     """假的 GeminiClient，call_with_guardrail 永遠直接用 fallback_fn，逼系統走規則版路徑。
 

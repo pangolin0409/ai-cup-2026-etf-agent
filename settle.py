@@ -38,6 +38,7 @@ from utils.datapack import (
 )
 from utils.logger import RunEventLog
 from utils.market_data import MarketDataLoader
+from utils.memory_store import attach_position_memory, commit_memory, load_memory_store, save_memory_store, split_position_memory
 from utils.portfolio_writer import (
     PortfolioAlreadyRolledForwardError,
     ensure_not_already_settled,
@@ -130,23 +131,29 @@ def simulate_settlement(
     }
 
 
-def _holdings_carried_forward() -> dict:
-    """沒有計畫紀錄可模擬（當天沒寫 D-Plan）時，輔助欄位沿用目前持倉，持有天數 +1。"""
+def _holdings_carried_forward(memory: dict) -> dict:
+    """沒有計畫紀錄可模擬（當天沒寫 D-Plan）時，輔助欄位沿用目前持倉與記憶庫的倉位標籤，持有天數 +1。"""
 
-    holdings = MarketDataLoader().load_current_holdings().get("holdings", {})
+    holdings = attach_position_memory(MarketDataLoader().load_current_holdings().get("holdings", {}), memory)
     return {code: {**h, "holding_days": h.get("holding_days", 0) + 1} for code, h in holdings.items()}
 
 
-def import_datapack(pack: dict, simulated: dict | None, warnings: list[str]) -> dict:
-    """正式／練習共用：資料包寫回持倉（以資料包為準），列出跟自己模擬的差異，存檔資料包。"""
+def import_datapack(pack: dict, simulated: dict | None, warnings: list[str], memory_proposal: dict | None = None) -> dict:
+    """正式／練習共用：資料包寫回持倉（以資料包為準），列出跟自己模擬的差異，存檔資料包。
+
+    同時依實際成交落定跨天記憶（ADR-0012）：倉位標籤從結算後持股拆進記憶庫，
+    持倉檔不再存；memory_proposal 是當天 plan_record 的記憶提案，沒有就沿用前一天。
+    """
 
     settled_date = settled_date_of(pack)
+    memory = load_memory_store()
     aux_holdings = (
         aux_holdings_matching_pack(pack, simulated["holdings"], simulated["pre_trade_holdings"])
         if simulated
-        else _holdings_carried_forward()
+        else _holdings_carried_forward(memory)
     )
-    holdings, cash, nav, closing_prices = merge_into_portfolio(pack, aux_holdings)
+    holdings_with_memory, cash, nav, closing_prices = merge_into_portfolio(pack, aux_holdings)
+    holdings, _ = split_position_memory(holdings_with_memory)
     differences = reconcile(pack, simulated["holdings"], simulated["cash"], simulated["nav"]) if simulated else []
     summary = {
         "trade_date": pack["trade_date"],
@@ -160,6 +167,7 @@ def import_datapack(pack: dict, simulated: dict | None, warnings: list[str]) -> 
         "differences": differences,
     }
     snapshot = write_current_portfolio(settled_date, holdings, cash, nav, closing_prices, summary)
+    save_memory_store(commit_memory(memory, memory_proposal, holdings_with_memory, settled_date))
     archive_datapack(pack)
     return {
         "snapshot": snapshot,
@@ -194,7 +202,7 @@ def settle_practice(date: str, force: bool = False) -> dict:
         warning_log=_raw_warning_log(),
         team_id=settings.TEAM_ID,
     )
-    return import_datapack(pack, simulated, warnings=[])
+    return import_datapack(pack, simulated, warnings=[], memory_proposal=record.get("memory_proposal"))
 
 
 def settle_official(datapack_file: str, force: bool = False) -> dict:
@@ -206,8 +214,10 @@ def settle_official(datapack_file: str, force: bool = False) -> dict:
     ensure_not_already_settled(settled_date, force)
 
     simulated = None
+    memory_proposal = None
     if pack["as_of_date"] and plan_record_path(settled_date).exists():
         record = load_plan_record(settled_date)
+        memory_proposal = record.get("memory_proposal")
         ensure_portfolio_matches_plan(record, settled_date)
         prev_day_orders = pack["prev_day_orders"]
         simulated = simulate_settlement(
@@ -219,7 +229,7 @@ def settle_official(datapack_file: str, force: bool = False) -> dict:
         )
     elif pack["as_of_date"]:
         warnings.append(f"找不到 {settled_date} 的計畫紀錄（那天沒寫 D-Plan？），成本價等輔助欄位沿用前一天，無法對帳")
-    return import_datapack(pack, simulated, warnings)
+    return import_datapack(pack, simulated, warnings, memory_proposal)
 
 
 def print_result(result: dict) -> None:

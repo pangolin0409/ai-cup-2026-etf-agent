@@ -101,7 +101,7 @@ exit 不是 0 時：讀事件檔裡的 `SETTLE_FAILED` 訊息，回報給使用�
 先逐項列給使用者確認，**每一項都要使用者說好才動手**：
 
 1. 確認 `.env` 沒有 `TEST_MODE=true`，`TEAM_ID` 有設定（只顯示有或沒有，不要印出值）。
-2. 三個跨日追蹤檔要清空：`data/warning_log.json`、`data/active_share_streak.json`、`data/single_stock_overage_tracker.json`。先顯示內容，使用者同意後才刪除。
+2. 跨日記憶要清空：`data/warning_log.json`、`data/memory_store.json`（記憶庫，ADR-0012）。先顯示內容，使用者同意後才刪除。
 3. 休市日清單已經核對到 11/27，不要再改。
 4. 第一份資料包的 `as_of_date` 是 null、全部現金，用 `settle.py --datapack` 匯入，**不要手動重設持倉**。
 

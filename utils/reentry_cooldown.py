@@ -4,34 +4,16 @@
 
 練習期真實案例：2303 10/13 停損全賣，10/15 又買回，10/16 再停損一次；6239 09/30
 死叉全賣，10/02 又持有。賣光的股票不在持股清單裡，需要另外跨天記住「哪檔哪天
-賣光」，所以 tracker 是持久化到硬碟的 {code: "YYYY-MM-DD"}（D-Plan 日期），靠
-config.settings.REENTRY_COOLDOWN_TRACKER_PATH 存讀，寫法比照 utils/single_stock_overage.py。
+賣光」：tracker 是 {code: "YYYY-MM-DD"}（D-Plan 日期），存在記憶庫個股層的
+sold_out_on（utils/memory_store.py，全賣有成交才落定）。
 
 只擋「沒持股時重新進場」；還有持股的加碼由 HALF_HOLD_ADD_ON_POLICY 管。
 """
-
-import json
 
 from config import settings
 from utils.trading_calendar import list_trading_days
 
 FULL_SELL_AMOUNT = 1.0
-
-
-def load_reentry_cooldown_tracker() -> dict:
-    """檔案不存在（例如第一次跑）就回傳空字典，不當成錯誤。"""
-
-    path = settings.REENTRY_COOLDOWN_TRACKER_PATH
-    if not path.exists():
-        return {}
-    return json.loads(path.read_text(encoding="utf-8"))
-
-
-def save_reentry_cooldown_tracker(tracker: dict) -> None:
-    settings.REENTRY_COOLDOWN_TRACKER_PATH.parent.mkdir(parents=True, exist_ok=True)
-    settings.REENTRY_COOLDOWN_TRACKER_PATH.write_text(
-        json.dumps(tracker, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
 
 
 def trading_days_since(exit_date: str, date: str) -> int:
