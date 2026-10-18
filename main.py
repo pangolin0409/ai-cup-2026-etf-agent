@@ -40,6 +40,7 @@ from utils.run_events import (
 )
 from utils.settlement import build_plan_record, ensure_portfolio_settled_for_plan, save_plan_record
 from update_active_etf_holdings import update_active_etf_holdings
+from utils.reentry_cooldown import load_reentry_cooldown_tracker, save_reentry_cooldown_tracker
 from utils.single_stock_overage import load_overage_tracker, save_overage_tracker
 from utils.state_manager import create_initial_state
 from utils.submission_tracker import check_submission_progress
@@ -92,7 +93,6 @@ def _run_and_log_each_step(graph, initial_state: dict, logger: PipelineLogger) -
 
     return current_state
 
-
 def run_pipeline(
     date: str,
     force_rollover: bool = False,
@@ -127,6 +127,7 @@ def run_pipeline(
     historical_return = loader.load_historical_return()
     active_etf_holdings = loader.load_active_etf_holdings()
     overage_tracker = load_overage_tracker()
+    reentry_cooldown_tracker = load_reentry_cooldown_tracker()
 
     risk_off_state = load_risk_off_state()
     risk_off_evaluation = evaluate_semiconductor_risk_off(date, risk_off_state)
@@ -140,6 +141,7 @@ def run_pipeline(
         historical_return=historical_return,
         active_etf_holdings=active_etf_holdings,
         overage_tracker=overage_tracker,
+        reentry_cooldown_tracker=reentry_cooldown_tracker,
         semiconductor_risk_off={
             "active": risk_off_evaluation["active"],
             "sox_cumulative_return_pct": risk_off_evaluation["sox_cumulative_return_pct"],
@@ -201,6 +203,7 @@ def run_pipeline(
     # 不在 compliance_checker.py 裡面寫——同一天可能因為重試被呼叫好幾次，只有最後
     # 真正的執行結果才該落地。
     save_overage_tracker(final_state.get("overage_tracker", overage_tracker))
+    save_reentry_cooldown_tracker(final_state.get("reentry_cooldown_tracker", reentry_cooldown_tracker))
     save_risk_off_state(risk_off_evaluation["updated_state"])
 
     logger.log_final_decision(final_decision_status, str(report_path))

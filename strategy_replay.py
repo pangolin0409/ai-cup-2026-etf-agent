@@ -57,6 +57,7 @@ WRITABLE_SETTING_NAMES = [
     "EVENTS_DIR",
     "REPORTS_DIR",
     "SINGLE_STOCK_OVERAGE_TRACKER_PATH",
+    "REENTRY_COOLDOWN_TRACKER_PATH",
     "WARNING_LOG_PATH",
     "ACTIVE_SHARE_STREAK_PATH",
     "MACRO_RISK_OFF_STATE_PATH",
@@ -488,6 +489,8 @@ def _replay_one_day(project: dict, graph, daily_input_holder: dict, portfolio: d
                                 "sox_cumulative_return_pct": None},
         plan_only=is_plan_only_log(day_input["market_data"]),
     )
+    if "reentry_cooldown_tracker" in initial_state:  # 冷卻期追蹤（#25），舊版程式沒有這個欄位
+        initial_state["reentry_cooldown_tracker"] = portfolio["reentry_cooldown_tracker"]
     final_state = graph.invoke(initial_state)
 
     settlement_prices = build_settlement_prices(day_input["market_data"], next_day_input["market_data"])
@@ -506,6 +509,7 @@ def _replay_one_day(project: dict, graph, daily_input_holder: dict, portfolio: d
         "cash": new_cash,
         "account_value": new_account_value,
         "overage_tracker": final_state.get("overage_tracker", portfolio["overage_tracker"]),
+        "reentry_cooldown_tracker": final_state.get("reentry_cooldown_tracker", portfolio["reentry_cooldown_tracker"]),
     }
     record = {
         "date": day,
@@ -517,6 +521,7 @@ def _replay_one_day(project: dict, graph, daily_input_holder: dict, portfolio: d
         "account_value": new_account_value,
         "cash_ratio": new_cash / new_account_value if new_account_value else 0.0,
         "signal_actions": {code: signal.get("action") for code, signal in signal_analysis.items()},
+        "sell_types": {code: signal["sell_type"] for code, signal in signal_analysis.items() if signal.get("sell_type")},
         "hold_signal_buy_codes": [
             trade["code"] for trade in trades
             if trade["action"] == BUY and signal_analysis.get(trade["code"], {}).get("action") == HOLD
@@ -566,6 +571,7 @@ def run_replay(code_root: Path, requested_days: int | None, setting_overrides: l
         "cash": start_snapshot["cash"],
         "account_value": start_snapshot["account_value"],
         "overage_tracker": {},  # 寬限期追蹤沒有歷史紀錄，起點一律空白
+        "reentry_cooldown_tracker": {},  # 冷卻期追蹤同上
     }
 
     loader = project["MarketDataLoader"]()

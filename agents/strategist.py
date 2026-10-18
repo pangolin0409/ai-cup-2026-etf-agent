@@ -50,6 +50,7 @@ from config import settings
 from agents.base_agent import BaseAgent
 from utils.gemini_client import GeminiClient
 from utils.prompt_loader import load_prompt_text
+from utils.reentry_cooldown import is_in_reentry_cooldown, update_reentry_cooldown_tracker
 from utils.state_manager import PipelineState
 from utils.validator import validate_strategist_llm_output
 
@@ -71,7 +72,7 @@ def evaluate_buy_conditions(indicators: dict) -> dict:
     return {
         "golden_cross_strong": indicators["MA20"] > indicators["MA60"] * settings.MA_GOLDEN_CROSS_STRONG_RATIO,
         "bullish_momentum": indicators["K"] > indicators["D"],
-        "not_overbought": indicators["bb_pct_b"] <= settings.BB_OVERBOUGHT_PCT_B_THRESHOLD,
+        "not_overbought": indicators["bb_pct_b"] <= settings.BUY_MAX_PCT_B,
     }
 
 
@@ -103,11 +104,18 @@ def decide_buy_signal(indicators: dict) -> bool:
     return confirm_buy_state(raw_buy_states, settings.BUY_SIGNAL_CONFIRM_DAYS)
 
 
-def evaluate_hard_stop_loss(pnl_pct: float) -> dict | None:
-    """類型 1 - 硬停損：跌幅 > -5% 賣 50%，跌幅 > -7% 全賣。必須執行，不受大跌日特殊處理影響，也不經過 LLM。"""
+def evaluate_hard_stop_loss(pnl_pct: float, position_tag: str) -> dict | None:
+    """類型 1 - 硬停損：跌幅 > -5% 賣 50%，跌幅 > -7% 全賣。必須執行，不受大跌日特殊處理影響，也不經過 LLM。
+
+    -5% 減碼只對 Full 部位做一次（#25）：賣出不改 avg_cost，不擋的話賠幅一直在 -5%
+    以下，每天都再砍一半——跟 2026-10-06 修過的死叉複利砍倉是同一個結構。已經減碼過
+    （Half_Hold，不管當初是停損、超買還是死叉）就只剩 -7% 全賣。
+    """
 
     if pnl_pct <= settings.HARD_STOP_LOSS_FULL_TRIGGER_PCT:
         return {"execution": "SELL_100_PERCENT", "sell_amount": 1.0, "confidence": 0.95}
+    if position_tag == POSITION_TAG_HALF_HOLD:
+        return None
     if pnl_pct <= settings.HARD_STOP_LOSS_PARTIAL_TRIGGER_PCT:
         return {"execution": "SELL_50_PERCENT", "sell_amount": settings.SELL_HALF_POSITION_RATIO, "confidence": 0.95}
     return None
@@ -173,8 +181,20 @@ def classify_buy_confidence(buy_conditions: dict) -> float:
     return {3: 0.90, 2: 0.65, 1: 0.45, 0: 0.20}[conditions_met_count]
 
 
+def decide_buy_block_reason(is_held: bool, position_tag: str, in_reentry_cooldown: bool) -> str | None:
+    """賣後記憶（#25）：BUY 信號成立，但這檔剛賣過，今天不准買。回傳原因，沒擋就回 None。"""
+
+    if not is_held and in_reentry_cooldown:
+        return f"全賣後 {settings.REENTRY_COOLDOWN_TRADING_DAYS} 個交易日內不買回"
+    half_hold_add_on_blocked = settings.HALF_HOLD_ADD_ON_POLICY == settings.HALF_HOLD_ADD_ON_BLOCK
+    if is_held and position_tag == POSITION_TAG_HALF_HOLD and half_hold_add_on_blocked:
+        return "已減碼過（Half_Hold），不再加碼"
+    return None
+
+
 def build_stock_features(
-    code: str, indicators: dict, holding: dict | None, is_large_decline_day: bool
+    code: str, indicators: dict, holding: dict | None, is_large_decline_day: bool,
+    in_reentry_cooldown: bool = False,
 ) -> dict:
     """算數步驟：幫一支股票算出 LLM 判斷所需的所有數字依據（不含最終決策）。"""
 
@@ -210,6 +230,8 @@ def build_stock_features(
         evaluate_trend_reverse_sell(indicators, is_held, position_tag) if not technical_sell_blocked else None
     )
 
+    buy_block_reason = decide_buy_block_reason(is_held, position_tag, in_reentry_cooldown)
+
     return {
         "indicators": indicators,
         "is_held": is_held,
@@ -219,7 +241,8 @@ def build_stock_features(
         "pnl_pct": round(pnl_pct, 4),
         "buy_conditions": buy_conditions,
         "buy_conditions_met_count": sum(buy_conditions.values()),
-        "buy_signal_active": decide_buy_signal(indicators),
+        "buy_signal_active": decide_buy_signal(indicators) and buy_block_reason is None,
+        "buy_block_reason": buy_block_reason,
         "overbought_sell_candidate": overbought_candidate,
         "trend_reverse_sell_candidate": trend_reverse_candidate,
     }
@@ -229,7 +252,7 @@ def _describe_conditions(indicators: dict, conditions: dict, met: bool) -> list[
     labels = {
         "golden_cross_strong": f"MA20 ({indicators['MA20']}) > MA60 ({indicators['MA60']}) x 1.01",
         "bullish_momentum": f"K ({indicators['K']}) > D ({indicators['D']})",
-        "not_overbought": f"%B ({indicators['bb_pct_b']}) <= 布林通道上軌 (1.0)",
+        "not_overbought": f"%B ({indicators['bb_pct_b']}) <= {settings.BUY_MAX_PCT_B}",
     }
     return [f"{labels[name]} {'✓' if met else '✗'}" for name, value in conditions.items() if value == met]
 
@@ -278,9 +301,15 @@ def generate_signal_by_rules(code: str, features: dict) -> dict:
         reasoning = f"（規則版）三項買入條件皆滿足，信心度 {confidence:.2f}"
         # 新進場（原本沒持股）才重置成Full／清空breakout_seen；已持股的加碼
         # 不動這兩個狀態，因為這筆部位本質上還是同一筆、不是全新進場（見
-        # 模組開頭說明）。
-        position_tag = POSITION_TAG_FULL if not is_held else features["position_tag"]
-        breakout_seen = False if not is_held else features["breakout_seen"]
+        # 模組開頭說明）。例外是 rearm 實驗組（#25），見 _rearms_on_buy()。
+        resets_state = not is_held or _rearms_on_buy(features)
+        position_tag = POSITION_TAG_FULL if resets_state else features["position_tag"]
+        breakout_seen = False if resets_state else features["breakout_seen"]
+    elif features.get("buy_block_reason") and decide_buy_signal(indicators):
+        action = HOLD
+        reasoning = f"（規則版）三項買入條件皆滿足，但{features['buy_block_reason']}"
+        position_tag = features["position_tag"]
+        breakout_seen = features["breakout_seen"]
     else:
         action = HOLD
         reasoning = f"（規則版）未同時滿足買入條件，維持觀望，信心度 {confidence:.2f}"
@@ -299,6 +328,16 @@ def generate_signal_by_rules(code: str, features: dict) -> dict:
         "reasoning": reasoning,
         "risk_notes": "無特別風險",
     }
+
+
+def _rearms_on_buy(features: dict) -> bool:
+    """rearm 實驗組（#25）：已減碼過的持股又出現 BUY，加碼時把超買／死叉減碼重新打開。
+
+    不重新打開的話，加碼後的部位只剩 -7% 停損保護（練習期 2449 加碼 4 天後 -9.85% 出場）。
+    """
+
+    is_rearm_policy = settings.HALF_HOLD_ADD_ON_POLICY == settings.HALF_HOLD_ADD_ON_REARM
+    return is_rearm_policy and features.get("is_held", False) and features.get("position_tag") == POSITION_TAG_HALF_HOLD
 
 
 def _build_sell_result(
@@ -373,7 +412,7 @@ def _ensure_position_tag(signal: dict, features: dict) -> dict:
     signal = dict(signal)
     if signal.get("action") == SELL and signal.get("sell_type") in (OVERBOUGHT, TREND_REVERSE):
         signal["position_tag"] = POSITION_TAG_HALF_HOLD
-    elif signal.get("action") == BUY and not features.get("is_held", False):
+    elif signal.get("action") == BUY and (not features.get("is_held", False) or _rearms_on_buy(features)):
         signal["position_tag"] = POSITION_TAG_FULL
     else:
         signal["position_tag"] = features.get("position_tag", POSITION_TAG_FULL)
@@ -394,7 +433,7 @@ def _ensure_breakout_seen(signal: dict, features: dict) -> dict:
     signal = dict(signal)
     if signal.get("action") == SELL and signal.get("sell_type") == OVERBOUGHT:
         signal["breakout_seen"] = False
-    elif signal.get("action") == BUY and not features.get("is_held", False):
+    elif signal.get("action") == BUY and (not features.get("is_held", False) or _rearms_on_buy(features)):
         signal["breakout_seen"] = False
     else:
         signal["breakout_seen"] = features.get("breakout_seen", False)
@@ -471,6 +510,8 @@ class StrategistAgent(BaseAgent):
         current_holdings = state["current_holdings"]
         market_condition = state["market_condition"]
         is_large_decline_day = market_condition.get("is_large_decline", False)
+        reentry_cooldown_tracker = state.get("reentry_cooldown_tracker", {})
+        today = state.get("date")
 
         forced_decisions: dict[str, dict] = {}
         stock_features: dict[str, dict] = {}
@@ -484,15 +525,19 @@ class StrategistAgent(BaseAgent):
             if not indicators:
                 continue
             holding = current_holdings.get(code)
-            features = build_stock_features(code, indicators, holding, is_large_decline_day)
+            in_cooldown = bool(today) and is_in_reentry_cooldown(code, reentry_cooldown_tracker, today)
+            features = build_stock_features(code, indicators, holding, is_large_decline_day, in_cooldown)
 
-            hard_stop = evaluate_hard_stop_loss(features["pnl_pct"]) if features["is_held"] else None
+            hard_stop = (
+                evaluate_hard_stop_loss(features["pnl_pct"], features["position_tag"]) if features["is_held"] else None
+            )
             if hard_stop:
                 holding_status = f"HELD_{features['holding_days']}_DAYS"
+                # 停損減碼後標成 Half_Hold（#25），-5% 才不會每天再砍一次；breakout_seen 跟停損無關，原樣帶下去
                 forced_decisions[code] = _build_sell_result(
                     holding_status, features["holding_days"], HARD_STOP_LOSS, hard_stop, features["pnl_pct"],
                     f"硬停損強制執行，損益 {features['pnl_pct']:+.1%}（系統規則，不經過 LLM 判斷）",
-                    features["position_tag"], features["breakout_seen"],  # 硬停損不影響這兩個狀態，原樣帶下去
+                    POSITION_TAG_HALF_HOLD, features["breakout_seen"],
                 )
             else:
                 stock_features[code] = features
@@ -537,4 +582,8 @@ class StrategistAgent(BaseAgent):
             "signal_analysis": signal_analysis,
             "market_summary": market_summary,
             "decision_sources": decision_sources,
+            "reentry_cooldown_tracker": (
+                update_reentry_cooldown_tracker(reentry_cooldown_tracker, signal_analysis, today)
+                if today else reentry_cooldown_tracker
+            ),
         }

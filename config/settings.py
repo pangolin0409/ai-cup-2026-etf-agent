@@ -102,6 +102,9 @@ ACTIVE_ETF_HOLDINGS_PATH = DATA_DIR / "active_etf_holdings.json"
 ACTIVE_ETF_HOLDINGS_SOURCE_URL = "https://act-etf.fundmeow.com/data.json"  # S3 原始外部來源（公開不需認證）
 ACTIVE_ETF_HOLDINGS_TOP_N = 15  # 見update_active_etf_holdings.py、agents/compliance_checker.py的Active Share比較範圍
 
+# 全賣後的冷卻期追蹤（#25）：{代號: 全賣日期}，跨天記住「哪檔剛賣光」，見 agents/strategist.py
+REENTRY_COOLDOWN_TRACKER_PATH = _DATA_DIR_ACTIVE / "reentry_cooldown_tracker.json"
+
 # 單股超限5天寬限期追蹤（比賽辦法第六節第(十三)點註3）：股價波動（不是加碼）造成單股
 # 持股比例超過10%/25%上限時，有5個交易日可以自行減碼，第6個交易日還超標才算違規。
 # 需要跨天記住「這檔股票是哪一天開始超標的」，所以獨立存一份持久化檔案，也跟著
@@ -207,6 +210,8 @@ LARGE_MARKET_DECLINE_PCT = -0.03  # 大盤跌幅超過此值視為「大跌日�
 # 停損規則（strategist.txt 類型 1 - 硬停損）
 HARD_STOP_LOSS_PARTIAL_TRIGGER_PCT = -0.05  # 跌幅超過 -5% 觸發，賣 50%
 HARD_STOP_LOSS_FULL_TRIGGER_PCT = -0.07  # 跌幅超過 -7% 觸發，全賣
+# 2026-10-18（#25）：-5% 減碼只對 Full 部位做一次，之後標成 Half_Hold，只剩 -7% 全賣。
+# 原因：賣出不改 avg_cost，賠幅一直在 -5% 以下，每天都再砍一半（2303 10/07–10/12 連砍三次剩 1/8）。
 
 # 【2026-09-28 換手率修正】用真實8天log重放驗證過（見agents/strategist_
 # turnover_backtest.py）：換手率過高的大宗來源不是「賣出後很快買回」，是
@@ -233,6 +238,26 @@ SIGNAL_HISTORY_DAYS = 10  # 往回看幾天的指標，推出「目前確認的�
 BB_WINDOW = 20  # 布林通道天數，跟 MA_SHORT_WINDOW 同一個窗口方便對照
 BB_STD_MULTIPLIER = 2.0  # 布林通道標準差倍數（業界慣例）
 BB_OVERBOUGHT_PCT_B_THRESHOLD = 1.0  # %B（收盤價相對通道的位置）> 此值，代表收盤價已站上通道上軌，視為超買
+
+# 賣後記憶（#25，2026-10-18 使用者選定）：練習期 42 次賣出有 33 次 3 天內買回。
+# 9/22–10/16 回放（16 天，規則版；都含「停損只減碼一次」）：
+# | 組別 | 來回交易 | 成本 | 淨值差（vs main） | 合規 | 現金最高 |
+# | main（改前） | 14 | 686萬 | — | 全過 | 18.8% |
+# | 只修停損 | 16 | 685萬 | −117萬 | 全過 | 18.8% |
+# | Half_Hold 不准加碼（採用） | 5 | 648萬 | +400萬 | 全過 | 18.8% |
+# | Half_Hold 加碼重開警報 | 16 | 699萬 | −129萬 | 全過 | 18.8% |
+# | 不准加碼＋%B≤0.9 | 9 | 725萬 | +289萬 | 1 天沒過 | 25.6%（超過官方 25%） |
+# | 不准加碼＋%B≤0.8 | 2 | 544萬 | +700萬 | 2 天沒過 | 29.6% |
+# | 不准加碼＋冷卻 3 天 | 跟「不准加碼」完全一樣（這段資料沒有全賣後 BUY 買回的案例） |
+# %B 門檻收緊會讓 BUY 只剩 2～3 檔、現金超標，維持 1.0；剩下的來回交易都來自 Allocator 調配置。
+BUY_MAX_PCT_B = 1.0  # BUY 的「不超買」條件 %B ≤ 此值；跟超買賣出線分開，才能留緩衝
+# 已減碼過（Half_Hold）的持股遇到 BUY：allow＝照常加碼、block＝不准加碼（當 HOLD）、
+# rearm＝可以加碼，並把標籤改回 Full、清空 breakout_seen（超買／死叉減碼重新生效）
+HALF_HOLD_ADD_ON_ALLOW = "allow"
+HALF_HOLD_ADD_ON_BLOCK = "block"
+HALF_HOLD_ADD_ON_REARM = "rearm"
+HALF_HOLD_ADD_ON_POLICY = HALF_HOLD_ADD_ON_BLOCK
+REENTRY_COOLDOWN_TRADING_DAYS = 0  # 全賣後幾個交易日內不准再買回（0＝不冷卻）
 
 
 # ---------------------------------------------------------------------------

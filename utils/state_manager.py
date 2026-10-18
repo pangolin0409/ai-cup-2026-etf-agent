@@ -64,6 +64,7 @@ class PipelineState(TypedDict, total=False):
     historical_return: dict  # {stock_code: {return_pct, trades}}，方案A報酬優先策略：選股排序、配置權重的依據
     active_etf_holdings: dict  # {etf_code: {stock_code: weight}}，主動型 ETF 持股（每日自動更新，至少前 15 大），供 Compliance Checker 算 Active Share
     overage_tracker: dict  # {stock_code: {"over_since": "YYYY-MM-DD"}}，單股超限5天寬限期的跨天追蹤紀錄
+    reentry_cooldown_tracker: dict  # {stock_code: "YYYY-MM-DD"}，全賣日期，冷卻期內不准買回（#25，見 utils/reentry_cooldown.py）
 
     # 半導體 risk-off 防禦訊號（見 utils/macro_risk_signals.py 的模組說明）：
     # {"active": bool, "sox_cumulative_return_pct": float | None, "sox_as_of_date": str | None, "raw_triggered": bool}
@@ -123,6 +124,7 @@ def create_initial_state(
     historical_return: dict | None = None,
     active_etf_holdings: dict | None = None,
     overage_tracker: dict | None = None,
+    reentry_cooldown_tracker: dict | None = None,
     semiconductor_risk_off: dict | None = None,
     plan_only: bool = False,
 ) -> PipelineState:
@@ -141,6 +143,7 @@ def create_initial_state(
         historical_return=historical_return or {},
         active_etf_holdings=active_etf_holdings or {},
         overage_tracker=overage_tracker or {},
+        reentry_cooldown_tracker=reentry_cooldown_tracker or {},
         semiconductor_risk_off=semiconductor_risk_off or {"active": False, "sox_cumulative_return_pct": None, "raw_triggered": False},
         plan_only=plan_only,
         selected_stocks=[],

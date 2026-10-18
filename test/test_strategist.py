@@ -24,34 +24,34 @@ from agents.strategist import (
 
 # STR-01: 硬停損：虧損超過7%，全部賣出
 def test_str01_hard_stop_loss_beyond_seven_percent_sells_all():
-    result = evaluate_hard_stop_loss(-0.075)
+    result = evaluate_hard_stop_loss(-0.075, POSITION_TAG_FULL)
     assert result["execution"] == "SELL_100_PERCENT"
     assert result["sell_amount"] == 1.0
 
 
 # STR-02: 硬停損：虧損剛好等於-7%
 def test_str02_hard_stop_loss_exactly_seven_percent_sells_all():
-    result = evaluate_hard_stop_loss(settings.HARD_STOP_LOSS_FULL_TRIGGER_PCT)
+    result = evaluate_hard_stop_loss(settings.HARD_STOP_LOSS_FULL_TRIGGER_PCT, POSITION_TAG_FULL)
     assert result["execution"] == "SELL_100_PERCENT"
 
 
 # STR-03: 硬停損：虧損介於-5%到-7%之間，賣一半
 def test_str03_hard_stop_loss_between_five_and_seven_sells_half():
-    result = evaluate_hard_stop_loss(-0.06)
+    result = evaluate_hard_stop_loss(-0.06, POSITION_TAG_FULL)
     assert result["execution"] == "SELL_50_PERCENT"
     assert result["sell_amount"] == settings.SELL_HALF_POSITION_RATIO
 
 
 # STR-04: 硬停損：虧損剛好等於-5%
 def test_str04_hard_stop_loss_exactly_five_percent_sells_half():
-    result = evaluate_hard_stop_loss(settings.HARD_STOP_LOSS_PARTIAL_TRIGGER_PCT)
+    result = evaluate_hard_stop_loss(settings.HARD_STOP_LOSS_PARTIAL_TRIGGER_PCT, POSITION_TAG_FULL)
     assert result["execution"] == "SELL_50_PERCENT"
 
 
 # STR-05: 硬停損：虧損不到5%，不觸發
 def test_str05_small_loss_does_not_trigger_stop_loss():
-    assert evaluate_hard_stop_loss(-0.03) is None
-    assert evaluate_hard_stop_loss(0.05) is None
+    assert evaluate_hard_stop_loss(-0.03, POSITION_TAG_FULL) is None
+    assert evaluate_hard_stop_loss(0.05, POSITION_TAG_FULL) is None
 
 
 # STR-06: 超買賣出：只有已經持有、breakout_seen是True（曾經站上過通道）、
@@ -367,3 +367,106 @@ def test_str27_prompt_strips_indicator_history():
     stripped = _strip_indicator_history(features)
     assert "indicator_history" not in stripped["A"]["indicators"]
     assert "indicator_history" in features["A"]["indicators"]
+
+
+# ---------------------------------------------------------------------------
+# 賣後記憶（#25）
+# ---------------------------------------------------------------------------
+
+from utils.reentry_cooldown import is_in_reentry_cooldown, update_reentry_cooldown_tracker  # noqa: E402
+
+BUY_READY = make_indicators(close=100, ma20=110, ma60=100, k=60, d=50)  # 三項全成立、沒有歷史＝只看今天
+
+
+def _held(position_tag: str, avg_cost: float = 100.0) -> dict:
+    return {"shares": 1000, "avg_cost": avg_cost, "holding_days": 10, "position_tag": position_tag,
+            "breakout_seen": False}
+
+
+# STR-28: 已減碼過（Half_Hold）不再做 -5% 減碼，只剩 -7% 全賣
+def test_str28_half_hold_skips_partial_stop_loss():
+    assert evaluate_hard_stop_loss(-0.06, POSITION_TAG_HALF_HOLD) is None
+    assert evaluate_hard_stop_loss(-0.075, POSITION_TAG_HALF_HOLD)["execution"] == "SELL_100_PERCENT"
+
+
+# STR-29: Full 部位停損減碼後標成 Half_Hold，隔天同樣 -6% 不會再砍（2303 10/07–10/12 案例）
+def test_str29_partial_stop_loss_marks_half_hold():
+    state = {
+        "date": "2026-10-07",
+        "market_data": {"2303": make_indicators(close=94, ma20=110, ma60=100, k=40, d=50)},
+        "current_holdings": {"2303": _held(POSITION_TAG_FULL)},
+        "market_condition": {"is_large_decline": False, "index_change_pct": 0.0},
+        "selected_stocks": [],
+        "decision_sources": {},
+    }
+    signal = StrategistAgent(gemini_client=StubGeminiClient()).run(state)["signal_analysis"]["2303"]
+    assert signal["execution"] == "SELL_50_PERCENT"
+    assert signal["position_tag"] == POSITION_TAG_HALF_HOLD
+
+
+# STR-30: block：Half_Hold 持股遇到 BUY → HOLD，理由寫明；Full 持股照常 BUY
+def test_str30_block_policy_turns_half_hold_buy_into_hold(monkeypatch):
+    monkeypatch.setattr(settings, "HALF_HOLD_ADD_ON_POLICY", settings.HALF_HOLD_ADD_ON_BLOCK)
+    half_hold = build_stock_features("X", BUY_READY, _held(POSITION_TAG_HALF_HOLD), is_large_decline_day=False)
+    signal = generate_signal_by_rules("X", half_hold)
+    assert half_hold["buy_signal_active"] is False
+    assert signal["action"] == HOLD and "Half_Hold" in signal["reasoning"]
+    full = build_stock_features("X", BUY_READY, _held(POSITION_TAG_FULL), is_large_decline_day=False)
+    assert generate_signal_by_rules("X", full)["action"] == BUY
+
+
+# STR-31: rearm：Half_Hold 持股 BUY 加碼時標籤改回 Full、清空 breakout_seen（規則版與 LLM 版一致）
+def test_str31_rearm_policy_resets_tag_on_add_on(monkeypatch):
+    monkeypatch.setattr(settings, "HALF_HOLD_ADD_ON_POLICY", settings.HALF_HOLD_ADD_ON_REARM)
+    holding = {**_held(POSITION_TAG_HALF_HOLD), "breakout_seen": True}
+    features = build_stock_features("X", BUY_READY, holding, is_large_decline_day=False)
+    signal = generate_signal_by_rules("X", features)
+    assert signal["action"] == BUY
+    assert signal["position_tag"] == POSITION_TAG_FULL and signal["breakout_seen"] is False
+    llm_signal = _ensure_breakout_seen(_ensure_position_tag({"action": BUY}, features), features)
+    assert llm_signal["position_tag"] == POSITION_TAG_FULL and llm_signal["breakout_seen"] is False
+
+
+# STR-32: allow：Half_Hold 持股照常 BUY，標籤不動
+def test_str32_allow_policy_keeps_half_hold_tag(monkeypatch):
+    monkeypatch.setattr(settings, "HALF_HOLD_ADD_ON_POLICY", settings.HALF_HOLD_ADD_ON_ALLOW)
+    features = build_stock_features("X", BUY_READY, _held(POSITION_TAG_HALF_HOLD), is_large_decline_day=False)
+    signal = generate_signal_by_rules("X", features)
+    assert signal["action"] == BUY and signal["position_tag"] == POSITION_TAG_HALF_HOLD
+
+
+# STR-33: 冷卻期：10/13（週二）全賣、N=3 → 10/14～10/16 冷卻，10/19（週一）解除
+def test_str33_reentry_cooldown_counts_trading_days(monkeypatch):
+    monkeypatch.setattr(settings, "REENTRY_COOLDOWN_TRADING_DAYS", 3)
+    tracker = {"2303": "2026-10-13"}
+    assert is_in_reentry_cooldown("2303", tracker, "2026-10-16") is True
+    assert is_in_reentry_cooldown("2303", tracker, "2026-10-19") is False
+    assert is_in_reentry_cooldown("2330", tracker, "2026-10-14") is False
+
+
+# STR-34: 冷卻中沒持股 → BUY 改 HOLD；有持股不受冷卻影響
+def test_str34_cooldown_blocks_only_new_entry():
+    not_held = build_stock_features("X", BUY_READY, None, is_large_decline_day=False, in_reentry_cooldown=True)
+    assert generate_signal_by_rules("X", not_held)["action"] == HOLD
+    held = build_stock_features("X", BUY_READY, _held(POSITION_TAG_FULL), False, in_reentry_cooldown=True)
+    assert generate_signal_by_rules("X", held)["action"] == BUY
+
+
+# STR-35: tracker 記下今天全賣的股票（賣一半不記），冷卻期過了就刪掉
+def test_str35_tracker_records_full_exits_and_drops_expired(monkeypatch):
+    monkeypatch.setattr(settings, "REENTRY_COOLDOWN_TRADING_DAYS", 3)
+    signals = {
+        "A": {"action": SELL, "position_action": {"sell_amount": 1.0}},
+        "B": {"action": SELL, "position_action": {"sell_amount": 0.5}},
+    }
+    tracker = update_reentry_cooldown_tracker({"OLD": "2026-10-07", "RECENT": "2026-10-16"}, signals, "2026-10-19")
+    assert tracker == {"RECENT": "2026-10-16", "A": "2026-10-19"}
+
+
+# STR-36: BUY 的 %B 門檻跟超買賣出線分開：改成 0.9 時，%B 0.95 不買，超買賣出仍看 1.0
+def test_str36_buy_pct_b_threshold_independent_of_overbought_line(monkeypatch):
+    monkeypatch.setattr(settings, "BUY_MAX_PCT_B", 0.9)
+    indicators = make_indicators(close=100, ma20=110, ma60=100, k=60, d=50, bb_pct_b=0.95)
+    features = build_stock_features("X", indicators, None, is_large_decline_day=False)
+    assert features["buy_conditions"]["not_overbought"] is False
+    assert evaluate_overbought_sell(indicators, True, POSITION_TAG_FULL, breakout_seen=True) is not None
