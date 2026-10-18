@@ -7,6 +7,8 @@
 
 import sys
 
+import pytest
+
 from conftest import make_indicators, StubGeminiClient
 
 from config import settings
@@ -338,3 +340,52 @@ def test_intg13_market_holiday_and_trading_day_helpers():
     assert is_trading_day("2026-10-26") is False  # 休市日
     assert is_trading_day("2026-09-19") is False  # 週末（星期六）
     assert is_trading_day("2026-09-21") is True  # 正常交易日
+
+
+# INTG-14：★ 持股缺行情（#29，使用者 2026-10-19 選人工處理）：Strategist 給 HOLD、Allocator 不下單，
+# D-Plan 覆蓋檢查不過（不用估計價格硬補），事件檔報 ERROR 通知人工處理
+def test_intg14_holding_without_market_data_flows_through_to_dplan():
+    from agents.allocator import AllocatorAgent
+    from utils.dplan_writer import DPlanValidationError, build_dplan, validate_dplan
+    from utils.run_events import ERROR, collect_pipeline_events
+
+    account_value = 1_000_000_000.0
+    priced_codes = [f"{2001 + i}" for i in range(20)]
+    missing_code = "2099"  # 停牌或資料源失敗，market_data 沒有這檔
+    market_data = {code: make_indicators(close=100, ma20=100, ma60=100, k=50, d=50) for code in priced_codes}
+    current_holdings = {
+        code: {"shares": 400_000, "avg_cost": 100.0, "holding_days": 10} for code in [*priced_codes, missing_code]
+    }
+    state = {
+        "date": "2026-10-28",
+        "market_data": market_data,
+        "current_holdings": current_holdings,
+        "market_condition": {"is_large_decline": False, "index_change_pct": 0.0, "volatility_level": "NORMAL"},
+        "selected_stocks": priced_codes,
+        "decision_sources": {},
+        "account_value": account_value,
+        "current_cash": account_value - 21 * 400_000 * 100.0,
+        "stock_details": {},
+        "candidate_pool": [{"code": code, "sector": f"產業{i % 5}"} for i, code in enumerate(priced_codes)],
+        "semiconductor_risk_off": {"active": False},
+    }
+
+    state.update(StrategistAgent(gemini_client=StubGeminiClient()).run(state))
+    missing_signal = state["signal_analysis"][missing_code]
+    assert missing_signal["action"] == "HOLD"
+    assert missing_signal["market_data_missing"] is True
+
+    state.update(AllocatorAgent(layer2_scores_loader=lambda: {code: 50.0 for code in priced_codes}).run(state))
+    assert state["allocation_plan"].get(missing_code, {}).get("shares_to_trade", 0) == 0  # 不下單
+
+    dplan = build_dplan(state, "TEAM_TEST", "2026-10-27T20:00:00+08:00")
+    with pytest.raises(DPlanValidationError, match=missing_code):
+        validate_dplan(
+            dplan, state["current_holdings"], state["allocation_plan"], state["allocation_summary"],
+            market_data=state["market_data"], account_value=account_value,
+        )
+
+    missing_events = [event for event in collect_pipeline_events(state) if event["code"] == "HOLDING_MARKET_DATA_MISSING"]
+    assert len(missing_events) == 1
+    assert missing_events[0]["severity"] == ERROR
+    assert missing_events[0]["detail"]["codes"] == [missing_code]

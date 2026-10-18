@@ -373,6 +373,29 @@ def _sell_amount_from_execution(execution: str) -> float:
     return settings.SELL_HALF_POSITION_RATIO  # 無法辨識的標籤，保守處理成只減碼一半，不整個賣光
 
 
+MISSING_MARKET_DATA_REASONING = "持股缺行情（停牌、資料源失敗或代號變更），無法計算損益與停損，維持原部位，待人工確認"
+
+
+def build_missing_market_data_hold(holding: dict) -> dict:
+    """持股抓不到行情（#29）：沒有股價就算不出損益，停損本來就無法檢查——強制 HOLD、不下單，
+    由事件檔 HOLDING_MARKET_DATA_MISSING 報警讓人處理。原本整檔跳過，持股留著卻沒有任何信號。
+    """
+
+    return {
+        "action": HOLD,
+        "confidence": 0.0,
+        "holding_status": f"HELD_{holding.get('holding_days', 0)}_DAYS",
+        "holding_days": holding.get("holding_days", 0),
+        "position_tag": holding.get("position_tag", POSITION_TAG_FULL),
+        "breakout_seen": holding.get("breakout_seen", False),
+        "market_data_missing": True,
+        "conditions_met": [],
+        "conditions_missing": [],
+        "reasoning": MISSING_MARKET_DATA_REASONING,
+        "risk_notes": "缺行情，停損無法檢查",
+    }
+
+
 def _ensure_position_action(signal: dict) -> dict:
     """圍籬：LLM 只會照 prompts/strategist.txt 給 execution 字串標籤（例如
     "SELL_50_PERCENT"），不會自己再算出 Allocator 真正要用的
@@ -542,7 +565,9 @@ class StrategistAgent(BaseAgent):
         for code in codes_needing_signal:
             indicators = market_data.get(code)
             if not indicators:
-                continue
+                if code in current_holdings:
+                    forced_decisions[code] = build_missing_market_data_hold(current_holdings[code])
+                continue  # 候選股缺行情直接跳過（#29 不處理）
             holding = current_holdings.get(code)
             in_cooldown = bool(today) and is_in_reentry_cooldown(code, reentry_cooldown_tracker, today)
             features = build_stock_features(code, indicators, holding, is_large_decline_day, in_cooldown)

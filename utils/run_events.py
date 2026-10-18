@@ -202,6 +202,7 @@ def collect_pipeline_events(final_state: dict) -> list[dict]:
 
     events = [make_event(STAGE_PIPELINE, WARN, "PIPELINE_ERROR", error) for error in final_state.get("errors", [])]
     events += _market_signal_events(final_state)
+    events += _holding_market_data_missing_events(final_state)
     events += _llm_decision_source_events(final_state.get("decision_sources", {}))
     events += _compliance_events(final_state.get("compliance_check", {}).get("checks", {}))
     events += _allocation_events(final_state.get("allocation_summary", {}))
@@ -230,6 +231,27 @@ def _market_signal_events(final_state: dict) -> list[dict]:
             )
         )
     return events
+
+
+def _holding_market_data_missing_events(final_state: dict) -> list[dict]:
+    """持股抓不到行情（#29）：Strategist 強制 HOLD、停損無法檢查；Allocator 沒股價會跳過這檔，
+    D-Plan「每檔持股都要列出」的覆蓋檢查不會過，當天交不出 D-Plan——使用者 2026-10-19 決定人工處理，
+    不讓程式用估計價格補，所以報 ERROR。
+    """
+
+    missing_codes = sorted(
+        code for code in final_state.get("current_holdings", {}) if not final_state.get("market_data", {}).get(code)
+    )
+    if not missing_codes:
+        return []
+    return [
+        make_event(
+            STAGE_PIPELINE, ERROR, "HOLDING_MARKET_DATA_MISSING",
+            f"持股缺行情：{'、'.join(missing_codes)}。停損無法檢查，D-Plan 覆蓋檢查不會過，"
+            "需人工確認停牌或資料源失敗後處理",
+            {"codes": missing_codes},
+        )
+    ]
 
 
 def _llm_decision_source_events(decision_sources: dict) -> list[dict]:
