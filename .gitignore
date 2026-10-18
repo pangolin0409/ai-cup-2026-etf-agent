@@ -34,3 +34,6 @@ stock_selection/output/
 .DS_Store
 .vscode/
 .idea/
+
+# Claude Code agent 的暫時 worktree（#25）
+.claude/worktrees/
