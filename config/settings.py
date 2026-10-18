@@ -232,6 +232,10 @@ MIN_HOLDING_DAYS_BEFORE_TECHNICAL_SELL = 3  # 持有未滿此天數，超買/趨
 # 硬停損、超買、趨勢反轉賣出不受影響，照常當天執行。
 BUY_SIGNAL_CONFIRM_DAYS = 2
 SIGNAL_HISTORY_DAYS = 10  # 往回看幾天的指標，推出「目前確認的狀態」
+# 信心度看確認後的狀態（#27 ③，2026-10-18 使用者選定）：確認是 BUY 就固定給三項條件全滿足的信心度。
+# 原本照當天條件數給 0.9／0.65，確認期間每天跳，Allocator 跟著加減碼（回放 10 筆、4 筆 5 日內買回）。
+# 規則版與 LLM 輸出都覆蓋。預設關閉＝現況，回放確認後才打開。
+CONFIRMED_BUY_CONFIDENCE_ENABLED = False
 
 BB_WINDOW = 20  # 布林通道天數，跟 MA_SHORT_WINDOW 同一個窗口方便對照
 BB_STD_MULTIPLIER = 2.0  # 布林通道標準差倍數（業界慣例）
@@ -296,6 +300,12 @@ TSMC_STOCK_CODE = "2330"
 TSMC_ALLOCATION_LIMIT = 0.25  # 2330 單支配置上限
 OTHER_STOCK_ALLOCATION_LIMIT = 0.10  # 其他單支配置上限
 SELL_HALF_POSITION_RATIO = 0.5  # 「賣 50%」的比例
+# BUY 鎖（#27）：BUY 信號的持股目標不低於目前持股，只有單股上限、現金水位、合規反饋能減碼。
+# 9/22–10/16 回放：33 筆 Allocator 調配置的賣出，20 筆信號是 BUY。預設關閉＝現況，回放確認後才打開。
+ALLOCATOR_BUY_LOCK_ENABLED = False
+# 釋出資金依比例分（#12／#27 ④，2026-10-18 使用者選定）：SELL 釋出的錢依目前配置比例分給 BUY，
+# 不再由配置最高的先拿到滿。預設關閉＝現況，回放確認後才打開。
+FREED_CASH_PRO_RATA_ENABLED = False
 
 
 # ---------------------------------------------------------------------------

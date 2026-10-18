@@ -43,6 +43,7 @@ ROUND_TRIP_WINDOW_TRADING_DAYS = 5
 REPLAY_HASH_SEED = "0"  # 見 _ensure_fixed_hash_seed()
 
 BUY, SELL, HOLD = "BUY", "SELL", "HOLD"
+TSMC_CODE = "2330"  # #27 指標：2330 最大權重（單股上限 25%）
 COMPLIANCE_PASS_STATUSES = {"PASS"}
 
 # 屬於「程式」而不是「資料」的 settings 路徑，跟著 --code-root 走
@@ -253,6 +254,8 @@ def summarize_replay(replay_result: dict) -> dict:
         "buy_hold_flip_count": count_buy_hold_flips(daily_records),
         "hold_signal_buy_count": sum(len(record.get("hold_signal_buy_codes", [])) for record in daily_records),
         "max_cash_ratio": max((record.get("cash_ratio", 0.0) for record in daily_records), default=0.0),
+        "min_cash_ratio": min((record.get("cash_ratio", 0.0) for record in daily_records), default=0.0),
+        "max_tsmc_weight": max((record.get("tsmc_weight", 0.0) for record in daily_records), default=0.0),
     }
 
 
@@ -303,6 +306,8 @@ COMPARISON_ROWS = [
     ("buy_hold_flip_count", "BUY↔HOLD 信號翻轉", "{:,.0f}"),
     ("hold_signal_buy_count", "HOLD 信號卻買進", "{:,.0f}"),
     ("max_cash_ratio", "現金比例最高", "{:.1%}"),
+    ("min_cash_ratio", "現金比例最低", "{:.1%}"),
+    ("max_tsmc_weight", "2330 最大權重", "{:.1%}"),
 ]
 
 
@@ -559,6 +564,7 @@ def _replay_one_day(project: dict, graph, daily_input_holder: dict, portfolio: d
         "final_decision": final_state["final_decision"]["final_decision"]["status"],
         "account_value": new_account_value,
         "cash_ratio": new_cash / new_account_value if new_account_value else 0.0,
+        "tsmc_weight": _holding_weight(TSMC_CODE, new_holdings, settlement_prices, new_account_value),
         "signal_actions": {code: signal.get("action") for code, signal in signal_analysis.items()},
         "sell_types": {code: signal["sell_type"] for code, signal in signal_analysis.items() if signal.get("sell_type")},
         "hold_signal_buy_codes": [
@@ -567,6 +573,14 @@ def _replay_one_day(project: dict, graph, daily_input_holder: dict, portfolio: d
         ],
     }
     return new_portfolio, record
+
+
+def _holding_weight(code: str, holdings: dict, settlement_prices: dict, account_value: float) -> float:
+    """收盤後某檔持股占淨值：股數 × T 收盤價 ÷ 淨值。"""
+
+    shares = holdings.get(code, {}).get("shares", 0)
+    close_price = settlement_prices.get(code, {}).get("close") or 0.0
+    return shares * close_price / account_value if account_value else 0.0
 
 
 def _apply_setting_overrides(settings, overrides: list[str]) -> dict[str, str]:

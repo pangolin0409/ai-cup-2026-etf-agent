@@ -160,9 +160,11 @@ def test_summarize_replay_hand_calculated():
         "transaction_cost": 150.0,
         "compliance_fail_days": 1,
         "final_account_value": 1010.0,
-        "buy_hold_flip_count": 0,  # 舊格式紀錄沒有這三個欄位，視為 0
+        "buy_hold_flip_count": 0,  # 舊格式紀錄沒有這些欄位，視為 0
         "hold_signal_buy_count": 0,
         "max_cash_ratio": 0.0,
+        "min_cash_ratio": 0.0,
+        "max_tsmc_weight": 0.0,
     }
 
 
@@ -203,7 +205,8 @@ def test_comparison_table_shows_signed_difference():
 
     before = {"trade_count": 10, "buy_count": 4, "sell_count": 6, "round_trip_count": 2,
               "transaction_cost": 1000.0, "compliance_fail_days": 0, "final_account_value": 5000.0,
-              "buy_hold_flip_count": 0, "hold_signal_buy_count": 0, "max_cash_ratio": 0.12}
+              "buy_hold_flip_count": 0, "hold_signal_buy_count": 0, "max_cash_ratio": 0.12,
+              "min_cash_ratio": 0.05, "max_tsmc_weight": 0.2}
     after = {**before, "trade_count": 7, "final_account_value": 5200.0}
     table = replay.render_comparison_table(before, after)
     assert "| 交易筆數 | 10 | 7 | −3 |" in table
@@ -288,3 +291,13 @@ def test_count_buy_hold_flips():
         {"signal_actions": {"A": "BUY", "B": "HOLD"}},
     ]
     assert replay.count_buy_hold_flips(records) == 2
+
+
+def test_holding_weight_hand_calculated():
+    """RPL-25：2330 持股 1,000 股 × 收盤 1,000 元 ÷ 淨值 4,000,000 = 25%；沒持股或查不到價格是 0。"""
+
+    holdings = {"2330": {"shares": 1000}}
+    prices = {"2330": {"close": 1000.0}}
+    assert replay._holding_weight("2330", holdings, prices, 4_000_000.0) == 0.25
+    assert replay._holding_weight("2317", holdings, prices, 4_000_000.0) == 0.0
+    assert replay._holding_weight("2330", holdings, {}, 4_000_000.0) == 0.0

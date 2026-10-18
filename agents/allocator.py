@@ -182,6 +182,22 @@ def _fill_pool_into_codes(allocation: dict, codes: list[str], pool_amount: float
     return adjusted, remaining
 
 
+def _fill_pool_pro_rata(allocation: dict, codes: list[str], pool_amount: float) -> tuple[dict, float]:
+    """釋出資金依目前配置比例分給指定股票（#12／#27 ④），頂到單股上限的多出來再分給其他檔。
+
+    跟 _fill_pool_into_codes() 同樣的輸入輸出，只換分法：原本由配置最高的先拿到滿，
+    10/13–10/14 2882 權重 3%→7%→4%，錢集中在少數幾檔、隔天又減回去。
+    分法跟 HOLD 閘門一致（_fill_pro_rata，使用者 10/18 選定依比例）。
+    """
+
+    if pool_amount <= 0 or not codes:
+        return dict(allocation), pool_amount
+    rooms = {code: max(limit_for(code) - allocation.get(code, 0.0), 0.0) for code in codes}
+    adjusted = _fill_pro_rata(allocation, rooms, pool_amount)
+    distributed = sum(adjusted.values()) - sum(allocation.values())
+    return adjusted, max(pool_amount - distributed, 0.0)
+
+
 def apply_freed_cash_to_buy_signals(
     pre_signal_allocation: dict, post_signal_allocation: dict, signal_analysis: dict, current_holdings: dict
 ) -> dict:
@@ -209,8 +225,9 @@ def apply_freed_cash_to_buy_signals(
     if freed_pct <= 0:
         return dict(post_signal_allocation)
 
+    fill_pool = _fill_pool_pro_rata if settings.FREED_CASH_PRO_RATA_ENABLED else _fill_pool_into_codes
     buy_codes = [code for code, signal in signal_analysis.items() if signal.get("action") == BUY]
-    adjusted, remaining = _fill_pool_into_codes(post_signal_allocation, buy_codes, freed_pct)
+    adjusted, remaining = fill_pool(post_signal_allocation, buy_codes, freed_pct)
 
     if remaining > 0:
         hold_codes = [
@@ -218,7 +235,7 @@ def apply_freed_cash_to_buy_signals(
             for code, signal in signal_analysis.items()
             if signal.get("action") == HOLD and current_holdings.get(code, {}).get("shares", 0) > 0
         ]
-        adjusted, remaining = _fill_pool_into_codes(adjusted, hold_codes, remaining)
+        adjusted, remaining = fill_pool(adjusted, hold_codes, remaining)
 
     return adjusted
 
@@ -399,6 +416,50 @@ def apply_hold_signal_gate(
     ]
     rooms = {code: _buy_signal_room(code, adjusted, current_holdings, market_data, account_value) for code in buy_codes}
     return _fill_pro_rata(adjusted, rooms, surplus)
+
+
+def apply_buy_signal_floor(
+    allocation: dict, signal_analysis: dict, current_holdings: dict, market_data: dict, account_value: float
+) -> dict:
+    """BUY 鎖（#27）：BUY 信號的持股，目標配置不低於目前實際持股權重。
+
+    跟 HOLD 閘門（cap_hold_signals_at_current）對稱：HOLD 不准加碼，BUY 不准減碼。
+    9/22–10/16 回放：Allocator 每天從零重算，信心度 0.9↔0.65 跳動、分數稀釋就減碼 BUY，
+    幾天後又買回；33 筆調配置賣出沒有一筆是官方規則逼的。
+
+    鎖讓路給三件事：
+    1. 單股上限：底線最多到上限，超過的照樣減碼。
+    2. 投資比例：底線墊高的錢，先從沒被鎖的配置（新倉、加碼、HOLD）依比例扣；
+       不夠扣才等比例壓低底線，總投資不超過 max(原本合計, TARGET_INVESTMENT_RATIO)，現金不會被吃光。
+    3. 之後的風控／合規反饋與半導體防禦：在這一步之後執行，照樣可以減碼。
+    """
+
+    floors = {}
+    for code, target in allocation.items():
+        if signal_analysis.get(code, {}).get("action") != BUY:
+            continue
+        current_pct = _current_allocation_pct(code, current_holdings, market_data, account_value)
+        floor_pct = min(current_pct, limit_for(code))
+        if floor_pct > target:
+            floors[code] = floor_pct
+    if not floors:
+        return dict(allocation)
+
+    investment_budget = max(sum(allocation.values()), settings.TARGET_INVESTMENT_RATIO)
+    total_floor = sum(floors.values())
+    if total_floor >= investment_budget:
+        # 底線本身就超過預算：只留鎖住的股票，等比例壓到預算內
+        scale_factor = investment_budget / total_floor
+        return {code: floors.get(code, 0.0) * scale_factor for code in allocation}
+
+    # 沒被鎖的配置＝除了底線之外的部分，依比例縮到「預算 − 底線合計」
+    unlocked = {code: target for code, target in allocation.items() if code not in floors}
+    unlocked_total = sum(unlocked.values())
+    unlocked_budget = investment_budget - total_floor
+    unlocked_scale = min(unlocked_budget / unlocked_total, 1.0) if unlocked_total > 0 else 1.0
+    adjusted = {code: target * unlocked_scale for code, target in unlocked.items()}
+    adjusted.update(floors)
+    return adjusted
 
 
 def apply_semiconductor_risk_off_adjustment(allocation: dict, sector_by_code: dict) -> dict:
@@ -986,6 +1047,11 @@ class AllocatorAgent(BaseAgent):
             allocation, signal_analysis, state["current_holdings"], state["market_data"], state["account_value"]
         )
         trace.record("shift_cap", allocation)
+        if settings.ALLOCATOR_BUY_LOCK_ENABLED:
+            allocation = apply_buy_signal_floor(
+                allocation, signal_analysis, state["current_holdings"], state["market_data"], state["account_value"]
+            )
+            trace.record("buy_lock", allocation)
 
         risk_off_active = state.get("semiconductor_risk_off", {}).get("active", False)
         sector_by_code = {c["code"]: c.get("sector", "未分類") for c in state.get("candidate_pool", [])}

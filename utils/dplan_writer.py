@@ -640,6 +640,7 @@ ADJUSTMENT_REASON_LABELS = {
     "single_stock_overage": "合規要求：單一個股權重上限",
     "allocation_cap": "單一個股權重上限",
     "hold_gate": "技術面觀望的持股不加碼，資金轉給買進訊號的股票",
+    "buy_lock": "技術面買進訊號的持股不減碼，維持原部位",
 }
 SCORE_TARGET_REASONS = ("selection_score", "confidence")
 ACTION_VERBS = {action: ACTION_LABELS[action] for action in (BUY, ADD, TRIM, SELL_ALL)}  # 動作名稱只維護一份

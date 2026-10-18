@@ -440,6 +440,20 @@ def _ensure_breakout_seen(signal: dict, features: dict) -> dict:
     return signal
 
 
+ALL_BUY_CONDITIONS_MET = {"golden_cross_strong": True, "bullish_momentum": True, "not_overbought": True}
+CONFIRMED_BUY_CONFIDENCE = classify_buy_confidence(ALL_BUY_CONDITIONS_MET)  # 0.90
+
+
+def _ensure_confirmed_buy_confidence(signal: dict, features: dict) -> dict:
+    """確認是 BUY 就給固定信心度（#27 ③）：信心度跟著確認後的狀態，不跟當天條件數跳。"""
+
+    if not settings.CONFIRMED_BUY_CONFIDENCE_ENABLED:
+        return signal
+    if signal.get("action") != BUY or not features.get("buy_signal_active"):
+        return signal
+    return {**signal, "confidence": CONFIRMED_BUY_CONFIDENCE}
+
+
 def _strip_indicator_history(stock_features: dict) -> dict:
     """提示詞不放前幾天的指標：確認結果已經算成 buy_signal_active，省 token、避免 LLM 自己重算。"""
 
@@ -565,6 +579,7 @@ class StrategistAgent(BaseAgent):
         def _finalize_signal(code: str, signal: dict) -> dict:
             features = stock_features.get(code, {})
             signal = _ensure_buy_hold_follows_confirmation(signal, features)
+            signal = _ensure_confirmed_buy_confidence(signal, features)
             signal = _ensure_position_tag(signal, features)
             signal = _ensure_breakout_seen(signal, features)
             return _ensure_position_action(signal)
