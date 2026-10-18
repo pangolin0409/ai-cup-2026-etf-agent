@@ -3,7 +3,7 @@
 日期：2026-10-13　｜　證據：`7c7129d`；`utils/datapack.py`、`settle.py` 模組說明；`official_doc/DataPack_規格書_v4.3.md`；開賽檢查清單（原為 memory `competition_start_checklist.md`，2026-10-15 移到 issue #4）
 
 ## Status (狀態)
-Accepted
+Accepted（倉位標籤 `position_tag`／`breakout_seen` 的存放位置由 ADR-0012 取代，改存記憶庫）
 
 ## Context (背景/脈絡)
 D-Plan v4.3 起，主辦方的下單公式分母是資料包裡的可交易淨值（`nav_tradable`），賣出上限是資料包裡的庫存股數。如果我們只靠自己模擬的帳本，一旦跟主辦方有任何差異（整批作廢、個別排除、價格不同），委託股數就會算錯，甚至超賣被拒。
