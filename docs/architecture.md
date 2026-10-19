@@ -1,6 +1,6 @@
 # 系統架構
 
-> 依 2026-10-12（分支 `dplan-schema-v4.2`，拆成寫 D-Plan／結算兩段之後）的程式碼整理。
+> 依 2026-10-20 的程式碼整理（跨天記憶庫 #26、資料包結算、事件檔、雙軌程式碼刪除 #18 之後）。
 > 架構有變動時請一併更新本檔。
 
 系統分成兩個節奏不同的部分：
@@ -8,7 +8,7 @@
 - **每週選股**（`stock_selection/`）：Layer1 → Layer2 → Layer3 決定「哪些股票值得持有」，大約一週跑一次，產出候選名單。
 - **每日決策**分兩段，配合比賽時程：
   - `main.py`（T-1 晚上～T 開盤前）：用 T-1 收盤後的資料跑 `orchestrator.py`，寫出 D-Plan 與計畫紀錄，**不動持倉**。
-  - `settle.py`（T 收盤後）：照實際繳交的 D-Plan 委託，用 T 日成交均價結算、回寫持倉。
+  - `settle.py`（T 收盤後）：正式匯入主辦方資料包、練習用 T 日成交均價模擬，回寫持倉並落定跨天記憶。
   - 每天晚上的順序：先 `settle.py` 結算今天，再 `main.py` 寫明天。
 
 ---
@@ -24,38 +24,41 @@ flowchart TB
         FM["Fundmeow<br/>主動型 ETF 持股"]
         DOCS["法說會文本<br/>玉山市場展望報告"]
         GEM["Google Gemini"]
+        PACK["主辦方資料包<br/>（後台下載，正式模式）"]
     end
 
-    subgraph WEEKLY["每週選股 stock_selection/"]
+    subgraph WEEKLY["每週選股 stock_selection/（/weekly-selection，週五晚）"]
         L1["run_layer1.py<br/>基本面硬濾網"]
         L2["run_layer2.py<br/>動能／法人籌碼／營收加速度打分"]
-        L3["run_layer3.py<br/>Stage1 總經旗標 + Stage2 跨股排序<br/>裁切到 20–30 檔"]
+        L3["run_layer3.py<br/>Stage1 總經旗標 + Stage2 跨股排序<br/>裁切到 20–30 檔、白話總結"]
         L1 --> L2 --> L3
     end
 
     subgraph DAILY["寫 D-Plan main.py（T 開盤前）"]
-        PRE["前置作業<br/>交易日檢查、持倉已結算到 T-1、<br/>更新 ETF 持股、SOX risk-off"]
+        PRE["前置作業<br/>交易日檢查、持倉已結算到 T-1、<br/>更新 ETF 持股、讀記憶庫、SOX risk-off"]
         GRAPH["LangGraph Orchestrator<br/>（見第 2 節）<br/>委託股數用交易所 T-1 收盤價"]
-        POST["後置作業<br/>D-Plan 產生與驗證、計畫紀錄、<br/>跨日合規追蹤"]
+        POST["後置作業<br/>D-Plan 產生與驗證、計畫紀錄＋記憶提案、<br/>跨日合規追蹤"]
         PRE --> GRAPH --> POST
     end
 
     subgraph SETTLE["結算 settle.py（T 收盤後）"]
-        STL["照繳交的委託成交<br/>T 日均價成交、T 收盤價算淨值<br/>無成交價＝未成交"]
+        STL["正式：匯入主辦方資料包<br/>練習：T 日均價模擬成交 → 包成資料包<br/>兩者都走 import_datapack()"]
     end
 
     subgraph STORE["本地狀態檔"]
-        SEL[("stock_selection/output/<br/>layer2_candidates.csv<br/>layer3_final_selection.json<br/>layer3_stage2_result.json")]
+        SEL[("stock_selection/output/<br/>layer2_candidates.csv<br/>layer3_final_selection.json<br/>layer3_plain_summary.json")]
         PORT[("data/current_portfolio.json<br/>data/portfolio_history/")]
-        PLAN[("data/plan_records/<br/>plan_&lt;date&gt;.json")]
-        TRACK[("超限寬限期、risk-off 狀態、<br/>警告紀錄、Active Share 連續天數")]
+        MEM[("跨天記憶庫（ADR-0012）<br/>data/memory_store.json<br/>data/memory_history/<br/>倉位標籤、冷卻期、超限寬限期、<br/>risk-off、Active Share 連續天數")]
+        PLAN[("data/plan_records/<br/>plan_&lt;date&gt;.json<br/>（盤前持倉、委託、記憶提案）")]
+        WARN[("data/warning_log.json<br/>警告紀錄")]
+        DPK[("data/datapacks/<br/>匯入過的資料包")]
         ETF[("data/active_etf_holdings.json")]
     end
 
-    subgraph OUT["產出 reports/"]
+    subgraph OUT["產出 reports/、logs/"]
         DPLAN["D-Plan_&lt;team&gt;_&lt;date&gt;.json<br/>（官方 schema v4.3 驗證）"]
         RPT["decision_report_&lt;date&gt;.txt"]
-        LOG["每日執行日誌"]
+        LOG["每日執行日誌、推論撰寫紀錄"]
         EVT["每晚異常事件檔<br/>logs/events/&lt;作業日&gt;.jsonl<br/>（ADR-0011）"]
     end
 
@@ -69,24 +72,30 @@ flowchart TB
     FM --> ETF
     SEL --> GRAPH
     PORT --> PRE
+    MEM --> PRE
     ETF --> GRAPH
     YF --> GRAPH
     TWSE & TPEX --> GRAPH
     GEM --> GRAPH
-    TRACK <--> PRE
-    TRACK <--> POST
+    WARN <--> POST
 
     POST --> DPLAN & RPT & LOG
     POST --> PLAN
     PLAN --> STL
+    PACK --> STL
     TWSE & TPEX --> STL
     STL --> PORT
+    STL -->|"記憶提案＋實際成交<br/>落定"| MEM
+    STL --> DPK
     PRE & POST & STL --> EVT
     EVT --> SKILL["/daily-run skill<br/>判斷能不能上傳"]
 
     SUBMIT["人工繳交<br/>（先到後台庫存明細核對賣出股數）"]
     DPLAN --> SUBMIT
 ```
+
+重點：`main.py` 只**提案**跨天記憶（存進計畫紀錄），`settle.py` 依實際成交才**落定**到記憶庫，
+所以沒成交的委託不會留下「已賣出」「已加碼」之類的記憶（ADR-0012）。
 
 ---
 
