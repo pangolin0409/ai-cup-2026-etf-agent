@@ -5,22 +5,19 @@
 寫 D-Plan 讀到正確的「目前持有」。每天的快照也會另存一份到
 data/portfolio_history/，供事後查核用。
 
-兩個呼叫端共用同一套結算核心 settle_positions()：
-- settle.py（正式流程）：T 收盤後用交易所公布的 T 日成交均價／收盤價結算
-  main.py 在 T 開盤前留下的計畫紀錄。寫 D-Plan 與結算分兩次執行，因為
-  T 開盤前 T 的均價根本還不存在（2026-10-12 發現原本一次跑完的設計，在
-  正式時程下會用 T-1 收盤價當成交價回寫，帳本每天偏離主辦方結算）。
-- roll_forward_portfolio()（實驗回放，run_shadow_b.py）：回放已收盤的日子，pipeline 跑完當場
-  用 final_state 裡的 T 日價格結算。
+結算核心 settle_positions() 由 settle.py 呼叫：T 收盤後用交易所公布的 T 日
+成交均價／收盤價結算 main.py 在 T 開盤前留下的計畫紀錄。寫 D-Plan 與結算
+分兩次執行，因為 T 開盤前 T 的均價根本還不存在（2026-10-12 發現原本一次跑完
+的設計，在正式時程下會用 T-1 收盤價當成交價回寫，帳本每天偏離主辦方結算）。
 
 現金一律依「實際成交」重算（成交股數 × 均價 ± 手續費／證交稅），不沿用
 Allocator 的 final_cash 預估；當日沒有成交均價的股票委託視為未成交（指南⑥：
 委託未必全部成交，例如個股當日無成交價）。
 
-FALLBACK_TO_CASH（Meta Agent 判定配置有關鍵缺陷、降級為 100% 現金）是特例：
-實驗回放的 roll_forward_portfolio() 把它換算成「舊持股全部賣出」（見
-build_executed_plan()）。settle.py 不看這個狀態，只照實際繳交的 D-Plan
-委託結算——主辦方執行的是 D-Plan 的 orders，不是我們內部的決策狀態。
+FALLBACK_TO_CASH（Meta Agent 判定配置有關鍵缺陷、降級為 100% 現金）：
+build_executed_plan() 會把它換算成「舊持股全部賣出」。settle.py 不看這個狀態，
+只照實際繳交的 D-Plan 委託結算——主辦方執行的是 D-Plan 的 orders，不是我們
+內部的決策狀態。
 
 兩種價格分開用：買賣成交（持有成本 avg_cost、賣出換回的現金）一律用
 「當日成交均價」（average_price），因為初賽官方規則規定當天交易的成交
@@ -240,7 +237,13 @@ def settle_positions(
 
 
 def ensure_not_already_settled(date: str, force: bool = False) -> None:
-    """同一個日期已經結算過就拒絕（見 roll_forward_portfolio() 說明的真實事故）。"""
+    """同一個日期已經結算過就拒絕。
+
+    結算會直接覆寫 current_portfolio.json；同一天被執行第二次時，會把第一次
+    「回寫後」的結果誤當成「交易前」的舊持股，等於同一天的交易疊加兩次
+    （開發時真的發生過：同一天重跑好幾次 debug，淨值從 9.98 億跌到 2.7 億，
+    不是真的虧損）。force=True 才能跳過檢查。
+    """
 
     if force or not settings.CURRENT_PORTFOLIO_PATH.exists():
         return
@@ -251,32 +254,3 @@ def ensure_not_already_settled(date: str, force: bool = False) -> None:
             "重複執行會把同一天的交易疊加算兩次。如果真的要覆蓋重跑（例如測試），加上 --force-rollover。"
         )
 
-
-def roll_forward_portfolio(final_state: dict, force: bool = False) -> dict:
-    """實驗回放用（run_shadow_b.py）：回放已收盤的日子，用 final_state 裡的 T 日價格當場結算並寫回硬碟。
-
-    重複執行同一天的防呆：這個函式會把「今天執行完交易後」的結果直接覆寫
-    current_portfolio.json，如果同一個日期不小心被執行第二次（cron 重跑、
-    手動重複執行），第二次會把第一次「回寫後」的結果誤當成「今天交易前」的
-    舊持股，等於把同一天的交易疊加執行兩次，帳目會算壞（這個 bug 在開發過程
-    中真的發生過一次：同一天重跑了好幾次debug，帳戶淨值從 9.98 億跌到 2.7
-    億，不是真的虧損，是重複交易疊加出來的假象）。force=True 才能跳過檢查。
-    """
-
-    date = final_state["date"]
-    ensure_not_already_settled(date, force)
-
-    settlement_prices = {
-        code: {"average_price": indicators.get("average_price"), "close": indicators.get("close")}
-        for code, indicators in final_state["market_data"].items()
-    }
-    new_holdings, new_cash, new_account_value, _ = settle_positions(
-        final_state["current_holdings"],
-        final_state["current_cash"],
-        final_state["allocation_plan"],
-        final_state["final_decision"]["final_decision"]["status"],
-        final_state.get("signal_analysis", {}),
-        settlement_prices,
-    )
-    closing_prices = {code: prices["close"] for code, prices in settlement_prices.items() if prices.get("close") is not None}
-    return write_current_portfolio(date, new_holdings, new_cash, new_account_value, closing_prices)

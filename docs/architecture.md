@@ -240,7 +240,7 @@ D-Plan 驗證失敗時仍會留下計畫紀錄（委託為空），結算後持�
 ### 練習與實驗（不走正式繳交）
 
 - **練習**：`TEST_MODE=true` 跑同一套 `settle.py` → `main.py`，資料在 `data/test`（含 9/21–10/8 原雙軌 A 組的持倉，可在儀表板「練習」模式查看）。舊的 9/8–9/21 練習資料封存在 `data/test_archive_0921`。
-- 雙軌實驗（`run_dual_track.py` 乾淨雙軌、`run_shadow_b.py` B 組只用 Layer2 排序）已於 2026-10-12 退役（ADR-0004），不再每天執行。`run_shadow_b.py`、`SHADOW_B_MODE` 與 `run_pipeline(settle_immediately=True)` 當場結算路徑仍留在程式裡，待清理（#18）。
+- 雙軌實驗（`run_dual_track.py` 乾淨雙軌、`run_shadow_b.py` B 組只用 Layer2 排序）已於 2026-10-12 退役（ADR-0004），不再每天執行。相關腳本、`SHADOW_B_MODE` 與當場結算路徑已於 2026-10-19 刪除（#18）。
 
 ---
 

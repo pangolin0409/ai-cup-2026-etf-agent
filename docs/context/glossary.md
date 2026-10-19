@@ -4,7 +4,7 @@
 
 **摘要**：本專案常用名詞的白話解釋，依主題分組。特別注意「Layer 1／2／3」有兩種不同意思（選股三層 vs 每日流程的三層退回機制）。已退役的名詞放在最後，看到舊文件時參考用。
 
-**來源**：`official_doc/D-Plan_撰寫指南_v4.3.md`、`official_doc/DataPack_規格書_v4.3.md`、`docs/architecture.md`、`config/settings.py`、`agents/*.py` 與 `utils/*.py` 的模組說明、`orchestrator.py`、`run_shadow_b.py`、GitHub issue #5。
+**來源**：`official_doc/D-Plan_撰寫指南_v4.3.md`、`official_doc/DataPack_規格書_v4.3.md`、`docs/architecture.md`、`config/settings.py`、`agents/*.py` 與 `utils/*.py` 的模組說明、`orchestrator.py`、GitHub issue #5。
 
 ---
 

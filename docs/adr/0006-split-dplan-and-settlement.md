@@ -20,5 +20,5 @@ Accepted。取代原本「main.py 跑完當場回寫持倉」的做法。
 - 好處：帳本計算方式與主辦方規則一致；D-Plan 沒寫出來時（ADR-0005 驗證失敗）會被正確記成「沒有委託」，不會結算一筆根本沒交的單。
 - 好處：結算可以安全重跑。
 - 代價：每天多一個人工步驟，順序搞錯就會被擋下（需人記得先 settle）。
-- 技術債：舊的當場結算路徑（`settle_immediately=True` → `roll_forward_portfolio()`）仍保留，只給實驗回放（`run_shadow_b.py`）使用；雙軌實驗當時也用這條路徑（ADR-0004，已退役）。
+- 技術債（已清）：舊的當場結算路徑（`settle_immediately=True` → `roll_forward_portfolio()`）原本留給雙軌實驗（ADR-0004），已於 2026-10-19 刪除（#18）；`main.py` 現在只剩寫 D-Plan 一條路。
 - 後續：10/13 再把結算的權威來源改為主辦方資料包（ADR-0007）。

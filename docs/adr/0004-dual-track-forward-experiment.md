@@ -1,6 +1,6 @@
 # ADR 0004: 有／無 Layer3 的雙軌前瞻實驗
 
-日期：2026-09-29（建立）／2026-10-12（退役）　｜　證據：`49938a2`（10/07 commit 基礎設施）、`4b50f79`、`7d17e5d`（10/13 commit 退役）；`config/settings.py` 的 `SHADOW_B_MODE` 與退役註解；`run_shadow_b.py`、`stock_selection/build_layer3_as_of.py` 模組說明；`docs/context/stock_selection.md`
+日期：2026-09-29（建立）／2026-10-12（退役）　｜　證據：`49938a2`（10/07 commit 基礎設施）、`4b50f79`、`7d17e5d`（10/13 commit 退役）；`config/settings.py` 的退役註解；`stock_selection/build_layer3_as_of.py` 模組說明（`run_shadow_b.py`、`SHADOW_B_MODE` 已於 #18 刪除）；`docs/context/stock_selection.md`
 
 ## Status (狀態)
 Deprecated（已退役，`7d17e5d`）
@@ -16,4 +16,4 @@ ADR-0002 讓 Layer3 由 LLM 讀「現在」的總經報告與法說會做判斷�
 ## Consequences (後果/影響)
 - 留下的資產：可注入資料來源的介面，以及 A 組帳本成為練習帳本（ADR-0008 的練習模式沿用 9/21 名單即由此而來）。
 - 結論：使用者 2026-10-15 確認「Layer3 有加分」，因此保留 Layer3。但**當時沒有留下量化紀錄**（沒有兩組報酬或勝率對照數字可查），這個結論日後無法重現驗證。
-- 技術債：`run_shadow_b.py` 與 `SHADOW_B_MODE` 開關仍在程式中，但 B 組已無資料。清理見 issue #18。
+- 技術債（已清）：`run_shadow_b.py`、`SHADOW_B_MODE` 開關與 `main.run_pipeline` 的注入參數已於 2026-10-19 刪除（#18）。Selector 的 Layer2-only 載入函式仍保留。

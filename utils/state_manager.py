@@ -72,7 +72,8 @@ class PipelineState(TypedDict, total=False):
     semiconductor_risk_off: dict
 
     # True＝只寫 D-Plan（main.py，T 開盤前執行）：不抓 T 當天的成交均價／收盤價，
-    # 交易成本、現金估算一律用前日收盤價；False＝回放已收盤的日子並當場結算（run_shadow_b.py）
+    # 交易成本、現金估算一律用前日收盤價。main.py 一律傳 True；False 只剩
+    # strategy_replay.py 回放 10/12 拆分前的舊日誌（當時當場用 T 日均價結算）
     plan_only: bool
 
     # Agent 輸出

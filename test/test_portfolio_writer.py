@@ -10,7 +10,8 @@ from utils.portfolio_writer import (
     compute_cash_after_fills,
     build_executed_plan,
     settle_positions,
-    roll_forward_portfolio,
+    ensure_not_already_settled,
+    write_current_portfolio,
     PortfolioAlreadyRolledForwardError,
     FALLBACK_TO_CASH,
 )
@@ -156,49 +157,24 @@ def test_port07_fallback_liquidation_uses_average_price_and_deducts_fees():
 def test_port08_duplicate_rollover_for_same_date_is_blocked(tmp_path, monkeypatch):
     from config import settings
 
-    portfolio_path = tmp_path / "current_portfolio.json"
-    history_dir = tmp_path / "portfolio_history"
-    monkeypatch.setattr(settings, "CURRENT_PORTFOLIO_PATH", portfolio_path)
-    monkeypatch.setattr(settings, "PORTFOLIO_HISTORY_DIR", history_dir)
+    monkeypatch.setattr(settings, "CURRENT_PORTFOLIO_PATH", tmp_path / "current_portfolio.json")
+    monkeypatch.setattr(settings, "PORTFOLIO_HISTORY_DIR", tmp_path / "portfolio_history")
 
-    market_data = {"X": make_indicators(close=100, ma20=100, ma60=100, k=50, d=50, average_price=100)}
-    final_state = {
-        "date": "2026-09-18",
-        "current_holdings": {},
-        "current_cash": 1_000_000.0,
-        "allocation_plan": {"X": _plan(1000)},
-        "allocation_summary": {"final_cash": 900_000.0},
-        "market_data": market_data,
-        "final_decision": {"final_decision": {"status": "ACCEPT"}},
-    }
-
-    roll_forward_portfolio(final_state)  # 第一次：正常執行
+    ensure_not_already_settled("2026-09-18")  # 第一次：還沒結算過，正常通過
+    write_current_portfolio("2026-09-18", {}, 1_000_000.0, 1_000_000.0)
     with pytest.raises(PortfolioAlreadyRolledForwardError):
-        roll_forward_portfolio(final_state)  # 第二次：同一天，應該被擋下
+        ensure_not_already_settled("2026-09-18")  # 第二次：同一天，應該被擋下
 
 
 # PORT-09: 加了強制覆蓋指令時，才能真的重跑同一天
 def test_port09_force_flag_allows_rerun_same_date(tmp_path, monkeypatch):
     from config import settings
 
-    portfolio_path = tmp_path / "current_portfolio.json"
-    history_dir = tmp_path / "portfolio_history"
-    monkeypatch.setattr(settings, "CURRENT_PORTFOLIO_PATH", portfolio_path)
-    monkeypatch.setattr(settings, "PORTFOLIO_HISTORY_DIR", history_dir)
+    monkeypatch.setattr(settings, "CURRENT_PORTFOLIO_PATH", tmp_path / "current_portfolio.json")
+    monkeypatch.setattr(settings, "PORTFOLIO_HISTORY_DIR", tmp_path / "portfolio_history")
 
-    market_data = {"X": make_indicators(close=100, ma20=100, ma60=100, k=50, d=50, average_price=100)}
-    final_state = {
-        "date": "2026-09-18",
-        "current_holdings": {},
-        "current_cash": 1_000_000.0,
-        "allocation_plan": {"X": _plan(1000)},
-        "allocation_summary": {"final_cash": 900_000.0},
-        "market_data": market_data,
-        "final_decision": {"final_decision": {"status": "ACCEPT"}},
-    }
-
-    roll_forward_portfolio(final_state)
-    roll_forward_portfolio(final_state, force=True)  # 不應該拋例外
+    write_current_portfolio("2026-09-18", {}, 1_000_000.0, 1_000_000.0)
+    ensure_not_already_settled("2026-09-18", force=True)  # 不應該拋例外
 
 
 def _prices(**by_code):

@@ -15,7 +15,6 @@ import sys
 from datetime import date as date_cls
 
 from config import settings
-from agents.selector import SelectorAgent
 from orchestrator import build_orchestrator
 from utils.active_share_streak import check_active_share_streak_progress, update_active_share_streak
 from utils.holdings_reconciliation import fetch_official_holdings
@@ -23,7 +22,6 @@ from utils.dplan_writer import DPlanValidationError, build_dplan, now_taipei_iso
 from utils.logger import PipelineLogger, RunEventLog
 from utils.macro_risk_signals import evaluate_semiconductor_risk_off
 from utils.market_data import MarketDataLoader
-from utils.portfolio_writer import roll_forward_portfolio
 from utils.run_events import (
     FATAL,
     STAGE_PREMARKET,
@@ -38,10 +36,8 @@ from update_active_etf_holdings import update_active_etf_holdings
 from utils.memory_store import (
     attach_position_memory,
     build_memory_proposal,
-    commit_memory,
     load_memory_store,
     memory_to_pipeline_inputs,
-    save_memory_store,
 )
 from utils.state_manager import create_initial_state
 from utils.submission_tracker import check_submission_progress
@@ -94,24 +90,13 @@ def _run_and_log_each_step(graph, initial_state: dict, logger: PipelineLogger) -
 
     return current_state
 
-def run_pipeline(
-    date: str,
-    force_rollover: bool = False,
-    selector_agent: SelectorAgent | None = None,
-    settle_immediately: bool = False,
-    event_log: RunEventLog | None = None,
-) -> tuple[dict, str, str, str]:
+def run_pipeline(date: str, event_log: RunEventLog | None = None) -> tuple[dict, str, str, str]:
     """執行一次完整 pipeline，回傳 (最終 state, 日誌路徑, 報告書路徑, D-Plan路徑)。
 
     D-Plan路徑：驗證沒過（或 TEAM_ID 沒設定）時是空字串，不代表 pipeline 本身失敗。
 
-    settle_immediately：預設 False（正式流程）只寫 D-Plan、留計畫紀錄給
-    settle.py，價格一律用前日收盤價，執行前要求持倉已結算到前一個交易日。
-    實驗回放已收盤的日子（run_shadow_b.py）才傳 True：當場用 T 日均價結算並
-    回寫持倉（force_rollover 只在這個模式有作用）。
-
-    selector_agent：預設 None 時走正式的Layer3流程；軌道二B組（見
-    run_shadow_b.py）會傳入注入了 Layer2-only 候選來源的 SelectorAgent。
+    只寫 D-Plan、留計畫紀錄給 settle.py，價格一律用前日收盤價，執行前要求
+    持倉已結算到前一個交易日。
 
     event_log：main() 傳入時，把決策流程與 D-Plan 的異常寫進每晚的事件檔（#21）。
     """
@@ -122,8 +107,7 @@ def run_pipeline(
 
     loader = MarketDataLoader()
     portfolio = loader.load_current_holdings()
-    if not settle_immediately:
-        ensure_portfolio_settled_for_plan(portfolio, date)
+    ensure_portfolio_settled_for_plan(portfolio, date)
     candidate_pool = loader.load_candidate_pool()
     historical_return = loader.load_historical_return()
     active_etf_holdings = loader.load_active_etf_holdings()
@@ -147,10 +131,10 @@ def run_pipeline(
             "sox_as_of_date": risk_off_evaluation["sox_as_of_date"],
             "raw_triggered": risk_off_evaluation["raw_triggered"],
         },
-        plan_only=not settle_immediately,
+        plan_only=True,
     )
 
-    graph = build_orchestrator(selector_agent)
+    graph = build_orchestrator()
     final_state = _run_and_log_each_step(graph, initial_state, logger)
 
     for error in final_state.get("errors", []):
@@ -202,13 +186,9 @@ def run_pipeline(
     )
     final_state["memory_proposal"] = memory_proposal
 
-    if settle_immediately:
-        snapshot = roll_forward_portfolio(final_state, force=force_rollover)
-        save_memory_store(commit_memory(memory, memory_proposal, snapshot["holdings"], date))
-    else:
-        # settle.py 照實際繳交的委託結算；D-Plan 沒寫出來就記成沒有委託
-        plan_record = build_plan_record(final_state, portfolio.get("date", ""), submitted_dplan)
-        save_plan_record({**plan_record, "memory_proposal": memory_proposal})
+    # settle.py 照實際繳交的委託結算；D-Plan 沒寫出來就記成沒有委託
+    plan_record = build_plan_record(final_state, portfolio.get("date", ""), submitted_dplan)
+    save_plan_record({**plan_record, "memory_proposal": memory_proposal})
 
     logger.log_final_decision(final_decision_status, str(report_path))
     log_path = logger.save_daily_log(date)

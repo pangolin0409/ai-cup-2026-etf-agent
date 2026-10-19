@@ -70,22 +70,15 @@ PROMPTS_DIR = PROJECT_ROOT / "prompts"
 # CANDIDATE_POOL_PATH 等「唯讀參考資料」故意不跟著換——那些是 stock_selection
 # 算好的候選池，測試模式下也該讀到同一份，不需要另外複製一份。
 #
-# SHADOW_B_MODE=true（2026-09-29新增，軌道二用）：跟TEST_MODE同一個機制，
-# 換到 data/shadow_b、logs/shadow_b、reports/shadow_b 底下——B組是「跳過
-# Layer3、只用Layer2排序」的平行實驗持倉（見run_shadow_b.py、
-# agents/selector.py 的 build_layer2_only_selection()），用真實市場資料跑，
-# 不是像TEST_MODE那樣的練習期回放，所以獨立一個旗標，不是TEST_MODE的子情境。
-# 兩者理論上不該同時開，優先權：SHADOW_B_MODE > TEST_MODE。
-#
 # 2026-10-12：軌道二「乾淨雙軌」（run_dual_track.py、DUAL_TRACK_SUBDIR）退役，
 # A 組 9/21–10/8 的資料搬進 data/test 當練習資料，之後的練習改用正式流程
 # （TEST_MODE=true 跑 settle.py → main.py）；舊的 9/8–9/21 練習資料封存在
-# data/test_archive_0921（logs、reports 同名）。B 組沒有資料，直接移除。
+# data/test_archive_0921（logs、reports 同名）。B 組沒有資料，直接移除；
+# 2026-10-19 連同 run_shadow_b.py 與 SHADOW_B_MODE 一併刪除（#18）。
 # utils/submission_tracker.py 故意不吃這裡的 REPORTS_DIR（見該檔案模組
 # 說明），這些實驗性軌道都不會被誤判成官方繳交。
 TEST_MODE = os.getenv("TEST_MODE", "false").lower() == "true"
-SHADOW_B_MODE = os.getenv("SHADOW_B_MODE", "false").lower() == "true"
-_ACTIVE_SUBDIR = "shadow_b" if SHADOW_B_MODE else ("test" if TEST_MODE else None)
+_ACTIVE_SUBDIR = "test" if TEST_MODE else None
 _DATA_DIR_ACTIVE = (DATA_DIR / _ACTIVE_SUBDIR) if _ACTIVE_SUBDIR else DATA_DIR
 LOGS_DIR = (PROJECT_ROOT / "logs" / _ACTIVE_SUBDIR) if _ACTIVE_SUBDIR else LOGS_DIR
 REPORTS_DIR = (PROJECT_ROOT / "reports" / _ACTIVE_SUBDIR) if _ACTIVE_SUBDIR else REPORTS_DIR

@@ -270,7 +270,7 @@ def test_intg10_allow_flag_permits_weekend_execution(monkeypatch, tmp_path):
 
     called = {}
 
-    def stub_run_pipeline(date, force_rollover=False, **kwargs):
+    def stub_run_pipeline(date, **kwargs):
         called["date"] = date
         return (
             {
@@ -312,7 +312,7 @@ def test_intg12_allow_flag_permits_holiday_execution(monkeypatch, tmp_path):
 
     called = {}
 
-    def stub_run_pipeline(date, force_rollover=False, **kwargs):
+    def stub_run_pipeline(date, **kwargs):
         called["date"] = date
         return (
             {
