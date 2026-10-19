@@ -42,7 +42,6 @@ is_excluded_by_avoidance_rules、calculate_credibility_weighted_return）是
 return）依賴，不能刪或搬走。
 """
 
-import csv
 import json
 
 from config import settings
@@ -157,29 +156,6 @@ def load_layer3_stage2_ranking() -> list[str]:
         stage2_result = json.load(f)
     ranked_entries = sorted(stage2_result["final_ranking"], key=lambda entry: entry["adjusted_priority"])
     return [entry["code"] for entry in ranked_entries]
-
-
-def build_layer2_only_selection() -> dict:
-    """軌道二B組專用（2026-09-29新增）：跳過Layer3的AI總經/法說會判斷，直接
-    用Layer2量化排序前 SELECTOR_TARGET_MAX 檔當基準名單，用來隔離出Layer3
-    對前瞻表現的邊際貢獻——跟 load_layer3_final_selection() 回傳同樣的
-    {"selected_codes": [...]} 形狀，讓 SelectorAgent 剩下的邏輯（當日安全閥、
-    跌破下限遞補）完全不用改，只換候選名單的來源。
-    """
-
-    with open(settings.LAYER2_CANDIDATES_PATH, encoding="utf-8-sig") as f:
-        ranked_codes = [row["code"] for row in csv.DictReader(f)]
-    return {"selected_codes": ranked_codes[: settings.SELECTOR_TARGET_MAX]}
-
-
-def build_layer2_only_backfill_ranking() -> list[str]:
-    """軌道二B組專用：當日安全閥踢掉太多檔時的候補來源，用Layer2完整排序
-    （layer2_candidates.csv 前40檔，比SELECTOR_TARGET_MAX大，有緩衝空間），
-    不是Layer3 Stage2排序——B組全程不能碰到任何Layer3的判斷。
-    """
-
-    with open(settings.LAYER2_CANDIDATES_PATH, encoding="utf-8-sig") as f:
-        return [row["code"] for row in csv.DictReader(f)]
 
 
 def load_layer3_stage1_rationale() -> dict:
@@ -345,24 +321,10 @@ def _build_risk_notes(daily_excluded: dict, target_min: int, final_count: int) -
 class SelectorAgent(BaseAgent):
     name = "selector"
 
-    def __init__(
-        self,
-        selection_loader=load_layer3_final_selection,
-        backfill_ranking_loader=load_layer3_stage2_ranking,
-    ) -> None:
-        """selection_loader / backfill_ranking_loader 預設走正式的Layer3流程；
-        軌道二B組（隔離Layer3邊際價值用）注入 build_layer2_only_selection /
-        build_layer2_only_backfill_ranking，讓B組全程不接觸Layer3的判斷，
-        其餘當日安全閥/遞補邏輯完全共用，不用複製一份。
-        """
-
-        self._selection_loader = selection_loader
-        self._backfill_ranking_loader = backfill_ranking_loader
-
     def run(self, state: PipelineState) -> dict:
         market_data = state["market_data"]
 
-        final_selection = self._selection_loader()
+        final_selection = load_layer3_final_selection()
         stage1_rationale = load_layer3_stage1_rationale()
 
         avoidance_result = apply_daily_avoidance_check(final_selection["selected_codes"], market_data)
@@ -371,7 +333,7 @@ class SelectorAgent(BaseAgent):
         backfill_result = {"selected": avoidance_result["passed"], "backfilled": []}
         needs_stage2_ranking = len(avoidance_result["passed"]) < settings.SELECTOR_TARGET_MIN
         risk_off_active = state.get("semiconductor_risk_off", {}).get("active", False)
-        stage2_ranked_codes = self._backfill_ranking_loader() if (needs_stage2_ranking or risk_off_active) else []
+        stage2_ranked_codes = load_layer3_stage2_ranking() if (needs_stage2_ranking or risk_off_active) else []
 
         if needs_stage2_ranking:
             backfill_result = backfill_from_stage2_ranking(
@@ -398,10 +360,7 @@ class SelectorAgent(BaseAgent):
         }
 
         decision_sources = dict(state.get("decision_sources", {}))
-        decision_sources["selector"] = (
-            "deterministic_layer3" if self._selection_loader is load_layer3_final_selection
-            else "deterministic_layer2_only"
-        )
+        decision_sources["selector"] = "deterministic_layer3"
 
         selection_summary = _build_selection_summary(selected, daily_excluded, backfill_result)
         if telecom_swap_result["swapped_in"]:

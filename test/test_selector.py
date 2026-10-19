@@ -7,7 +7,6 @@ Selector 每日流程（Layer3輸出讀取、當日安全閥、候補遞補）�
 SEL-09 後面，不佔用 SEL 編號（不屬於原始 01_selector.txt 規格書涵蓋範圍）。
 """
 
-import csv
 import json
 
 from conftest import make_indicators
@@ -18,8 +17,6 @@ from agents.selector import (
     apply_daily_avoidance_check,
     apply_semiconductor_risk_off_swap,
     backfill_from_stage2_ranking,
-    build_layer2_only_backfill_ranking,
-    build_layer2_only_selection,
     calculate_crowdedness,
     calculate_credibility_weighted_return,
     is_excluded_by_avoidance_rules,
@@ -283,83 +280,6 @@ def test_selector_agent_backfills_from_full_stage2_pool_including_former_crowded
     result = SelectorAgent().run(state)
 
     assert "2330" in result["selected_stocks"]
-    assert len(result["selected_stocks"]) == target_min
-
-
-# --- 軌道二B組（2026-09-29新增）：跳過Layer3，只用Layer2排序 ---
-
-
-def _write_layer2_candidates_fixture(tmp_path, monkeypatch, ranked_codes: list[str]) -> None:
-    path = tmp_path / "layer2_candidates.csv"
-    with open(path, "w", newline="", encoding="utf-8-sig") as f:
-        writer = csv.DictWriter(f, fieldnames=["rank", "code"])
-        writer.writeheader()
-        for i, code in enumerate(ranked_codes, start=1):
-            writer.writerow({"rank": i, "code": code})
-    monkeypatch.setattr(settings, "LAYER2_CANDIDATES_PATH", path)
-
-
-def test_build_layer2_only_selection_takes_top_n_by_rank(tmp_path, monkeypatch):
-    ranked_codes = [f"C{i}" for i in range(40)]
-    _write_layer2_candidates_fixture(tmp_path, monkeypatch, ranked_codes)
-
-    result = build_layer2_only_selection()
-    assert result["selected_codes"] == ranked_codes[: settings.SELECTOR_TARGET_MAX]
-
-
-def test_build_layer2_only_backfill_ranking_returns_full_ranked_list(tmp_path, monkeypatch):
-    ranked_codes = [f"C{i}" for i in range(40)]
-    _write_layer2_candidates_fixture(tmp_path, monkeypatch, ranked_codes)
-
-    assert build_layer2_only_backfill_ranking() == ranked_codes
-
-
-def test_selector_agent_injected_layer2_only_loaders_skip_layer3_entirely(tmp_path, monkeypatch):
-    """B組用注入的loader時，完全不該碰Layer3的檔案——把Layer3路徑指到不存在
-    的檔案，驗證SelectorAgent還是能正常跑完（沒有嘗試讀取它）。
-    """
-
-    target_min = settings.SELECTOR_TARGET_MIN
-    ranked_codes = [f"C{i}" for i in range(40)]
-    _write_layer2_candidates_fixture(tmp_path, monkeypatch, ranked_codes)
-    monkeypatch.setattr(settings, "LAYER3_FINAL_SELECTION_PATH", tmp_path / "does_not_exist.json")
-    monkeypatch.setattr(settings, "LAYER3_STAGE2_RESULT_PATH", tmp_path / "also_does_not_exist.json")
-
-    market_data = {code: make_indicators(close=100, ma20=100, ma60=100, k=50, d=50) for code in ranked_codes}
-    state = {"market_data": market_data, "decision_sources": {}}
-
-    agent = SelectorAgent(
-        selection_loader=build_layer2_only_selection,
-        backfill_ranking_loader=build_layer2_only_backfill_ranking,
-    )
-    result = agent.run(state)
-
-    assert result["selected_stocks"] == ranked_codes[: settings.SELECTOR_TARGET_MAX]
-    assert result["decision_sources"]["selector"] == "deterministic_layer2_only"
-    assert len(result["selected_stocks"]) >= target_min
-
-
-def test_selector_agent_layer2_only_backfills_from_layer2_ranking_not_layer3(tmp_path, monkeypatch):
-    """B組跌破下限時要從Layer2的完整排序遞補，不是Layer3 Stage2排序。"""
-
-    target_min = settings.SELECTOR_TARGET_MIN
-    ranked_codes = [f"C{i}" for i in range(target_min)] + [f"D{i}" for i in range(5)]
-    _write_layer2_candidates_fixture(tmp_path, monkeypatch, ranked_codes)
-    monkeypatch.setattr(settings, "SELECTOR_TARGET_MAX", target_min)  # 讓主名單剛好等於下限，方便測試遞補
-    monkeypatch.setattr(settings, "LAYER3_STAGE2_RESULT_PATH", tmp_path / "does_not_exist.json")
-
-    market_data = {code: make_indicators(close=100, ma20=100, ma60=100, k=50, d=50) for code in ranked_codes}
-    market_data["C0"] = make_indicators(close=100, ma20=100, ma60=100, k=95, d=80, k_90_percentile=90)  # 超買踢掉
-
-    state = {"market_data": market_data, "decision_sources": {}}
-    agent = SelectorAgent(
-        selection_loader=build_layer2_only_selection,
-        backfill_ranking_loader=build_layer2_only_backfill_ranking,
-    )
-    result = agent.run(state)
-
-    assert "C0" not in result["selected_stocks"]
-    assert "D0" in result["selected_stocks"]  # 從Layer2完整排序遞補進來
     assert len(result["selected_stocks"]) == target_min
 
 

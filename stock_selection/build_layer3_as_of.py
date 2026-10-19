@@ -20,11 +20,11 @@ Layer3的LLM。這裡是真的把Layer1→Layer2→Layer3（含Stage1逐股、St
 之後雙軌模擬每天只需要重跑Strategist的技術指標判斷（見已退役的 run_dual_track.py，A 組資料現在在 data/test）。
 
 輸出（都在 stock_selection/output/dual_track/）：
-- layer2_ranked_{date}.csv：Layer1通過股 x Layer2完整排序，B軌道直接拿這份
-  前N檔當基準（跳過Layer3），也是A軌道候選池 + Stage1/Stage2的輸入來源
+- layer2_ranked_{date}.csv：Layer1通過股 x Layer2完整排序，是候選池 +
+  Stage1/Stage2的輸入來源（B軌道「只用Layer2前N檔」已於 #18 移除）
 - layer3_stage1_{date}.json / layer3_stage2_{date}.json：跟正式run_layer3.py
   同樣的Stage1/Stage2原始輸出，供人工查核
-- layer3_final_selection_{date}.json：A軌道基準，裁切後的最終候選名單
+- layer3_final_selection_{date}.json：裁切後的最終候選名單
 
 用法：
     python3 stock_selection/build_layer3_as_of.py --date 2026-09-21
@@ -165,13 +165,10 @@ def _write_layer2_ranked_csv(path: Path, rows: list[dict]) -> None:
 
 
 def build_layer3_selection_as_of(as_of_date: str) -> dict:
-    """跑一次完整的Layer1→2→3，回傳兩軌各自的基準候選名單。
+    """跑一次完整的Layer1→2→3，回傳當天的 Layer3 最終名單。
 
     Returns:
-        {
-            "layer3_final_selection": {"selected_codes": [...], "summary": "..."},  # A軌道
-            "layer2_only_selected_codes": [...],  # B軌道（同一批Layer2排序，跳過Layer3）
-        }
+        {"layer3_final_selection": {"selected_codes": [...], "summary": "...", "as_of_date": "..."}}
     """
 
     with open(settings.OFFICIAL_STOCK_LIST_PATH, encoding="utf-8-sig") as f:
@@ -198,8 +195,6 @@ def build_layer3_selection_as_of(as_of_date: str) -> dict:
     layer2_csv_path = OUTPUT_DIR / f"layer2_ranked_{as_of_date}.csv"
     _write_layer2_ranked_csv(layer2_csv_path, rows)
     print(f"已寫入 {layer2_csv_path}")
-
-    layer2_only_selected_codes = [row["code"] for row in rows[: settings.SELECTOR_TARGET_MAX]]
 
     candidates = rows[:CANDIDATE_POOL_SIZE]
     layer2_rows_by_code = {row["code"]: row for row in rows}
@@ -243,12 +238,7 @@ def build_layer3_selection_as_of(as_of_date: str) -> dict:
     final_selection_path.write_text(json.dumps(final_selection, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"{final_result['summary']}，已寫入 {final_selection_path}")
 
-    print(f"\nB軌道（Layer2-only）候選：{len(layer2_only_selected_codes)} 檔")
-
-    return {
-        "layer3_final_selection": final_selection,
-        "layer2_only_selected_codes": layer2_only_selected_codes,
-    }
+    return {"layer3_final_selection": final_selection}
 
 
 def main() -> None:
