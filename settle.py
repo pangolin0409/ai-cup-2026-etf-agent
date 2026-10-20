@@ -1,7 +1,7 @@
 """
 T 日收盤後結算 - 每日執行（main.py 之後、隔天 main.py 之前）
 
-正式時程分兩段（見 utils/portfolio_writer.py 模組說明）：
+正式時程分兩段（見 utils/settle/portfolio_writer.py 模組說明）：
     T-1 晚上～T 開盤前：python main.py --date T            寫 D-Plan、留計畫紀錄
     T 收盤後：
         正式：下載資料包 → python settle.py --datapack <檔案>   以主辦方結算為準回寫持倉
@@ -9,7 +9,7 @@ T 日收盤後結算 - 每日執行（main.py 之後、隔天 main.py 之前）
 
 所以每天晚上的順序是：先 settle.py 結算今天，再 main.py 寫明天的 D-Plan。
 兩種模式最後都走 import_datapack()——練習每天都在演練正式的匯入流程。
-資料包規格見 official_doc/DataPack_規格書_v4.3.md、utils/datapack.py。
+資料包規格見 official_doc/DataPack_規格書_v4.3.md、utils/data/datapack.py。
 
 用法：
     TEST_MODE=true python settle.py --date 2026-10-13
@@ -22,7 +22,7 @@ import sys
 from datetime import date as date_cls
 
 from config import settings
-from utils.datapack import (
+from utils.data.datapack import (
     OUTCOME_NONE,
     OUTCOME_VOIDED,
     DataPackError,
@@ -36,17 +36,17 @@ from utils.datapack import (
     settled_date_of,
     validate_datapack,
 )
-from utils.logger import RunEventLog
-from utils.market_data import MarketDataLoader
-from utils.memory_store import attach_position_memory, commit_memory, load_memory_store, save_memory_store, split_position_memory
-from utils.portfolio_writer import (
+from utils.runtime.logger import RunEventLog
+from utils.data.market_data import MarketDataLoader
+from utils.settle.memory_store import attach_position_memory, commit_memory, load_memory_store, save_memory_store, split_position_memory
+from utils.settle.portfolio_writer import (
     PortfolioAlreadyRolledForwardError,
     ensure_not_already_settled,
     settle_positions,
     write_current_portfolio,
 )
-from utils.run_events import FATAL, STAGE_SETTLE, collect_settlement_events, make_event
-from utils.settlement import (
+from utils.runtime.run_events import FATAL, STAGE_SETTLE, collect_settlement_events, make_event
+from utils.settle.settlement import (
     SUBMITTED_ORDERS,
     SettlementError,
     build_target_plan_from_orders,
@@ -54,8 +54,8 @@ from utils.settlement import (
     load_plan_record,
     plan_record_path,
 )
-from utils.trading_calendar import is_trading_day, next_trading_day
-from utils.warning_tracker import load_warning_log
+from utils.runtime.trading_calendar import is_trading_day, next_trading_day
+from utils.rules.warning_tracker import load_warning_log
 
 
 def parse_args() -> argparse.Namespace:

@@ -20,7 +20,7 @@ from agents.risk_checker import RiskCheckerAgent, ACCEPT as RISK_ACCEPT
 from agents.compliance_checker import ComplianceCheckerAgent, PASS, CRITICAL_FAILURE
 from agents.strategist import StrategistAgent
 from orchestrator import decide_after_risk_check, decide_after_compliance, prepare_reselection_node
-from utils.portfolio_writer import compute_next_holdings
+from utils.settle.portfolio_writer import compute_next_holdings
 
 
 def _market_data(codes, price=100.0):
@@ -218,7 +218,7 @@ def test_intg08_orphaned_holding_flows_through_to_allocation():
 def _stub_out_tracker_disk_io(monkeypatch, main_module) -> None:
     """main_module.main() 在 run_pipeline 跑完之後，還會呼叫累積3次警告／Active Share
     連續天數這兩個追蹤器——累積警告的 load/save 真的會讀寫硬碟（見
-    utils/warning_tracker.py），pytest 執行環境沒有設定 TEST_MODE=true，會直接寫到
+    utils/rules/warning_tracker.py），pytest 執行環境沒有設定 TEST_MODE=true，會直接寫到
     真實的 data/warning_log.json，汙染真實的比賽追蹤紀錄（記憶庫由 conftest 導到 tmp_path）。這裡測的是 main() 的
     CLI流程本身（週末/休市日擋不擋得住），不是這兩個追蹤器的邏輯（那些已經有
     test_warning_tracker.py / test_active_share_streak.py 專門測），所以直接
@@ -321,7 +321,7 @@ def test_intg12_allow_flag_permits_holiday_execution(monkeypatch, tmp_path):
 
 # INTG-13: is_market_holiday()/is_trading_day() 基本判斷
 def test_intg13_market_holiday_and_trading_day_helpers():
-    from utils.trading_calendar import is_market_holiday, is_trading_day
+    from utils.runtime.trading_calendar import is_market_holiday, is_trading_day
 
     assert is_market_holiday("2026-10-26") is True
     assert is_market_holiday("2026-10-27") is False
@@ -337,7 +337,7 @@ def test_intg14_holding_without_market_data_flows_through_to_dplan():
     from utils.dplan.builder import build_dplan
     from utils.dplan.common import DPlanValidationError
     from utils.dplan.validation import validate_dplan
-    from utils.run_events import ERROR, collect_pipeline_events
+    from utils.runtime.run_events import ERROR, collect_pipeline_events
 
     account_value = 1_000_000_000.0
     priced_codes = [f"{2001 + i}" for i in range(20)]

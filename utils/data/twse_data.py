@@ -27,7 +27,7 @@ OpenAPI swagger定義（openapi.twse.com.tw/v1/swagger.json），盤後定價交
 
 import requests
 
-from utils.exchange_common import ROC_YEAR_OFFSET, ExchangeFetchError
+from utils.data.exchange_common import ROC_YEAR_OFFSET, ExchangeFetchError
 
 TWSE_STOCK_DAY_URL = "https://www.twse.com.tw/exchangeReport/STOCK_DAY"
 TWSE_AFTER_HOURS_FIXED_PRICE_URL = "https://www.twse.com.tw/exchangeReport/BFT41U"
@@ -159,7 +159,7 @@ def load_average_prices(stock_codes: list[str], date: str) -> dict[str, float]:
 def load_daily_quotes(date: str) -> dict[str, dict[str, float]]:
     """指定交易日全部上市股票的官方開高低收，回傳 {代號: {"Open", "High", "Low", "Close"}}。
 
-    給 utils/market_data.py 補 yfinance 缺的K棒用（2026-10-13 實測：yfinance 整個漏掉
+    給 utils/data/market_data.py 補 yfinance 缺的K棒用（2026-10-13 實測：yfinance 整個漏掉
     10/12，系統把 10/8 當成「前日」，委託股數用到舊價格）。當天無成交（「--」）的
     股票不放進結果；該日沒有資料回傳空字典，連線失敗丟 ExchangeFetchError。
     """

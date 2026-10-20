@@ -48,11 +48,11 @@ import json
 
 from config import settings
 from agents.base_agent import BaseAgent
-from utils.gemini_client import GeminiClient
-from utils.prompt_loader import load_prompt_text
-from utils.reentry_cooldown import is_in_reentry_cooldown, update_reentry_cooldown_tracker
-from utils.state_manager import PipelineState
-from utils.validator import validate_strategist_llm_output
+from utils.llm.gemini_client import GeminiClient
+from utils.llm.prompt_loader import load_prompt_text
+from utils.rules.reentry_cooldown import is_in_reentry_cooldown, update_reentry_cooldown_tracker
+from utils.runtime.state_manager import PipelineState
+from utils.llm.validator import validate_strategist_llm_output
 
 BUY, HOLD, SELL = "BUY", "HOLD", "SELL"
 
@@ -206,7 +206,7 @@ def build_stock_features(
     if holding and holding["avg_cost"]:
         # order_sizing_close（前一日收盤價）：寫D-Plan當下（T-1晚上）能看到的最新價格，
         # 不能用 close（date當天自己的收盤價）——那個要等date收盤後才存在，寫決策的
-        # 當下用不到，見 utils/market_data.py 的欄位說明。
+        # 當下用不到，見 utils/data/market_data.py 的欄位說明。
         pnl_pct = (indicators["order_sizing_close"] - holding["avg_cost"]) / holding["avg_cost"]
 
     # breakout_seen 每天都要更新，不管技術性賣出閘門開不開（見模組開頭邊界

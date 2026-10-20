@@ -1,4 +1,4 @@
-"""utils/inference_narrator.py 的測試：事實黑板、規則檢查、LLM 審查員、重試迴圈，
+"""utils/dplan/inference_narrator.py 的測試：事實黑板、規則檢查、LLM 審查員、重試迴圈，
 以及接進 build_dplan / validate_dplan 之後的行為。全部用假的 LLM client，不連網路。"""
 
 import threading
@@ -12,7 +12,7 @@ from config import settings
 from utils.dplan.builder import build_dplan
 from utils.dplan.common import DPlanValidationError
 from utils.dplan.validation import validate_dplan
-from utils.inference_narrator import (
+from utils.dplan.inference_narrator import (
     KEEP,
     BUY,
     blackboard_for_prompt,

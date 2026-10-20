@@ -1,9 +1,9 @@
-"""utils/tpex_data.py：純離線測試，requests.get一律monkeypatch掉，不連真的網路。"""
+"""utils/data/tpex_data.py：純離線測試，requests.get一律monkeypatch掉，不連真的網路。"""
 
 import pytest
 
-import utils.tpex_data as tpex_mod
-from utils.exchange_common import ExchangeFetchError
+import utils.data.tpex_data as tpex_mod
+from utils.data.exchange_common import ExchangeFetchError
 
 
 class _FakeResponse:

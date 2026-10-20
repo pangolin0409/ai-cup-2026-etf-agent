@@ -52,8 +52,8 @@ from research.layer2_backtest import (  # noqa: E402
     equal_weighted_return,
 )
 from research.layer2_weight_search import rank_and_test, weighted_score  # noqa: E402
-from utils.official_universe import load_official_stock_universe  # noqa: E402
-from utils.trading_calendar import list_trading_days  # noqa: E402
+from utils.data.official_universe import load_official_stock_universe  # noqa: E402
+from utils.runtime.trading_calendar import list_trading_days  # noqa: E402
 
 import yfinance as yf  # noqa: E402
 

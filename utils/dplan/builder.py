@@ -15,10 +15,10 @@ from utils.dplan.common import DPlanInputs, DPlanValidationError, now_taipei_iso
 from utils.dplan.evidence import _append_layer3_sources, build_observations, build_sources
 from utils.dplan.orders import build_decisions_and_no_trade, build_orders
 from utils.dplan.reasoning import build_inferences, build_market_view
-from utils.gemini_client import GeminiClient
-from utils.inference_narrator import narrate_inferences
-from utils.market_view_narrator import narrate_market_view
-from utils.selection_outputs import load_layer2_scores, load_plain_summaries
+from utils.llm.gemini_client import GeminiClient
+from utils.dplan.inference_narrator import narrate_inferences
+from utils.dplan.market_view_narrator import narrate_market_view
+from utils.data.selection_outputs import load_layer2_scores, load_plain_summaries
 
 
 _CODE_VERSION_GLOB_DIRS = ["agents", "agents/allocator", "prompts"]
@@ -100,7 +100,7 @@ def build_default_narrators() -> tuple[Callable | None, Callable | None]:
 def save_narration_log(date: str, narration_log: dict[str, dict]) -> Path | None:
     """每檔推論用了 LLM 版還是模板版、重寫幾次、每次失敗原因，事後檢查用。
 
-    通過幾段的統計由 main.py 寫進事件檔（utils/run_events.py collect_dplan_events）。"""
+    通過幾段的統計由 main.py 寫進事件檔（utils/runtime/run_events.py collect_dplan_events）。"""
 
     if not narration_log:
         return None

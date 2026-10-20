@@ -2,7 +2,7 @@
 
 main.py 在 T 開盤前寫 D-Plan，同時留下一份計畫紀錄（save_plan_record()）；
 T 收盤後 settle.py 讀這份紀錄，抓交易所公布的 T 日成交均價／收盤價，照
-「實際繳交的 D-Plan 委託」結算持倉（見 utils/portfolio_writer.py
+「實際繳交的 D-Plan 委託」結算持倉（見 utils/settle/portfolio_writer.py
 settle_positions()）。
 
 結算依據是 D-Plan 的 orders，不是 allocation_plan：主辦方執行的是我們繳交的
@@ -12,10 +12,10 @@ settle_positions()）。
 import json
 
 from config import settings
-from utils import tpex_data, twse_data
-from utils.exchange_common import ExchangeFetchError
-from utils.official_universe import load_official_stock_universe
-from utils.trading_calendar import previous_trading_day
+from utils.data import tpex_data, twse_data
+from utils.data.exchange_common import ExchangeFetchError
+from utils.data.official_universe import load_official_stock_universe
+from utils.runtime.trading_calendar import previous_trading_day
 
 ORDER_SIDE_SELL = "SELL"
 SUBMITTED_ORDERS = "SUBMITTED_ORDERS"  # 結算狀態：照繳交的委託執行，不套用 FALLBACK_TO_CASH 換算

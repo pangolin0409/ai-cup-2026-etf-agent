@@ -4,7 +4,7 @@
 
 **摘要**：系統以 Python 撰寫，用 LangGraph 串接每日決策流程，AI 模型是 Google Gemini（比賽用 gemini-3.8-flash）。AI 只用在選股的質化判斷與各種說明文字，所有數字由程式決定，AI 失敗退回模板。最大的技術風險是**時間**：每晚從資料包出來到 08:55 截止之間要跑完結算與 D-Plan，而 AI 撰寫目前沒有逾時保護。第二大風險是**資料品質**：yfinance 會悄悄回傳舊價，所以價格與交易日改以交易所資料與交易日曆為準。
 
-**來源**：`config/settings.py`、`.env`／`.env.example`（只看模型與隊伍代號設定）、`requirements.txt`、`utils/gemini_client.py`、`utils/trading_calendar.py`、`utils/twse_data.py`、`utils/tpex_data.py`、`update_active_etf_holdings.py`、`stock_selection/fetch_earnings_calls.py`、`docs/architecture.md`、`docs/issue_rules.md`、比賽辦法 PDF、GitHub issues #1、#2、#8、#15，commit `0df8e68`、`7c7129d`、`af38f2d`。
+**來源**：`config/settings.py`、`.env`／`.env.example`（只看模型與隊伍代號設定）、`requirements.txt`、`utils/llm/gemini_client.py`、`utils/runtime/trading_calendar.py`、`utils/data/twse_data.py`、`utils/data/tpex_data.py`、`update_active_etf_holdings.py`、`stock_selection/fetch_earnings_calls.py`、`docs/architecture.md`、`docs/issue_rules.md`、比賽辦法 PDF、GitHub issues #1、#2、#8、#15，commit `0df8e68`、`7c7129d`、`af38f2d`。
 
 ---
 

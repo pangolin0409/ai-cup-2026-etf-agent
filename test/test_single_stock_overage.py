@@ -1,13 +1,11 @@
-"""utils/single_stock_overage.py：單股超限5天寬限期的純函數邏輯，不連網路。
+"""utils/rules/single_stock_overage.py：單股超限5天寬限期的純函數邏輯，不連網路。
 
 對應比賽辦法第六節第(十三)點註3：價格波動造成超標有5個交易日寬限期，加碼造成超標
 當天即違規。用小範圍假日期＋monkeypatch隔離，不依賴真實的TWSE_MARKET_HOLIDAYS內容。
 """
 
 from config import settings
-from utils import single_stock_overage as overage
-
-
+from utils.rules import single_stock_overage as overage
 def _no_holidays(monkeypatch):
     monkeypatch.setattr(settings, "TWSE_MARKET_HOLIDAYS", set())
 

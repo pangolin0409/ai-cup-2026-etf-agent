@@ -414,9 +414,14 @@ def _import_project(code_root: Path) -> dict:
         from agents.allocator.orders import calculate_transaction_fee
     except ModuleNotFoundError:  # code_root 是 Allocator 拆成套件（#32）之前的版本
         from agents.allocator import calculate_transaction_fee
-    from utils.market_data import MarketDataLoader
-    from utils.portfolio_writer import settle_positions
-    from utils.state_manager import create_initial_state
+    try:
+        from utils.data.market_data import MarketDataLoader
+        from utils.settle.portfolio_writer import settle_positions
+        from utils.runtime.state_manager import create_initial_state
+    except ModuleNotFoundError:  # code_root 是 utils/ 分子資料夾（#32）之前的版本
+        from utils.market_data import MarketDataLoader
+        from utils.portfolio_writer import settle_positions
+        from utils.state_manager import create_initial_state
 
     loaded_from = Path(orchestrator.__file__).resolve().parent
     if loaded_from != code_root:
@@ -493,7 +498,7 @@ def build_start_portfolio(start_snapshot: dict, memory: dict | None, competition
     """回放起點：持股快照＋當天真實的記憶。
 
     記憶庫上線前沒有記憶：倉位標籤用快照裡的，寬限期與冷卻期追蹤沒有歷史紀錄，起點空白。
-    單股超限照正式流程丟掉開賽前的紀錄（utils/memory_store.py memory_to_pipeline_inputs()）。
+    單股超限照正式流程丟掉開賽前的紀錄（utils/settle/memory_store.py memory_to_pipeline_inputs()）。
     回放只接倉位標籤、冷卻期、單股超限；Active Share 連續天數、risk-off 回放各自處理。
     """
 

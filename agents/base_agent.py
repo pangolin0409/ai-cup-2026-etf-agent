@@ -8,14 +8,14 @@ Agent 基類
 
 7 個 Agent 大多數是「確定性規則運算」（Selector / Allocator / Risk Checker /
 Compliance Checker / Meta Agent 的決策邏輯），只有 Strategist 的信心度敘述、
-Meta Agent 的報告書開頭摘要，會視情況呼叫 Gemini（見 utils/gemini_client.py）。
+Meta Agent 的報告書開頭摘要，會視情況呼叫 Gemini（見 utils/llm/gemini_client.py）。
 所以這裡的 BaseAgent 不強制要求每個 Agent 都持有 LLM client，只提供共用的
 錯誤處理與日誌鉤子。
 """
 
 from abc import ABC, abstractmethod
 
-from utils.state_manager import PipelineState
+from utils.runtime.state_manager import PipelineState
 
 
 class AgentExecutionError(Exception):

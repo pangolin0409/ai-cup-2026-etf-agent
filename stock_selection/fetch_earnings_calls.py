@@ -29,7 +29,7 @@ import requests
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from config import settings  # noqa: E402
-from utils.official_universe import load_official_stock_universe  # noqa: E402
+from utils.data.official_universe import load_official_stock_universe  # noqa: E402
 
 SITEMAP_URL = "https://blog.fugle.tw/sitemap-post-1.xml"
 POST_URL_PATTERN = re.compile(r"<loc>(https://blog\.fugle\.tw/post/earnings-call-(\d{4})-(\d{4}-\d{2}-\d{2}))</loc>")

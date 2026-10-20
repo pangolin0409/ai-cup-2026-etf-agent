@@ -1,6 +1,6 @@
 """D-Plan 文字的共用撰寫流程：LLM 寫手 → 第一層規則檢查 → 第二層 LLM 審查員 → 帶原因重寫
 
-個股推論（utils/inference_narrator.py）與大盤研判（utils/market_view_narrator.py）共用。
+個股推論（utils/dplan/inference_narrator.py）與大盤研判（utils/dplan/market_view_narrator.py）共用。
 各自只需要提供：寫手 prompt、規則檢查、審查員 prompt；重試迴圈、審查員回覆解析、
 數字與內部用語檢查都在這裡，不各寫一份。
 """

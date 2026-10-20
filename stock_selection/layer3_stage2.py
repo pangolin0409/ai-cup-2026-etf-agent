@@ -14,8 +14,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # 讓下面能 import 主線 pipeline 的 utils
 
-from utils.gemini_client import GeminiClient  # noqa: E402
-from utils.prompt_loader import load_prompt_text  # noqa: E402
+from utils.llm.gemini_client import GeminiClient  # noqa: E402
+from utils.llm.prompt_loader import load_prompt_text  # noqa: E402
 
 STAGE2_PROMPT_PATH = Path(__file__).resolve().parent / "prompts" / "layer3_stage2.txt"
 

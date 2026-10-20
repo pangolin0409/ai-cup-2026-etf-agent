@@ -16,10 +16,10 @@ from utils.dplan.common import (
 )
 from utils.dplan.evidence import ObservationIndex
 from utils.dplan.orders import classify_decision_action
-from utils.inference_narrator import ACTION_LABELS, KEEP, SELL_TYPE_LABELS, build_blackboard, compose_logic
-from utils.market_view_narrator import build_market_blackboard, fallback_market_text
-from utils.official_universe import load_official_stock_universe
-from utils.single_stock_overage import limit_for
+from utils.dplan.inference_narrator import ACTION_LABELS, KEEP, SELL_TYPE_LABELS, build_blackboard, compose_logic
+from utils.dplan.market_view_narrator import build_market_blackboard, fallback_market_text
+from utils.data.official_universe import load_official_stock_universe
+from utils.rules.single_stock_overage import limit_for
 
 
 def classify_market_regime(market_condition: dict) -> str:
@@ -75,7 +75,7 @@ def build_market_view(
     narration_log: dict | None = None,
 ) -> dict:
     """regime／stance／posture／現金區間由程式決定；logic、counter_evidence 有 narrator
-    （utils/market_view_narrator.py 的 LLM 寫手＋雙層驗證）且通過驗證就用 LLM 版，否則用黑板組的模板。
+    （utils/dplan/market_view_narrator.py 的 LLM 寫手＋雙層驗證）且通過驗證就用 LLM 版，否則用黑板組的模板。
 
     posture 從實際算出來的 allocation_summary 反推，不是先驗宣告——見模組文件開頭說明。
     """
@@ -240,7 +240,7 @@ def build_inferences(
     張數、權重與 explain_decision_drivers() 挑出的主要原因——全是事實，不交給 LLM。
     原因含半導體防禦輪動時，推論引用 ^SOX 那筆 observation。
 
-    logic / counter_evidence：有 narrator（utils/inference_narrator.py 的 LLM 寫手＋雙層驗證）
+    logic / counter_evidence：有 narrator（utils/dplan/inference_narrator.py 的 LLM 寫手＋雙層驗證）
     且該檔通過驗證，就用 LLM 依事實黑板寫的解釋；否則用程式模板（標題句＋選股背景）。
     narration_log 有傳就記下每檔用了哪一版、失敗原因。
     """

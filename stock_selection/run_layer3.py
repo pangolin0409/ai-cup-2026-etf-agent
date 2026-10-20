@@ -38,8 +38,8 @@ from layer3_stage1 import run_stage1_for_stock  # noqa: E402
 from layer3_plain_summary import build_plain_summaries, save_plain_summaries  # noqa: E402
 from layer3_stage2 import run_stage2  # noqa: E402
 from config import settings  # noqa: E402
-from utils.gemini_client import GeminiClient  # noqa: E402
-from utils.market_data import MarketDataLoader  # noqa: E402
+from utils.llm.gemini_client import GeminiClient  # noqa: E402
+from utils.data.market_data import MarketDataLoader  # noqa: E402
 
 OUTPUT_DIR = Path(__file__).resolve().parent / "output"
 CANDIDATES_CSV_PATH = OUTPUT_DIR / "layer2_candidates.csv"

@@ -4,11 +4,11 @@ Active Share「連續2個交易日」退賽追蹤：比賽辦法第六節第(十
 取消參賽與晉級資格（N、門檻見 settings.ACTIVE_ETF_HOLDINGS_TOP_N／
 ACTIVE_SHARE_MINIMUM_RATIO，2026-10-07 官方改成前15大、15%）。
 
-這是獨立於 utils/warning_tracker.py（累積3次、不用連續）的另一套機制，門檻更嚴、
+這是獨立於 utils/rules/warning_tracker.py（累積3次、不用連續）的另一套機制，門檻更嚴、
 沒有容錯空間，所以用「連續天數」而不是「累積次數」追蹤：只要中間有一天回到PASS，
 連續計數就重置為0。
 
-跨天狀態存在記憶庫投組層（utils/memory_store.py），最後一筆在開賽日之前就從0天
+跨天狀態存在記憶庫投組層（utils/settle/memory_store.py），最後一筆在開賽日之前就從0天
 重新起算——練習期最後一天不及格，不能讓正賽第一天被誤判成「連續2天」。
 """
 

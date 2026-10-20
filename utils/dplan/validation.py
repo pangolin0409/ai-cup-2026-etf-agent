@@ -12,11 +12,11 @@ from functools import lru_cache
 from jsonschema import Draft202012Validator
 
 from config import settings
-from utils.compliance_rules import check_cash_ratio, check_single_stock_limit, check_stock_count
+from utils.rules.compliance_rules import check_cash_ratio, check_single_stock_limit, check_stock_count
 from utils.dplan.common import ORDER_BUY, ORDER_SELL, DPlanValidationError
 from utils.dplan.orders import official_target_shares
-from utils.holdings_reconciliation import fetch_official_holdings
-from utils.inference_narrator import KEEP, find_action_contradictions
+from utils.data.holdings_reconciliation import fetch_official_holdings
+from utils.dplan.inference_narrator import KEEP, find_action_contradictions
 
 
 @lru_cache(maxsize=1)
@@ -162,7 +162,7 @@ def check_holdings_coverage(dplan: dict, current_holdings: dict) -> list[str]:
 def check_oversell(dplan: dict, current_holdings: dict) -> list[str]:
     """指南 §⑥：賣出股數不得超過實際持有；資料包 void_reasons 有 oversell＝整批作廢。
 
-    上限用 trade_date 對應的資料包庫存（utils/holdings_reconciliation.py），
+    上限用 trade_date 對應的資料包庫存（utils/data/holdings_reconciliation.py），
     還沒匯入資料包時退回用自己的帳本。
     """
 

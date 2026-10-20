@@ -17,14 +17,14 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from config import settings
-from utils.trading_calendar import previous_trading_day
+from utils.runtime.trading_calendar import previous_trading_day
 
 DATAPACK_DOC_TYPE = "DataPack"
 MISSING_PREV_SETTLEMENT = "prev_settlement"
 MISSING_PREV_CLOSE = "prev_close"
 OUTCOME_NONE, OUTCOME_UNKNOWN, OUTCOME_VOIDED, OUTCOME_EXECUTED = "none", "unknown", "voided", "executed"
 MOCK_SCHEMA_VERSION = "4.3"
-MOCK_NOTE = "練習模式自行模擬產生，不是主辦方檔案（見 utils/datapack.py build_mock_datapack）"
+MOCK_NOTE = "練習模式自行模擬產生，不是主辦方檔案（見 utils/data/datapack.py build_mock_datapack）"
 MOCK_CHECK_CODE = "self_estimate"
 TAIPEI_TZ = timezone(timedelta(hours=8))
 

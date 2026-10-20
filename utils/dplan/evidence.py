@@ -12,10 +12,10 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from config import settings
-from utils import tpex_data, twse_data
-from utils.active_etf import calculate_crowdedness
+from utils.data import tpex_data, twse_data
+from utils.data.active_etf import calculate_crowdedness
 from utils.dplan.common import TAIPEI_TZ, DPlanInputs, _iso_at_taipei, _to_iso, _truncate, now_taipei_iso
-from utils.market_data import ORDER_SIZING_SOURCE_TPEX, ORDER_SIZING_SOURCE_TWSE
+from utils.data.market_data import ORDER_SIZING_SOURCE_TPEX, ORDER_SIZING_SOURCE_TWSE
 
 
 def _file_mtime_iso(path: Path) -> str:
@@ -216,7 +216,7 @@ def _compute_stock_facts(code: str, indicators: dict, active_etf_holdings: dict,
     這些原始數字照抄回來（規則版 fallback 才會有完整欄位）。D-Plan 的
     observations 是「事實」，不能因為 LLM 沒抄而變成 None，所以這裡直接用
     market_data / active_etf_holdings / Layer2 分數這些永遠可靠的原始
-    資料源重算，擁擠度重用 utils/active_etf.py 的公式。
+    資料源重算，擁擠度重用 utils/data/active_etf.py 的公式。
 
     主要佐證數字用 layer2_score_pct：它出自 Layer1-3 的候選股評分，跟選股依據一致。
     """

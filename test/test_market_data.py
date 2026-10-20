@@ -1,4 +1,4 @@
-"""utils/market_data.py 的 _resolve_ticker_symbol()：上市/上櫃 yfinance 後綴判斷，
+"""utils/data/market_data.py 的 _resolve_ticker_symbol()：上市/上櫃 yfinance 後綴判斷，
 以及 _calculate_indicators() 的 close/order_sizing_close 日期切分邏輯。
 
 2026-09-24 修正：原本所有股票不分上市/上櫃都硬加 ".TW"，導致上櫃股（例如
@@ -14,9 +14,9 @@
 
 import pandas as pd
 
-from utils import market_data as market_data_module
-from utils.exchange_common import ExchangeFetchError
-from utils.market_data import MarketDataLoader
+from utils.data import market_data as market_data_module
+from utils.data.exchange_common import ExchangeFetchError
+from utils.data.market_data import MarketDataLoader
 
 
 def _loader() -> MarketDataLoader:

@@ -5,13 +5,13 @@
 練習期真實案例：2303 10/13 停損全賣，10/15 又買回，10/16 再停損一次；6239 09/30
 死叉全賣，10/02 又持有。賣光的股票不在持股清單裡，需要另外跨天記住「哪檔哪天
 賣光」：tracker 是 {code: "YYYY-MM-DD"}（D-Plan 日期），存在記憶庫個股層的
-sold_out_on（utils/memory_store.py，全賣有成交才落定）。
+sold_out_on（utils/settle/memory_store.py，全賣有成交才落定）。
 
 只擋「沒持股時重新進場」；還有持股的加碼由 HALF_HOLD_ADD_ON_POLICY 管。
 """
 
 from config import settings
-from utils.trading_calendar import list_trading_days
+from utils.runtime.trading_calendar import list_trading_days
 
 FULL_SELL_AMOUNT = 1.0
 

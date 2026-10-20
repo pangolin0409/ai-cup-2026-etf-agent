@@ -4,7 +4,7 @@
 
 **摘要**：每天的工作分兩段。**寫 D-Plan**（T-1 晚上到 T 開盤前）：把每日決策結果組成一份從資料來源一路引用到委託的 D-Plan，文字由 AI 依「事實黑板」撰寫並經兩層檢查，整份通過官方格式與語意驗證才產出，同時留下一份「計畫紀錄」。**結算**（T 收盤後）：正式比賽匯入主辦方資料包、以它為帳本權威；練習時自己模擬結算並產生同格式的模擬資料包，兩者走同一條匯入流程。每晚順序固定：**先結算今天，再寫明天**。
 
-**來源**：`utils/dplan/`、`utils/inference_narrator.py`、`utils/market_view_narrator.py`、`utils/narration_review.py`、`utils/datapack.py`、`utils/settlement.py`、`utils/run_events.py`、`utils/portfolio_writer.py`、`main.py`、`settle.py`、`config/settings.py`、`official_doc/D-Plan_撰寫指南_v4.3.md`、`official_doc/DataPack_規格書_v4.3.md`、`docs/architecture.md` §3、§5、GitHub issues #2、#5、#13、#14。
+**來源**：`utils/dplan/`、`utils/dplan/inference_narrator.py`、`utils/dplan/market_view_narrator.py`、`utils/dplan/narration_review.py`、`utils/data/datapack.py`、`utils/settle/settlement.py`、`utils/runtime/run_events.py`、`utils/settle/portfolio_writer.py`、`main.py`、`settle.py`、`config/settings.py`、`official_doc/D-Plan_撰寫指南_v4.3.md`、`official_doc/DataPack_規格書_v4.3.md`、`docs/architecture.md` §3、§5、GitHub issues #2、#5、#13、#14。
 
 ---
 
@@ -91,7 +91,7 @@ settle.py 與 main.py 把「要人注意的事」寫進同一個檔 `logs/events
 | error | 上傳前一定要處理或確認 | `COMPLIANCE_FAIL`、`PREV_ORDERS_VOIDED`、`OFFICIAL_VIOLATION`、`CASH_RATIO_ABOVE_LIMIT`、`ACTIVE_SHARE_STREAK`（連續 ≥1 天）、`WARNING_COUNT_MISMATCH`（官方違規天數≠自己的警告紀錄，只比正式資料包） |
 | fatal | 今晚沒有 D-Plan 可上傳 | `DPLAN_VALIDATION_FAILED`、`PIPELINE_FAILED`、`SETTLE_FAILED`、`NOT_TRADING_DAY` |
 
-事件由 `utils/run_events.py`（純函數）產生、`utils/logger.py` 的 `RunEventLog` 寫檔；原本的 daily_log、inference_narration 檔不變，細節仍在那裡。官方 `compliance.incidents` 是累計清單，只列結算日當天新增的。
+事件由 `utils/runtime/run_events.py`（純函數）產生、`utils/runtime/logger.py` 的 `RunEventLog` 寫檔；原本的 daily_log、inference_narration 檔不變，細節仍在那裡。官方 `compliance.incidents` 是累計清單，只列結算日當天新增的。
 
 ## 7. 練習模式與正式模式
 

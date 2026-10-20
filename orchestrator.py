@@ -27,8 +27,8 @@ from agents.meta_agent import MetaAgent
 from agents.risk_checker import RiskCheckerAgent
 from agents.selector import SelectorAgent
 from agents.strategist import StrategistAgent
-from utils.market_data import MarketDataLoader
-from utils.state_manager import PipelineState
+from utils.data.market_data import MarketDataLoader
+from utils.runtime.state_manager import PipelineState
 
 # ---------------------------------------------------------------------------
 # 功能型節點（非 Agent，負責準備資料 / 銜接迴圈）

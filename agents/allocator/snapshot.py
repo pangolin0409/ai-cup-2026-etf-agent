@@ -8,7 +8,7 @@ Allocator 各步驟共用的輸入：信號方向常數與 PortfolioSnapshot。
 
 from dataclasses import dataclass
 
-from utils.state_manager import PipelineState
+from utils.runtime.state_manager import PipelineState
 
 
 BUY, SELL, HOLD = "BUY", "SELL", "HOLD"

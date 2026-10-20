@@ -9,7 +9,7 @@ logs/daily_log_{date}.json。
 import json
 
 from config import settings
-from utils.state_manager import now_iso
+from utils.runtime.state_manager import now_iso
 
 
 class PipelineLogger:
@@ -83,7 +83,7 @@ class RunEventLog:
     作業日＝當晚結算的交易日 T：settle.py（結算 T）與 main.py（寫 T+1 的 D-Plan）寫同一個檔。
     每筆事件當下就追加一行，不像 PipelineLogger 等到最後才寫——程式中途失敗也留得下紀錄；
     有 RUN_START 沒有對應的 RUN_END，就代表那次執行中途掛了。
-    事件內容（stage／severity／code）由 utils/run_events.py 產生。
+    事件內容（stage／severity／code）由 utils/runtime/run_events.py 產生。
     """
 
     def __init__(self, work_date: str, program: str) -> None:

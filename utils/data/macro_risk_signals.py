@@ -32,7 +32,7 @@ _apply_min_hold_transition()）。觸發期間：
 - agents/allocator/rules.py：半導體持股配置打五折，電信三雄保底拿到一筆配置
 
 跨天狀態（目前是不是在防禦模式、還剩幾天冷卻）存在記憶庫市場層
-（utils/memory_store.py 的 semiconductor_risk_off）。
+（utils/settle/memory_store.py 的 semiconductor_risk_off）。
 """
 
 from config import settings

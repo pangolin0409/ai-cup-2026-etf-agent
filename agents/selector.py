@@ -37,14 +37,14 @@ agents/_archive/selector_old_ma_kd_strategy.py，不再使用；這裡留下的�
 函數（calculate_selection_score、is_excluded_by_avoidance_rules、
 calculate_credibility_weighted_return）是仍在使用中的通用工具函數，
 calculate_selection_score 被 agents/allocator/ 依賴，不能刪或搬走。
-擁擠度（calculate_crowdedness）在 utils/active_etf.py。
+擁擠度（calculate_crowdedness）在 utils/data/active_etf.py。
 """
 
 import json
 
 from config import settings
 from agents.base_agent import BaseAgent
-from utils.state_manager import PipelineState
+from utils.runtime.state_manager import PipelineState
 
 # ---------------------------------------------------------------------------
 # 通用工具函數（現役，被本檔案以外的其他模組依賴，見上方模組說明）
@@ -212,7 +212,7 @@ def _build_stock_reason(
     if code in telecom_swapped_in_codes:
         return (
             "【半導體risk-off防禦換股】美股費半近期累積跌幅觸發風控訊號，"
-            "換入電信防禦股，見 utils/macro_risk_signals.py 的訊號說明"
+            "換入電信防禦股，見 utils/data/macro_risk_signals.py 的訊號說明"
         )
     stage1_result = stage1_rationale.get(code)
     base_reason = (
@@ -230,7 +230,7 @@ def apply_semiconductor_risk_off_swap(
 ) -> dict:
     """半導體risk-off防禦模式觸發時，把目前選股清單裡排名最弱的半導體持股，
     換成電信三雄（settings.TELECOM_DEFENSIVE_WHITELIST）裡還沒選進來的——
-    一換一進，總檔數不變。見 utils/macro_risk_signals.py 的模組說明：電信
+    一換一進，總檔數不變。見 utils/data/macro_risk_signals.py 的模組說明：電信
     三雄是150檔候選池裡驗證過，真正跟半導體風險脫鉤的防禦股，不能用
     sector_main/sector_sub整個分類篩，只能用個股白名單。
 

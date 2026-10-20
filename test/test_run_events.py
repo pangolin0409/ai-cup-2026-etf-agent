@@ -1,4 +1,4 @@
-"""#21 統一異常事件檔：utils/run_events.py 的事件轉換（純函數）＋ utils/logger.py 的 RunEventLog 寫檔，
+"""#21 統一異常事件檔：utils/runtime/run_events.py 的事件轉換（純函數）＋ utils/runtime/logger.py 的 RunEventLog 寫檔，
 以及 settle.py／main.py 入口點的 RUN_START／RUN_END。全部寫到 tmp_path（conftest 的 autouse fixture），不連網路。
 """
 
@@ -6,8 +6,8 @@ import json
 import sys
 
 from config import settings
-from utils.logger import RunEventLog
-from utils.run_events import (
+from utils.runtime.logger import RunEventLog
+from utils.runtime.run_events import (
     collect_dplan_events,
     collect_pipeline_events,
     collect_settlement_events,
@@ -250,7 +250,7 @@ def test_evnt13_settle_success_records_settlement_events(monkeypatch):
 # 現在寫進 T-1 的事件檔（寫 10/16 的 D-Plan＝10/15 晚上的作業）：PIPELINE_FAILED + RUN_END(fatal)
 def test_evnt14_main_pipeline_crash_is_logged_under_previous_trading_day(monkeypatch):
     import main as main_module
-    from utils.settlement import SettlementError
+    from utils.settle.settlement import SettlementError
 
     def crash(date, **kwargs):
         raise SettlementError("持倉只結算到 2026-10-14")

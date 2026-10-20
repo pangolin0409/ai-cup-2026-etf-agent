@@ -19,7 +19,7 @@ from agents.allocator.snapshot import BUY, SELL, PortfolioSnapshot
 from agents.compliance_checker import ComplianceCheckerAgent
 from agents.risk_checker import RiskCheckerAgent
 from agents.strategist import StrategistAgent
-from utils.portfolio_writer import compute_next_holdings
+from utils.settle.portfolio_writer import compute_next_holdings
 
 ACCOUNT_VALUE = 1_000_000_000.0
 STOCK_PRICE = 100.0

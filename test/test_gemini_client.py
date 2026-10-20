@@ -1,4 +1,4 @@
-"""utils/gemini_client.py 的逾時保護（#2）：連線卡住時要在逾時後放棄，讓 D-Plan 文字退回模板。
+"""utils/llm/gemini_client.py 的逾時保護（#2）：連線卡住時要在逾時後放棄，讓 D-Plan 文字退回模板。
 
 用真的 google-genai SDK 打本機一個「收到請求就不回」的假伺服器，不連外網、不花 API 額度。"""
 
@@ -9,8 +9,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 from config import settings
-from utils.gemini_client import GeminiClient
-from utils.inference_narrator import narrate_inference
+from utils.llm.gemini_client import GeminiClient
+from utils.dplan.inference_narrator import narrate_inference
 from test_inference_narrator import FakeJudge, _blackboard
 
 SERVER_HANG_SECONDS = 10  # 遠大於測試用的逾時，代表「永遠不回」

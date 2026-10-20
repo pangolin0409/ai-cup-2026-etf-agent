@@ -5,7 +5,7 @@
 不變量：每檔加碼後不超過單股上限（或呼叫端給的加碼空間）。
 """
 
-from utils.single_stock_overage import limit_for
+from utils.rules.single_stock_overage import limit_for
 
 
 def fill_pool_largest_first(allocation: dict, codes: list[str], pool_amount: float) -> tuple[dict, float]:

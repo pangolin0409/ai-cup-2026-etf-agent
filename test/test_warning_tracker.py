@@ -1,8 +1,6 @@
-"""utils/warning_tracker.py：累積3次警告退賽（6項條件合記一組），純函數，不連網路。"""
+"""utils/rules/warning_tracker.py：累積3次警告退賽（6項條件合記一組），純函數，不連網路。"""
 
-from utils import warning_tracker as tracker
-
-
+from utils.rules import warning_tracker as tracker
 def test_no_violations_and_submitted_returns_none():
     checks = {
         "cash_ratio": {"status": "PASS"},

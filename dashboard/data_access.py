@@ -16,9 +16,9 @@ from pathlib import Path
 import pandas as pd
 
 from config import settings
-from utils import tpex_data, twse_data
-from utils.exchange_common import ExchangeFetchError
-from utils.trading_calendar import (
+from utils.data import tpex_data, twse_data
+from utils.data.exchange_common import ExchangeFetchError
+from utils.runtime.trading_calendar import (
     is_on_or_after_competition_start,
     is_trading_day,
     next_trading_day,

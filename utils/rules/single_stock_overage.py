@@ -17,11 +17,11 @@ enforce_allocation_caps() 管不到的情況（它只管未來的下單目標，
 今天如果有主動買進，不管是不是造成/加重超標，都不適用寬限期，直接算違規。
 
 需要跨天記住「這檔股票是哪一天開始超標的」：tracker 是 {code: {"over_since": "YYYY-MM-DD"}}，
-存在記憶庫個股層的 over_limit_since（utils/memory_store.py，讀取時丟棄開賽前的紀錄）。
+存在記憶庫個股層的 over_limit_since（utils/settle/memory_store.py，讀取時丟棄開賽前的紀錄）。
 """
 
 from config import settings
-from utils.trading_calendar import list_trading_days
+from utils.runtime.trading_calendar import list_trading_days
 
 
 def limit_for(code: str) -> float:

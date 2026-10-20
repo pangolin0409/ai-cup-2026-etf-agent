@@ -15,10 +15,10 @@ import json
 
 from config import settings
 from agents.base_agent import BaseAgent
-from utils.gemini_client import GeminiClient
-from utils.prompt_loader import load_prompt_text
-from utils.state_manager import PipelineState, now_iso
-from utils.validator import validate_meta_narrative_llm_output
+from utils.llm.gemini_client import GeminiClient
+from utils.llm.prompt_loader import load_prompt_text
+from utils.runtime.state_manager import PipelineState, now_iso
+from utils.llm.validator import validate_meta_narrative_llm_output
 
 ACCEPT = "ACCEPT"
 ACCEPT_WITH_RISK_WARNING = "ACCEPT_WITH_RISK_WARNING"

@@ -1,8 +1,6 @@
-"""utils/active_share_streak.py：Active Share連續2個交易日退賽，純函數，不連網路。"""
+"""utils/rules/active_share_streak.py：Active Share連續2個交易日退賽，純函數，不連網路。"""
 
-from utils import active_share_streak as streak_mod
-
-
+from utils.rules import active_share_streak as streak_mod
 def test_fail_increments_streak():
     streak = {"consecutive_fail_days": 0, "last_date": None}
     updated = streak_mod.update_active_share_streak(streak, "FAIL", "2026-10-27")
@@ -50,8 +48,7 @@ def test_streak_summary_uses_configured_threshold_not_hardcoded_20_percent():
     """2026-10-07 官方門檻改成 15%，提示文字要跟著設定值走。"""
 
     from config import settings
-    from utils import active_share_streak as streak_module
-
+    from utils.rules import active_share_streak as streak_module
     summary = streak_module.check_active_share_streak_progress({"consecutive_fail_days": 1})["summary"]
     assert f"{settings.ACTIVE_SHARE_MINIMUM_RATIO:.0%}" in summary
     assert "20%" not in summary

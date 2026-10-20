@@ -19,8 +19,8 @@ import streamlit as st  # noqa: E402
 
 from config import settings  # noqa: E402
 from dashboard import data_access as da  # noqa: E402
-from utils.official_universe import load_official_stock_universe  # noqa: E402
-from utils.trading_calendar import previous_trading_day  # noqa: E402
+from utils.data.official_universe import load_official_stock_universe  # noqa: E402
+from utils.runtime.trading_calendar import previous_trading_day  # noqa: E402
 
 # 單一序列圖表用參考調色盤 slot 1（藍），深色模式用同色相的深色步階
 SERIES_COLOR = {"light": "#2a78d6", "dark": "#3987e5"}

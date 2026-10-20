@@ -373,7 +373,7 @@ def test_str27_prompt_strips_indicator_history():
 # 賣後記憶（#25）
 # ---------------------------------------------------------------------------
 
-from utils.reentry_cooldown import is_in_reentry_cooldown, update_reentry_cooldown_tracker  # noqa: E402
+from utils.rules.reentry_cooldown import is_in_reentry_cooldown, update_reentry_cooldown_tracker  # noqa: E402
 
 BUY_READY = make_indicators(close=100, ma20=110, ma60=100, k=60, d=50)  # 三項全成立、沒有歷史＝只看今天
 

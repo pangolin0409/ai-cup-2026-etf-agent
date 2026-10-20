@@ -10,8 +10,8 @@ from config import settings
 from agents.allocator.distribution import fill_pool_largest_first
 from agents.allocator.trace import AllocationTrace
 from agents.selector import calculate_selection_score
-from utils.single_stock_overage import limit_for
-from utils.state_manager import PipelineState
+from utils.rules.single_stock_overage import limit_for
+from utils.runtime.state_manager import PipelineState
 
 
 STOCK_LIST_STARTER_ALLOCATION = settings.OTHER_STOCK_ALLOCATION_LIMIT * 0.3  # 新加入股票的起始配置，避免一次拉高風險

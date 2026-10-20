@@ -1,14 +1,14 @@
 """官方持股：賣出股數的上限（D-Plan 撰寫指南 §⑥：賣出股數不得超過實際持有股數）。
 
 v4.3 起主辦方提供資料包（DataPack），holdings[].shares 就是系統結算後的庫存，
-也是賣出上限。settle.py 匯入資料包時會存檔一份（utils/datapack.py），這裡讀
+也是賣出上限。settle.py 匯入資料包時會存檔一份（utils/data/datapack.py），這裡讀
 trade_date 對應的那份。
 
 查不到資料包（練習模式還沒產生、正式模式還沒匯入）回傳 None，呼叫端
 （utils/dplan/validation.py validate_dplan）退回用自己的帳本當上限。
 """
 
-from utils.datapack import load_archived_datapack, tradable_shares
+from utils.data.datapack import load_archived_datapack, tradable_shares
 
 
 def fetch_official_holdings(date: str) -> dict | None:

@@ -30,7 +30,7 @@ from agents.allocator.rules import (
     enforce_allocation_caps,
 )
 from agents.allocator.snapshot import BUY, HOLD, SELL, PortfolioSnapshot
-from utils.selection_outputs import load_layer2_scores
+from utils.data.selection_outputs import load_layer2_scores
 
 
 # ALO-01: 基礎配置依報酬率高低分配資金

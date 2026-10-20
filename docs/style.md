@@ -65,7 +65,7 @@ ma_short = df['Close'].rolling(20).mean()  # 20 日線反應短期動量，用�
 """
 ```
 
-好範例：`utils/run_events.py`（開頭直接列出嚴重度定義）。設計理由寫在 ADR，開頭只放連結。
+好範例：`utils/runtime/run_events.py`（開頭直接列出嚴重度定義）。設計理由寫在 ADR，開頭只放連結。
 
 ## 5. 尺寸與拆法
 
@@ -100,7 +100,7 @@ ma_short = df['Close'].rolling(20).mean()  # 20 日線反應短期動量，用�
 
 | 用途 | 寫到哪 |
 |---|---|
-| 要人注意的事 | `RunEventLog` → `logs/events/{日期}.jsonl`；嚴重度用 `utils/run_events.py` 的 info／warn／error／fatal |
+| 要人注意的事 | `RunEventLog` → `logs/events/{日期}.jsonl`；嚴重度用 `utils/runtime/run_events.py` 的 info／warn／error／fatal |
 | 每日流程紀錄 | `PipelineLogger` → `logs/daily_log_{日期}.json` |
 | 終端機進度 | `print` 只能用在進入點（`main.py`、`settle.py`）；`agents/`、`utils/` 不用 |
 

@@ -43,8 +43,8 @@ def is_trading_day(date_str: str) -> bool:
 def list_trading_days(start_date: str, end_date: str) -> list[str]:
     """列出 [start_date, end_date] 範圍內（含頭尾）所有官方交易日，由早到晚排序。
 
-    通用的日曆工具，供繳交天數統計（utils/submission_tracker.py）與單股超限
-    寬限期天數計算（utils/single_stock_overage.py）共用，避免兩邊各寫一份重複邏輯。
+    通用的日曆工具，供繳交天數統計（utils/rules/submission_tracker.py）與單股超限
+    寬限期天數計算（utils/rules/single_stock_overage.py）共用，避免兩邊各寫一份重複邏輯。
     """
 
     current = date_cls.fromisoformat(start_date)
@@ -61,7 +61,7 @@ def list_trading_days(start_date: str, end_date: str) -> list[str]:
 def previous_trading_day(date_str: str) -> str:
     """date_str 之前最近的一個官方交易日（不含 date_str 本身）。
 
-    寫 T 日 D-Plan 前用來確認持倉已經結算到 T-1（見 utils/settlement.py
+    寫 T 日 D-Plan 前用來確認持倉已經結算到 T-1（見 utils/settle/settlement.py
     ensure_portfolio_settled_for_plan()）。休市日清單靠手動維護，清單漏列的
     國定假日會被當成交易日——那種情況會被擋下要求先結算一個根本沒開盤的日子，
     錯誤會很明顯，不會悄悄算錯。

@@ -7,7 +7,7 @@ Risk Checker Agent - 評估配置風險並反饋調整建議
 
 from config import settings
 from agents.base_agent import BaseAgent
-from utils.state_manager import PipelineState
+from utils.runtime.state_manager import PipelineState
 
 ACCEPT = "ACCEPT"
 REJECT_NEED_ADJUSTMENT = "REJECT_NEED_ADJUSTMENT"

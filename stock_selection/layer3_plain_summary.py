@@ -21,7 +21,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # 直接執行本檔時找得到專案模組
 
 from config import settings  # noqa: E402
-from utils.gemini_client import GeminiClient  # noqa: E402
+from utils.llm.gemini_client import GeminiClient  # noqa: E402
 
 PROMPT_PATH = Path(__file__).resolve().parent / "prompts" / "layer3_plain_summary.txt"
 FORBIDDEN_TERMS = ("旗標", "命中", "候選", "陣列", "依規範", "依規則", "背書", "未標記", "Layer", "Stage")

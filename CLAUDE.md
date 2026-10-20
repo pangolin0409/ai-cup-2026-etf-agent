@@ -34,7 +34,7 @@
 
 ### 計算公式驗證
 新指標或改公式，要有「已知輸入 → 手算預期值」的測試。
-- 例：KD 指標（`utils/market_data.py` 的 `_calculate_indicators()`）。
+- 例：KD 指標（`utils/data/market_data.py` 的 `_calculate_indicators()`）。
 - 給連續 9 天的 High、Low，手算 RSV、K、D，比對輸出。
 
 ### 策略改動的回放驗證
@@ -61,13 +61,13 @@
 
 | 要加什麼 | 放哪 | 規則 |
 |---|---|---|
-| 新技術指標 | `utils/market_data.py` 的 `_calculate_indicators()` | 週期參數放 `settings`「技術指標參數」區 |
+| 新技術指標 | `utils/data/market_data.py` 的 `_calculate_indicators()` | 週期參數放 `settings`「技術指標參數」區 |
 | 買賣規則 | `agents/strategist.py` 的 `evaluate_*` 純函數 | 硬停損由程式直接下單，不經 LLM |
 | 新門檻或參數 | `config/settings.py` 對應區塊 | 註解寫來源：官方規則、公告日期，或回放日期與結果 |
 | 風險維度 | `agents/risk_checker.py` | 只回報分數，不改權重；由 Allocator 重算（`docs/architecture.md` §2） |
 | 合規規則 | `agents/compliance_checker.py` | 只回報違規，不改權重；同上 |
 | 交易成本 | `settings`「交易成本」區 | Allocator 與 Compliance 共用，不在各處寫死 |
-| D-Plan 說明文字 | `utils/inference_narrator.py`、`utils/market_view_narrator.py`；提示詞在 `prompts/` | 數字來自程式（黑板），LLM 只寫說明；失敗退回模板，仍要過官方 schema |
+| D-Plan 說明文字 | `utils/dplan/inference_narrator.py`、`utils/dplan/market_view_narrator.py`；提示詞在 `prompts/` | 數字來自程式（黑板），LLM 只寫說明；失敗退回模板，仍要過官方 schema |
 
 架構或決策有變動時：
 - 同步 `docs/architecture.md`、`CONTEXT.md`／`docs/context/`。

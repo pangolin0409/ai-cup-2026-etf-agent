@@ -61,7 +61,7 @@ def compute_next_holdings(
     在allocation_plan裡的code都該經過Strategist判斷），只是防呆。
 
     breakout_seen（2026-09-28再新增，處理邊界案例，見
-    utils/state_manager.py HoldingInfo 的說明）：持久化邏輯跟position_tag
+    utils/runtime/state_manager.py HoldingInfo 的說明）：持久化邏輯跟position_tag
     完全對稱，新進場reset成False，還在持有的部位優先採用Strategist這一輪
     算出來的值。
     """
@@ -180,7 +180,7 @@ def write_current_portfolio(
     """
 
     snapshot = {
-        "_readme": f"由 utils/portfolio_writer.py 在 {date} 收盤後結算回寫，反映當天實際成交後的持倉。",
+        "_readme": f"由 utils/settle/portfolio_writer.py 在 {date} 收盤後結算回寫，反映當天實際成交後的持倉。",
         "date": date,
         "account_value": round(new_account_value, 2),
         "cash": round(new_cash, 2),

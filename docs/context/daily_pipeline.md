@@ -4,7 +4,7 @@
 
 **摘要**：每天開盤前（T-1 晚上），系統用 T-1 收盤後的資料跑一條固定流程：安全閥篩名單 → 產生買賣訊號 → 計算配置與整張股數 → 風險檢查 → 合規檢查 → 最終判定與報告書。風險、合規不過會退回配置重算（各最多 2 次）。除了買賣訊號的理由說明與報告書敘述由 AI 撰寫，**所有數字與決定都由程式規則算出**；硬停損直接下單、不經 AI。另有一個跨日的「半導體防禦模式」會影響選股與配置。產出的配置結果再交給 D-Plan 組裝（見 [dplan_and_settlement](dplan_and_settlement.md)）。
 
-**來源**：`orchestrator.py`、`main.py`、`agents/selector.py`、`agents/strategist.py`、`agents/allocator/`、`agents/risk_checker.py`、`agents/compliance_checker.py`、`agents/meta_agent.py`、`utils/macro_risk_signals.py`、`config/settings.py`、`docs/architecture.md` §2–§3.1。
+**來源**：`orchestrator.py`、`main.py`、`agents/selector.py`、`agents/strategist.py`、`agents/allocator/`、`agents/risk_checker.py`、`agents/compliance_checker.py`、`agents/meta_agent.py`、`utils/data/macro_risk_signals.py`、`config/settings.py`、`docs/architecture.md` §2–§3.1。
 
 ---
 

@@ -238,13 +238,13 @@ D-Plan 驗證失敗時仍會留下計畫紀錄（委託為空），結算後持�
 | Selector | `agents/selector.py` | 否 | 當日安全閥 + 遞補 |
 | Strategist | `agents/strategist.py` | 是（硬停損除外） | 布林 %B、死叉、倉位標籤狀態機 |
 | Allocator | `agents/allocator/` | 否 | 權重 → 整張股數、交易成本、反饋調整 |
-| 結算 | `settle.py`、`utils/settlement.py`、`utils/portfolio_writer.py` | 否 | 照繳交的委託以 T 日均價成交，回寫持倉 |
+| 結算 | `settle.py`、`utils/settle/settlement.py`、`utils/settle/portfolio_writer.py` | 否 | 照繳交的委託以 T 日均價成交，回寫持倉 |
 | Risk Checker | `agents/risk_checker.py` | 否 | 5 個風險維度 |
 | Compliance Checker | `agents/compliance_checker.py` | 否 | 7 項競賽規則 |
 | Meta Agent | `agents/meta_agent.py` | 敘述文字才用 | 最終決策、報告書 |
 | D-Plan writer | `utils/dplan/`（evidence、reasoning、orders、validation、builder） | 否 | 組出引用鏈，以官方 schema 驗證 |
-| 跨天記憶庫 | `utils/memory_store.py` | 否 | 個股／投組／市場三層記憶；main 存提案、settle 依成交落定（ADR-0012） |
-| 異常事件檔 | `utils/run_events.py`、`utils/logger.py`（`RunEventLog`） | 否 | 把結算、決策流程、D-Plan、跨日追蹤的結果翻成事件，寫進每晚的 jsonl（ADR-0011） |
+| 跨天記憶庫 | `utils/settle/memory_store.py` | 否 | 個股／投組／市場三層記憶；main 存提案、settle 依成交落定（ADR-0012） |
+| 異常事件檔 | `utils/runtime/run_events.py`、`utils/runtime/logger.py`（`RunEventLog`） | 否 | 把結算、決策流程、D-Plan、跨日追蹤的結果翻成事件，寫進每晚的 jsonl（ADR-0011） |
 
 ### 練習與實驗（不走正式繳交）
 
@@ -303,7 +303,7 @@ flowchart TB
         S_OBS["observations<br/>事實：大盤、SOX、每檔指標與前日收盤價、法說會重點"]
         S_MV["market_view<br/>大盤研判＋淨買賣方向、現金區間"]
         BB[("事實黑板（每檔一份）<br/>今日動作、選股背景、<br/>技術指標、風險訊號、衝突")]
-        NARR["LLM 寫手 → 規則檢查 → LLM 審查員<br/>不過就帶原因重寫，最多 2 次<br/>（utils/inference_narrator.py，各檔平行）"]
+        NARR["LLM 寫手 → 規則檢查 → LLM 審查員<br/>不過就帶原因重寫，最多 2 次<br/>（utils/dplan/inference_narrator.py，各檔平行）"]
         subgraph S_INF["inferences 推論"]
             INF_HEAD["conclusion：今日加碼／減碼…主要原因（程式組）"]
             INF_LOGIC["logic：選股背景＋技術面"]

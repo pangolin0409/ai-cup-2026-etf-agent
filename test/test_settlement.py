@@ -9,11 +9,12 @@ import pytest
 
 import settle as settle_module
 from config import settings
-from utils import market_data as market_data_module
-from utils import settlement, tpex_data, twse_data
-from utils.exchange_common import ExchangeFetchError
-from utils.market_data import MarketDataLoader
-from utils.settlement import (
+from utils.data import market_data as market_data_module
+from utils.settle import settlement
+from utils.data import tpex_data, twse_data
+from utils.data.exchange_common import ExchangeFetchError
+from utils.data.market_data import MarketDataLoader
+from utils.settle.settlement import (
     SettlementError,
     build_target_plan_from_orders,
     ensure_portfolio_settled_for_plan,
@@ -257,7 +258,7 @@ def test_setl11_voided_orders_mean_no_trades(tmp_path, monkeypatch):
 
     assert result["snapshot"]["holdings"]["2890"]["shares"] == 5000
     assert result["differences"] == []  # 自己模擬也當成作廢，兩邊一致
-    from utils.datapack import describe_prev_day_orders
+    from utils.data.datapack import describe_prev_day_orders
     assert "整批作廢" in describe_prev_day_orders(pack)
 
 
@@ -296,8 +297,8 @@ def test_setl14_first_day_datapack_bootstraps_portfolio(tmp_path, monkeypatch):
 
 # SETL-15: ★ 超賣檢查讀資料包庫存（賣出上限），練習模式產生的模擬資料包也通過格式檢查
 def test_setl15_mock_datapack_valid_and_used_as_sell_limit(tmp_path, monkeypatch):
-    from utils.datapack import validate_datapack
-    from utils.holdings_reconciliation import fetch_official_holdings
+    from utils.data.datapack import validate_datapack
+    from utils.data.holdings_reconciliation import fetch_official_holdings
 
     orders = [{"ticker": "2890", "side": "SELL", "shares": 2000, "decision_ref": "D1"}]
     _write_plan_and_portfolio(tmp_path, monkeypatch, orders)

@@ -19,8 +19,8 @@ from agents.allocator.rules import (
 from agents.allocator.snapshot import PortfolioSnapshot
 from agents.allocator.trace import AllocationTrace
 from agents.base_agent import BaseAgent
-from utils.selection_outputs import load_layer2_scores
-from utils.state_manager import PipelineState
+from utils.data.selection_outputs import load_layer2_scores
+from utils.runtime.state_manager import PipelineState
 
 
 def build_adjustment_history(state: PipelineState, risk_off_active: bool) -> dict:

@@ -46,8 +46,8 @@ from stock_selection.layer2_filter import (  # noqa: E402
     calculate_volume_ratio_5d,
     compute_layer2_score,
 )
-from utils.official_universe import load_official_stock_universe  # noqa: E402
-from utils.trading_calendar import list_trading_days  # noqa: E402
+from utils.data.official_universe import load_official_stock_universe  # noqa: E402
+from utils.runtime.trading_calendar import list_trading_days  # noqa: E402
 
 # 選股日往回抓，每次固定10個交易日前瞻窗口，全部落在9/24（最近真實交易日）以前，
 # 兩兩間隔約10個交易日（剛好等於前瞻窗口長度，相鄰兩期的報酬窗口不重疊），

@@ -24,7 +24,7 @@ from pathlib import Path
 
 from agents.strategist import evaluate_buy_conditions
 from config import settings
-from utils.narration_review import (  # noqa: F401 - parse_judge_verdict 也從這裡給測試用
+from utils.dplan.narration_review import (  # noqa: F401 - parse_judge_verdict 也從這裡給測試用
     blackboard_for_prompt,
     find_internal_terms,
     find_invented_numbers,
@@ -33,7 +33,7 @@ from utils.narration_review import (  # noqa: F401 - parse_judge_verdict 也從�
     write_with_review,
 )
 
-PROMPTS_DIR = Path(__file__).resolve().parent.parent / "prompts"
+PROMPTS_DIR = settings.PROJECT_ROOT / "prompts"
 WRITER_PROMPT_PATH = PROMPTS_DIR / "inference_writer.txt"
 JUDGE_PROMPT_PATH = PROMPTS_DIR / "inference_judge.txt"
 
@@ -276,7 +276,7 @@ def build_writer_prompt(blackboard: dict, feedback: list[str]) -> str:
 
 
 def narrate_inference(blackboard: dict, writer_client, judge_client, max_rewrites: int | None = None) -> dict:
-    """寫一檔推論：寫 → 規則檢查 → 審查員；不過就帶原因重寫（流程見 utils/narration_review.py）。"""
+    """寫一檔推論：寫 → 規則檢查 → 審查員；不過就帶原因重寫（流程見 utils/dplan/narration_review.py）。"""
 
     return write_with_review(
         fields=NARRATIVE_FIELDS,

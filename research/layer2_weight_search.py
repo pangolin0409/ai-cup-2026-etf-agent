@@ -43,8 +43,8 @@ from stock_selection.layer2_filter import (  # noqa: E402
     MOMENTUM_MAX_SCORE,
     REVENUE_ACCELERATION_MAX_SCORE,
 )
-from utils.official_universe import load_official_stock_universe  # noqa: E402
-from utils.trading_calendar import list_trading_days  # noqa: E402
+from utils.data.official_universe import load_official_stock_universe  # noqa: E402
+from utils.runtime.trading_calendar import list_trading_days  # noqa: E402
 
 import yfinance as yf  # noqa: E402
 

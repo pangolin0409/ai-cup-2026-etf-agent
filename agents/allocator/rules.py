@@ -11,7 +11,7 @@ from config import settings
 from agents.allocator.distribution import fill_pool_largest_first, fill_pool_pro_rata, fill_rooms_pro_rata
 from agents.allocator.snapshot import BUY, HOLD, SELL, PortfolioSnapshot
 from agents.allocator.trace import AllocationTrace
-from utils.single_stock_overage import limit_for
+from utils.rules.single_stock_overage import limit_for
 
 
 MAX_DAILY_ALLOCATION_SHIFT_PCT = 0.05  # 非 SELL 股票單日配置變動上限（見 apply_daily_allocation_shift_cap）
@@ -227,7 +227,7 @@ def apply_buy_signal_floor(allocation: dict, snapshot: PortfolioSnapshot) -> dic
 
 
 def apply_semiconductor_risk_off_adjustment(allocation: dict, sector_by_code: dict) -> dict:
-    """半導體防禦模式的配置調整（訊號見 utils/macro_risk_signals.py）：
+    """半導體防禦模式的配置調整（訊號見 utils/data/macro_risk_signals.py）：
 
     1. 半導體持股配置乘上 SEMICONDUCTOR_RISK_OFF_SCORE_MULTIPLIER。
     2. 釋出的資金先撥 TELECOM_DEFENSIVE_MINIMUM_WEIGHT_PCT 均分給已在配置裡的電信三雄。

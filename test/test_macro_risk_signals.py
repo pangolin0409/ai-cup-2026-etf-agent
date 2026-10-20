@@ -1,4 +1,4 @@
-"""utils/macro_risk_signals.py：半導體risk-off防禦訊號的狀態機跟持久化，純函數
+"""utils/data/macro_risk_signals.py：半導體risk-off防禦訊號的狀態機跟持久化，純函數
 為主，不連網路（fetch_sox_cumulative_return 需要yfinance，這裡monkeypatch
 掉，不實際呼叫）。
 """
@@ -6,9 +6,7 @@
 import json
 
 from config import settings
-from utils import macro_risk_signals as signals_mod
-
-
+from utils.data import macro_risk_signals as signals_mod
 def test_min_hold_transition_enters_immediately_on_single_trigger():
     active, remaining = signals_mod._apply_min_hold_transition(
         raw_triggered=True, active=False, hold_days_remaining=0

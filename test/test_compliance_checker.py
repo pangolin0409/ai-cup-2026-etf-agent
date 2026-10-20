@@ -130,7 +130,7 @@ def test_comp10_active_share_uses_official_formula_not_shortcut():
 
 # COMP-11: 6項檢查全部通過才算完全合規
 def test_comp11_all_checks_pass_gives_pass_status():
-    from utils.official_universe import load_official_stock_universe
+    from utils.data.official_universe import load_official_stock_universe
 
     # 持股名單檢查對照官方 150 檔，這裡要用真的代號（假代號 c0~c24 會被判定名單外）
     official_codes = sorted(code for code in load_official_stock_universe() if code != "2330")[:25]

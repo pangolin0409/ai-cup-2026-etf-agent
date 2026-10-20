@@ -2,7 +2,7 @@
 
 regime／stance／posture／現金區間全部由程式決定（utils/dplan/reasoning.py build_market_view），這裡只負責
 logic 與 counter_evidence 兩段文字：黑板 → LLM 寫手 → 規則檢查 → LLM 審查員 → 帶原因重寫
-（流程見 utils/narration_review.py）；都不過就用 fallback_market_text() 的模板。
+（流程見 utils/dplan/narration_review.py）；都不過就用 fallback_market_text() 的模板。
 
 舊版文字的問題：混入「本節 posture 依配置結果反推、不是盤前先驗宣告」這類寫給自己看的說明、
 英文代號（neutral）、內部參數（半導體配置乘以 0.x），以及把前一交易日的 0050 寫成「今日漲跌」。
@@ -12,7 +12,7 @@ import re
 from pathlib import Path
 
 from config import settings
-from utils.narration_review import (
+from utils.dplan.narration_review import (
     blackboard_for_prompt,
     find_internal_terms,
     find_invented_numbers,
@@ -20,7 +20,7 @@ from utils.narration_review import (
     write_with_review,
 )
 
-PROMPTS_DIR = Path(__file__).resolve().parent.parent / "prompts"
+PROMPTS_DIR = settings.PROJECT_ROOT / "prompts"
 WRITER_PROMPT_PATH = PROMPTS_DIR / "market_view_writer.txt"
 JUDGE_PROMPT_PATH = PROMPTS_DIR / "market_view_judge.txt"
 

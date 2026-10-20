@@ -35,8 +35,8 @@ from research.layer2_backtest import (  # noqa: E402
     _forward_end_date,
     _iso_from_ordinal,
 )
-from utils.official_universe import load_official_stock_universe  # noqa: E402
-from utils.trading_calendar import list_trading_days  # noqa: E402
+from utils.data.official_universe import load_official_stock_universe  # noqa: E402
+from utils.runtime.trading_calendar import list_trading_days  # noqa: E402
 
 BIG_DRAWDOWN_THRESHOLD = -0.10
 SINGLE_DAY_LIMIT_DOWN_THRESHOLD = -0.095

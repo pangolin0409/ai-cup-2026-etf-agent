@@ -5,7 +5,7 @@ import pytest
 
 from conftest import make_indicators
 
-from utils.portfolio_writer import (
+from utils.settle.portfolio_writer import (
     compute_next_holdings,
     compute_cash_after_fills,
     build_executed_plan,

@@ -13,14 +13,14 @@ allocation_plan機械算出來的，結構上不會有「決策講一套、委�
 所以這裡不特別檢查）；其餘5項對應 agents/compliance_checker.py 產出的
 compliance_check["checks"] 逐項狀態，加上main.py是否真的成功寫出D-Plan檔案。
 
-跟 utils/single_stock_overage.py 的5天寬限期是不同的計數方式：這裡是「累積」
+跟 utils/rules/single_stock_overage.py 的5天寬限期是不同的計數方式：這裡是「累積」
 （不用連續），滿3次就退賽，需要一份持久化的警告紀錄（data/warning_log.json）。
 """
 
 import json
 
 from config import settings
-from utils.trading_calendar import is_on_or_after_competition_start
+from utils.runtime.trading_calendar import is_on_or_after_competition_start
 
 
 def load_warning_log() -> list[dict]:

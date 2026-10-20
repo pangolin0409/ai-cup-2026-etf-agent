@@ -11,7 +11,7 @@ import math
 
 from config import settings
 from utils.dplan.common import ADD, BUY, ORDER_BUY, ORDER_SELL, SELL_ALL, SHORT_TEXT_MAX_LENGTH, TRIM, _truncate
-from utils.single_stock_overage import limit_for
+from utils.rules.single_stock_overage import limit_for
 
 
 def classify_decision_action(current_holding: int, target_shares: int) -> str | None:

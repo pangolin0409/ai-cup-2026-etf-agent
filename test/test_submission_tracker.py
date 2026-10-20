@@ -1,13 +1,11 @@
-"""utils/submission_tracker.py：22/24 天繳交門檻的純統計邏輯，不連網路。
+"""utils/rules/submission_tracker.py：22/24 天繳交門檻的純統計邏輯，不連網路。
 
 用 monkeypatch 把 REAL_REPORTS_DIR 換成 tmp_path，避免測試讀寫到專案真實的
 reports/ 目錄；比賽期間/門檻用小範圍的假日期，方便湊出剛好卡在邊界的情境。
 """
 
 from config import settings
-from utils import submission_tracker
-
-
+from utils.rules import submission_tracker
 def _seed_dplan_files(reports_dir, team_id: str, dates: list[str]) -> None:
     reports_dir.mkdir(parents=True, exist_ok=True)
     for date_str in dates:

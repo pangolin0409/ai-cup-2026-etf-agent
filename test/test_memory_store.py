@@ -8,8 +8,8 @@ import settle as settle_module
 from agents.strategist import POSITION_TAG_FULL, POSITION_TAG_HALF_HOLD, StrategistAgent
 from config import settings
 from conftest import StubGeminiClient, make_indicators
-from utils import settlement
-from utils.memory_store import (
+from utils.settle import settlement
+from utils.settle.memory_store import (
     attach_position_memory,
     build_memory_proposal,
     commit_memory,
@@ -19,7 +19,7 @@ from utils.memory_store import (
     save_memory_store,
     split_position_memory,
 )
-from utils.portfolio_writer import settle_positions
+from utils.settle.portfolio_writer import settle_positions
 
 PLAN_DATE = "2026-10-28"
 PREVIOUS_DATE = "2026-10-27"

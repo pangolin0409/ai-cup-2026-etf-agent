@@ -1,7 +1,7 @@
 """
 台灣證券櫃買中心（TPEx，上櫃股票）當日成交均價
 
-跟 utils/twse_data.py 服務同一個目的（初賽官方規則：個股當日交易價格一律用
+跟 utils/data/twse_data.py 服務同一個目的（初賽官方規則：個股當日交易價格一律用
 收盤後該個股的當日成交均價），但上市股（TWSE）跟上櫃股（TPEx）是兩個不同
 交易所、不同 API、資料格式也不一樣，分開兩個模組，不勉強共用一份程式碼。
 
@@ -27,7 +27,7 @@ tpex_mainboard_daily_close_quotes的「成交股數」單位是「股」——�
 
 import requests
 
-from utils.exchange_common import ROC_YEAR_OFFSET, ExchangeFetchError
+from utils.data.exchange_common import ROC_YEAR_OFFSET, ExchangeFetchError
 
 TPEX_DAILY_CLOSE_QUOTES_URL = "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes"
 TPEX_AFTER_HOURS_FIXED_PRICE_URL = "https://www.tpex.org.tw/openapi/v1/tpex_off_market"
@@ -151,7 +151,7 @@ def load_daily_quotes(expected_date: str) -> dict[str, dict[str, float]]:
 def load_closing_prices(expected_date: str) -> dict[str, float]:
     """expected_date 當天全部上櫃股票的官方收盤價，回傳 {代號: 收盤價}。
 
-    跟 utils/twse_data.py load_closing_prices() 同一個目的（D-Plan 委託股數要用
+    跟 utils/data/twse_data.py load_closing_prices() 同一個目的（D-Plan 委託股數要用
     交易所公布的前日收盤價），但 TPEx 端點只給最新一天：最新一天不是
     expected_date 時回傳空字典，呼叫端退回 yfinance 並記錄警告——回放過去
     日期時一定會走到這條路，正式比賽 T-1 晚上執行時最新一天正好是 T-1。

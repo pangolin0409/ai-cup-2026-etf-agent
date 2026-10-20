@@ -37,7 +37,7 @@ Python 一律用 `/Users/gordonfang/opt/anaconda3/envs/profolio/bin/python3`，�
 | 持倉日期＝T（今晚已經結算過） | 跳過第 3 步，直接做第 4 步。D-Plan 已經存在時，先問要不要重寫 |
 | 持倉日期更早 | 中間漏結算了。停下來，列出缺哪幾天，問使用者 |
 
-正式模式另外確認：資料包的 `trade_date` 是交易日（`utils.trading_calendar.is_trading_day`），而且 `as_of_date` 不是 null（null 代表結算還沒產生，第一個交易日除外）。
+正式模式另外確認：資料包的 `trade_date` 是交易日（`utils.runtime.trading_calendar.is_trading_day`），而且 `as_of_date` 不是 null（null 代表結算還沒產生，第一個交易日除外）。
 
 ## 3. 結算 T
 
@@ -48,7 +48,7 @@ exit 不是 0 時：讀事件檔裡的 `SETTLE_FAILED` 訊息，回報給使用�
 
 ## 4. 寫下一交易日的 D-Plan
 
-- 下一交易日：從事件檔 `SETTLEMENT_SUMMARY` 的 `detail.next_trade_date` 讀；如果第 3 步跳過了，就用 `utils.trading_calendar.next_trading_day(T)` 算。
+- 下一交易日：從事件檔 `SETTLEMENT_SUMMARY` 的 `detail.next_trade_date` 讀；如果第 3 步跳過了，就用 `utils.runtime.trading_calendar.next_trading_day(T)` 算。
 - 指令：`TEST_MODE=<同上> python3 main.py --date <下一交易日>`，用 `run_in_background` 執行，等完成通知，平常大約 4～12 分鐘。
 - 不要一邊等一邊重複讀輸出檔。等待期間可以先回報第 3 步的結果。
 

@@ -18,8 +18,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))  # 讓 layer3_macro_fla
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # 讓下面能 import 主線 pipeline 的 utils
 
 from layer3_macro_flags import match_candidate_flags  # noqa: E402
-from utils.gemini_client import GeminiClient  # noqa: E402
-from utils.prompt_loader import load_prompt_text  # noqa: E402
+from utils.llm.gemini_client import GeminiClient  # noqa: E402
+from utils.llm.prompt_loader import load_prompt_text  # noqa: E402
 
 STOCK_SELECTION_DIR = Path(__file__).resolve().parent
 MACRO_CONTEXT_PATH = STOCK_SELECTION_DIR / "總經背景_Layer3提示區塊.txt"

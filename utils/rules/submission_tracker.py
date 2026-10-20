@@ -11,7 +11,7 @@
 """
 
 from config import settings
-from utils.trading_calendar import list_trading_days
+from utils.runtime.trading_calendar import list_trading_days
 
 REAL_REPORTS_DIR = settings.PROJECT_ROOT / "reports"
 

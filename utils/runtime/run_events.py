@@ -4,7 +4,7 @@
 背景（#21）：異常原本散在 stdout、logs/daily_log_*.json、inference_narration_*.json、
 current_portfolio.json 的 datapack 欄位，有些（0050、SOX 缺資料）完全靜默。
 /daily-run skill 只讀 logs/events/{作業日}.jsonl 這一個檔就要能判斷能不能上傳，
-所以這裡把各處結果統一翻成固定格式的事件；寫檔由 utils/logger.py 的 RunEventLog 負責。
+所以這裡把各處結果統一翻成固定格式的事件；寫檔由 utils/runtime/logger.py 的 RunEventLog 負責。
 
 這裡全是純函數（輸入結果 dict、輸出事件 list），不碰檔案也不連網路，方便測試。
 
@@ -16,7 +16,7 @@ current_portfolio.json 的 datapack 欄位，有些（0050、SOX 缺資料）完
 """
 
 from config import settings
-from utils.datapack import OUTCOME_NONE, OUTCOME_UNKNOWN, OUTCOME_VOIDED
+from utils.data.datapack import OUTCOME_NONE, OUTCOME_UNKNOWN, OUTCOME_VOIDED
 
 INFO, WARN, ERROR, FATAL = "info", "warn", "error", "fatal"
 

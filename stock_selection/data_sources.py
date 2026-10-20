@@ -2,7 +2,7 @@
 第一層篩選 - 資料源
 
 第一層需要的六項資料（規則見 docs/context/stock_selection.md）。這個模組故意
-不重用 utils/market_data.py／utils/twse_data.py（那兩個是給每日 pipeline 用
+不重用 utils/data/market_data.py／utils/data/twse_data.py（那兩個是給每日 pipeline 用
 的，只處理上市股 .TW；這裡要跑官方150檔全部，含48檔上櫃 .TWO，職責不同，
 獨立一份，見開發計畫說明）。
 

@@ -34,16 +34,16 @@ Selector 階段那種「整檔踢掉」的粗略預防措施更精準，也不�
 不同的檢查——single_stock_overage 查的是「目前實際持有部位，按最新收盤價換算的市值
 占淨值比例」，這是 enforce_allocation_caps() 管不到的（它只管未來下單目標，不會逼你
 賣掉現有部位）。因為寬限期要跨天記憶「哪一檔股票是哪一天開始超標的」，需要一份持久化
-的追蹤檔（見 utils/single_stock_overage.py），main.py 在 pipeline 執行完之後統一寫回
+的追蹤檔（見 utils/rules/single_stock_overage.py），main.py 在 pipeline 執行完之後統一寫回
 硬碟，不在這裡（可能同一天被重跑好幾次）直接寫檔。
 """
 
 from config import settings
 from agents.base_agent import BaseAgent
-from utils.compliance_rules import check_cash_ratio, check_single_stock_limit, check_stock_count
-from utils.official_universe import load_official_stock_universe
-from utils.single_stock_overage import evaluate_single_stock_overage
-from utils.state_manager import PipelineState
+from utils.rules.compliance_rules import check_cash_ratio, check_single_stock_limit, check_stock_count
+from utils.data.official_universe import load_official_stock_universe
+from utils.rules.single_stock_overage import evaluate_single_stock_overage
+from utils.runtime.state_manager import PipelineState
 
 PASS = "PASS"
 FAIL_WITH_FEEDBACK = "FAIL_WITH_FEEDBACK"

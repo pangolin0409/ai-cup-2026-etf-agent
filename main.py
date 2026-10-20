@@ -2,7 +2,7 @@
 主入口點 - 每日寫 D-Plan（T-1 晚上～T 開盤前執行）
 
 只寫 D-Plan、不回寫持倉：T 開盤前 T 的成交均價還不存在，結算交給 T 收盤後
-的 settle.py（見 utils/portfolio_writer.py 模組說明）。每天晚上的順序是
+的 settle.py（見 utils/settle/portfolio_writer.py 模組說明）。每天晚上的順序是
 先 settle.py 結算今天，再 main.py 寫明天。
 
 用法：
@@ -16,15 +16,15 @@ from datetime import date as date_cls
 
 from config import settings
 from orchestrator import build_orchestrator
-from utils.active_share_streak import check_active_share_streak_progress, update_active_share_streak
-from utils.holdings_reconciliation import fetch_official_holdings
+from utils.rules.active_share_streak import check_active_share_streak_progress, update_active_share_streak
+from utils.data.holdings_reconciliation import fetch_official_holdings
 from utils.dplan.builder import build_dplan, write_dplan
 from utils.dplan.common import DPlanValidationError, now_taipei_iso
 from utils.dplan.validation import validate_dplan
-from utils.logger import PipelineLogger, RunEventLog
-from utils.macro_risk_signals import evaluate_semiconductor_risk_off
-from utils.market_data import MarketDataLoader
-from utils.run_events import (
+from utils.runtime.logger import PipelineLogger, RunEventLog
+from utils.data.macro_risk_signals import evaluate_semiconductor_risk_off
+from utils.data.market_data import MarketDataLoader
+from utils.runtime.run_events import (
     FATAL,
     STAGE_PREMARKET,
     WARN,
@@ -33,18 +33,18 @@ from utils.run_events import (
     collect_tracker_events,
     make_event,
 )
-from utils.settlement import build_plan_record, ensure_portfolio_settled_for_plan, save_plan_record
+from utils.settle.settlement import build_plan_record, ensure_portfolio_settled_for_plan, save_plan_record
 from update_active_etf_holdings import update_active_etf_holdings
-from utils.memory_store import (
+from utils.settle.memory_store import (
     attach_position_memory,
     build_memory_proposal,
     load_memory_store,
     memory_to_pipeline_inputs,
 )
-from utils.state_manager import create_initial_state
-from utils.submission_tracker import check_submission_progress
-from utils.trading_calendar import is_market_holiday, is_weekend, previous_trading_day
-from utils.warning_tracker import (
+from utils.runtime.state_manager import create_initial_state
+from utils.rules.submission_tracker import check_submission_progress
+from utils.runtime.trading_calendar import is_market_holiday, is_weekend, previous_trading_day
+from utils.rules.warning_tracker import (
     check_warning_progress,
     evaluate_daily_warning,
     load_warning_log,
@@ -277,7 +277,7 @@ def run_main(args: argparse.Namespace, event_log: RunEventLog) -> int:
     print(submission_progress["summary"])
 
     # 累積3次警告退賽（6項條件合記一組）+ Active Share連續2天退賽（獨立門檻，
-    # 見 utils/warning_tracker.py、utils/active_share_streak.py 的模組說明）。
+    # 見 utils/rules/warning_tracker.py、utils/rules/active_share_streak.py 的模組說明）。
     checks = final_state.get("compliance_check", {}).get("checks", {})
 
     warning_log = load_warning_log()

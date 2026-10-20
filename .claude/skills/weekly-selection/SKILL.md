@@ -25,7 +25,7 @@ Python 一律用 `/Users/gordonfang/opt/anaconda3/envs/profolio/bin/python3`，�
 
 | 檢查 | 怎麼看 | 不通過時 |
 |---|---|---|
-| 今天是交易日 | `utils.trading_calendar.is_trading_day` | 停下來問使用者 |
+| 今天是交易日 | `utils.runtime.trading_calendar.is_trading_day` | 停下來問使用者 |
 | 今晚還沒跑 `/daily-run` | `data/current_portfolio.json` 的 `date` 不是今天 | 提醒：今晚 D-Plan 已寫，新名單要下次才生效；問要不要繼續 |
 | 有 `GOOGLE_API_KEY` | `.env` 有這個 key（不要印出值） | 停下來；沒 key 的 Layer3 全走 fallback，等於沒有 AI 判斷 |
 | 上次選股日期 | `$OUT/layer3_final_selection.json` 的修改時間 | 只告知使用者 |

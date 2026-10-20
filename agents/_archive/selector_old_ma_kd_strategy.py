@@ -32,11 +32,11 @@ from agents.selector import (
     calculate_selection_score,
     is_excluded_by_avoidance_rules,
 )
-from utils.active_etf import calculate_crowdedness
-from utils.gemini_client import GeminiClient
-from utils.prompt_loader import load_prompt_text
-from utils.state_manager import PipelineState
-from utils.validator import validate_selector_llm_output
+from utils.data.active_etf import calculate_crowdedness
+from utils.llm.gemini_client import GeminiClient
+from utils.llm.prompt_loader import load_prompt_text
+from utils.runtime.state_manager import PipelineState
+from utils.llm.validator import validate_selector_llm_output
 
 STRONG = "strong"
 MEDIUM = "medium"

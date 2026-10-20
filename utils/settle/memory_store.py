@@ -23,7 +23,7 @@ import copy
 import json
 
 from config import settings
-from utils.trading_calendar import is_on_or_after_competition_start
+from utils.runtime.trading_calendar import is_on_or_after_competition_start
 
 POSITION_MEMORY_KEYS = ("position_tag", "breakout_seen")
 INITIAL_ACTIVE_SHARE_STREAK = {"consecutive_fail_days": 0, "last_date": None}

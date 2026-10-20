@@ -8,7 +8,7 @@
 
 from config import settings
 from agents.allocator.snapshot import BUY, HOLD, SELL, PortfolioSnapshot
-from utils.single_stock_overage import limit_for
+from utils.rules.single_stock_overage import limit_for
 
 
 def calculate_target_shares(allocation_pct: float, account_value: float, order_sizing_price: float) -> int:

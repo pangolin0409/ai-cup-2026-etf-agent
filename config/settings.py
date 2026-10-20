@@ -20,11 +20,11 @@ load_dotenv(PROJECT_ROOT / ".env")
 # ---------------------------------------------------------------------------
 GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY", "")
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.6-flash")
-# D-Plan 推論的 LLM 審查員（utils/inference_narrator.py）：只回 YES／NO，用便宜快速的模型就夠；
+# D-Plan 推論的 LLM 審查員（utils/dplan/inference_narrator.py）：只回 YES／NO，用便宜快速的模型就夠；
 # 還沒確認有可用的小模型前先跟主模型相同
 GEMINI_JUDGE_MODEL = os.getenv("GEMINI_JUDGE_MODEL", GEMINI_MODEL)
 
-# Vertex AI 認證（優先於上面的 GOOGLE_API_KEY，見 utils/gemini_client.py
+# Vertex AI 認證（優先於上面的 GOOGLE_API_KEY，見 utils/llm/gemini_client.py
 # GeminiClient._get_client() 的判斷順序：GCP_PROJECT_ID + JSON_KEY_PATH
 # 兩個都有設定就走 Vertex AI service account 認證，否則退回 API key 模式）。
 GCP_PROJECT_ID = os.getenv("GCP_PROJECT_ID", "")
@@ -63,7 +63,7 @@ REPORTS_DIR = PROJECT_ROOT / "reports"
 PROMPTS_DIR = PROJECT_ROOT / "prompts"
 
 # TEST_MODE=true 時，main.py 每次執行都會真的把交易回寫進 data/current_portfolio.json
-# （見 utils/portfolio_writer.py），沒有版控可以復原。要測任意日期（含比現有持倉
+# （見 utils/settle/portfolio_writer.py），沒有版控可以復原。要測任意日期（含比現有持倉
 # 更早的日期）又不想動到真實持倉狀態時，開這個旗標，把「會被寫入/累積狀態」的
 # 四個路徑（持倉、持倉歷史快照、日誌、報告書）整組換到 data/test、logs/test、
 # reports/test 底下，彼此完全獨立，可以重複跑、跑任意日期都不影響真實資料。
@@ -75,7 +75,7 @@ PROMPTS_DIR = PROJECT_ROOT / "prompts"
 # （TEST_MODE=true 跑 settle.py → main.py）；舊的 9/8–9/21 練習資料封存在
 # data/test_archive_0921（logs、reports 同名）。B 組沒有資料，直接移除；
 # 2026-10-19 連同 run_shadow_b.py 與 SHADOW_B_MODE 一併刪除（#18）。
-# utils/submission_tracker.py 故意不吃這裡的 REPORTS_DIR（見該檔案模組
+# utils/rules/submission_tracker.py 故意不吃這裡的 REPORTS_DIR（見該檔案模組
 # 說明），這些實驗性軌道都不會被誤判成官方繳交。
 TEST_MODE = os.getenv("TEST_MODE", "false").lower() == "true"
 _ACTIVE_SUBDIR = "test" if TEST_MODE else None
@@ -96,7 +96,7 @@ ACTIVE_ETF_HOLDINGS_SOURCE_URL = "https://act-etf.fundmeow.com/data.json"  # S3 
 ACTIVE_ETF_HOLDINGS_TOP_N = 15  # 見update_active_etf_holdings.py、agents/compliance_checker.py的Active Share比較範圍
 
 # 跨天記憶庫（ADR-0012，#26）：倉位標籤、冷卻期、單股超限、Active Share 連續天數、
-# 半導體 risk-off、昨天的目標權重，集中存一份，見 utils/memory_store.py。跟著 TEST_MODE
+# 半導體 risk-off、昨天的目標權重，集中存一份，見 utils/settle/memory_store.py。跟著 TEST_MODE
 # 換到 data/test/ 底下，練習期的記憶不會混進正賽。每次 settle 落定另存一份歷史檔給回放用。
 MEMORY_STORE_PATH = _DATA_DIR_ACTIVE / "memory_store.json"
 MEMORY_HISTORY_DIR = _DATA_DIR_ACTIVE / "memory_history"
@@ -159,7 +159,7 @@ PROJECT_REPO_BLOB_URL = "https://github.com/pangolin0409/ai-cup-2026-etf-agent/b
 
 # ---------------------------------------------------------------------------
 # 半導體 risk-off 防禦機制（2026-10-04定案，見對話中的驗證過程：
-# utils/macro_risk_signals.py 的模組說明）
+# utils/data/macro_risk_signals.py 的模組說明）
 # ---------------------------------------------------------------------------
 # 訊號本身用「近5天費半累積報酬」判斷，不是單日報酬——單日雜訊太重，實測
 # 90%以上的單日觸發隔天就恢復，冷卻機制接在單日訊號後面完全沒用（撐不出
@@ -422,7 +422,7 @@ GEMINI_REQUEST_TIMEOUT_SECONDS = 120
 # 這個計數跟 risk_attempt / compliance_attempt 那種業務反饋重試是分開的兩件事。
 MAX_LLM_FORMAT_RETRIES = 1
 
-# D-Plan 推論由 LLM 撰寫＋規則檢查＋LLM 審查（utils/inference_narrator.py）。
+# D-Plan 推論由 LLM 撰寫＋規則檢查＋LLM 審查（utils/dplan/inference_narrator.py）。
 # 關掉或 LLM 不可用時退回程式模板文字；重寫次數用完仍不過的那檔也退回模板。
 ENABLE_LLM_INFERENCE = os.getenv("ENABLE_LLM_INFERENCE", "true").lower() == "true"
 INFERENCE_MAX_REWRITES = 2  # 第一次寫完不過，最多再重寫 2 次
@@ -439,7 +439,7 @@ TEAM_ID = os.getenv("TEAM_ID", "")
 
 
 # ---------------------------------------------------------------------------
-# 台灣證券交易所國定假日休市日（utils/trading_calendar.py）
+# 台灣證券交易所國定假日休市日（utils/runtime/trading_calendar.py）
 # ---------------------------------------------------------------------------
 # 不含週六日（週末另外用 is_weekend() 擋）。沒有公式可以算，每年要對照 TWSE
 # 公告的休市日曆手動維護。2026-09-25 補上前踩過真實的坑：main.py 沒加
