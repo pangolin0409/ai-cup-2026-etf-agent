@@ -12,22 +12,13 @@ from utils.single_stock_overage import limit_for
 
 
 def calculate_target_shares(allocation_pct: float, account_value: float, order_sizing_price: float) -> int:
-    """目標股數 = 張數（1000股/張）x 1000（步驟 6，向下取整到整張，零頭留在現金）。
+    """目標股數 = floor(配置% × 前日淨值 ÷ 前日收盤價 ÷ 1000) × 1000，零頭留現金。
 
-    台股現股交易只能以「張」為單位下單，不能零股交易（見
-    settings.SHARES_PER_LOT、prompts/compliance_checker.txt「有零股？NO → PASS」）。
-
-    order_sizing_price 要傳「前一日收盤價」，不是當日成交均價——D-Plan 官方下單
-    公式明定：目標股數 = floor(target_weight × 前日淨值 ÷ 前日收盤價 ÷ 1000) x
-    1000。均價是收盤後才存在的數字，寫這筆委託的當下（盤前）根本抓不到，不能拿
-    來算要送出去的股數；均價只用在事後結算這筆委託實際花了/收了多少現金（見
-    build_allocation_plan() 的 settlement_price、utils/portfolio_writer.py），
-    跟這裡算「要下多少股」是兩件事。NAV 用的當日收盤價又是另一件事，見
-    compute_next_account_value()。
+    官方下單公式；只能整張下單（settings.SHARES_PER_LOT）。order_sizing_price 傳前一日
+    收盤價：當日均價收盤後才知道，只用在事後結算現金。
     """
 
-    # order_sizing_price != order_sizing_price 是 NaN 的判斷式（NaN 是唯一不等於自己的浮點數）。
-    # NaN <= 0 會是 False，單靠上面那個條件擋不住髒資料，之後 int(NaN) 會直接噴例外。
+    # price != price 擋 NaN：NaN <= 0 是 False，擋不住的話 int(NaN) 會拋例外
     if order_sizing_price <= 0 or order_sizing_price != order_sizing_price:
         return 0
     lot_cost = order_sizing_price * settings.SHARES_PER_LOT
@@ -38,23 +29,12 @@ def calculate_target_shares(allocation_pct: float, account_value: float, order_s
 def allocate_shares_with_shared_pool(
     final_allocation: dict, market_data: dict, account_value: float
 ) -> dict[str, int]:
-    """把配置%換算成股數，但不是逐檔各算各的——高單價股票先搶，共用一個資金池。
+    """把配置%換算成股數，全部股票共用一個資金池，每張成本高的先分。
 
-    【2026-09-25 修正】calculate_target_shares() 逐檔獨立計算，某檔股票的配置%
-    偏薄時（候選股一多，每檔分到的%本來就小），乘上股價換算張數常常捨去成0，
-    這筆錢卻沒有流去別的股票，直接變回閒置現金——高單價股票（例如3529力旺
-    每張要273萬元）特別容易踩到這個問題，實測案例造成現金閒置到47%。
-
-    解法：把全部股票「理論上該花的錢」（各自配置% × 帳戶淨值）加總成一個共用
-    資金池，按股價（=每張成本）由貴到便宜排序，依序搶額度——這是標準的「大件
-    優先」貪婪演算法（bin packing常見解法）：便宜股票就算分到很薄的%，也大概率
-    湊得到一張；貴的股票如果排到最後才輪到，前面便宜股票七折八扣把預算吃光，
-    就真的一張都買不到。貴的先搶，才不會被便宜股票的零頭擠掉。
-
-    每檔股票只保證「至少買到自己配置%換算出來的張數，最少1張」，不會因為池子
-    有剩錢就超買——池子只是用來讓「原本會被自己那份配置捨去成0」的股票，能
-    借到足夠買1張的額度，不是重新分配全部資金。配置%<=0的股票（例如SELL訊號
-    降到0）不搶額度，維持0股，交給後面正常產生SELL委託出清。
+    逐檔各自捨去時，高單價股票配置偏薄就換算成 0 張，錢變成閒置現金。
+    所以把各檔「該花的錢」加總成一個池，依每張成本由貴到便宜分（大件優先）：
+    每檔拿自己配置換算的張數、至少 1 張，池子不夠為止；不會因為池子有剩就超買。
+    配置% ≤ 0 的股票不分，維持 0 股。
 
     Args:
         final_allocation: {code: allocation_pct}，Allocator算好的最終配置%。

@@ -39,9 +39,8 @@ def fill_pool_largest_first(allocation: dict, codes: list[str], pool_amount: flo
 def fill_pool_pro_rata(allocation: dict, codes: list[str], pool_amount: float) -> tuple[dict, float]:
     """釋出資金依目前配置比例分給指定股票（#12／#27 ④），頂到單股上限的多出來再分給其他檔。
 
-    跟 fill_pool_largest_first() 同樣的輸入輸出，只換分法：原本由配置最高的先拿到滿，
-    10/13–10/14 2882 權重 3%→7%→4%，錢集中在少數幾檔、隔天又減回去。
-    分法跟 HOLD 閘門一致（fill_rooms_pro_rata，使用者 10/18 選定依比例）。
+    跟 fill_pool_largest_first() 同樣的輸入輸出，只換分法：由大到小塞滿會讓錢集中在
+    少數幾檔、隔天又減回去。分法跟 HOLD 閘門一致（#12、#27）。
     """
 
     if pool_amount <= 0 or not codes:

@@ -16,16 +16,14 @@ from agents.allocator.trace import AllocationTrace
 from utils.single_stock_overage import limit_for
 
 
-MAX_DAILY_ALLOCATION_SHIFT_PCT = 0.05  # 非SELL訊號股票，單日配置變動上限（見apply_daily_allocation_shift_cap說明）
+MAX_DAILY_ALLOCATION_SHIFT_PCT = 0.05  # 非 SELL 股票單日配置變動上限（見 apply_daily_allocation_shift_cap）
 
 
 def load_layer2_scores() -> dict[str, float]:
-    """讀 stock_selection 算好的 Layer2 score_pct（0-100），當 Allocator 配置權重
-    的資料源，取代舊版跟 Layer1-3 候選股大半不重疊的 historical_return.json。
+    """讀 stock_selection 算好的 Layer2 score_pct（0-100），當基礎配置的權重來源。
 
-    找不到檔案（理論上不該發生，代表 stock_selection 還沒跑過）回傳空 dict，
-    讓 calculate_base_allocation() 走它既有的「全部查無資料時均分」保底邏輯，
-    不讓 Allocator 直接崩潰。
+    進 Selector 候選名單的股票一定有 Layer2 分數（ADR-0002）。找不到檔案代表選股還沒跑過，
+    回傳空 dict，讓 calculate_base_allocation() 退回均分。
     """
 
     if not settings.LAYER2_CANDIDATES_PATH.exists():
@@ -37,19 +35,18 @@ def load_layer2_scores() -> dict[str, float]:
 
 
 def calculate_layer2_score_weight(code: str, layer2_scores: dict) -> float:
-    """權重 = Layer2 score_pct 換算成 0-1 小數。查不到資料的股票（多半是已經
-    跌出候選池的孤兒持股，不是本次候選股）保守給 0 分，不給配置——維持「缺
-    資料就不給正面待遇」的一貫原則，只是資料源從 historical_return 換成
-    Layer2 score_pct。
+    """權重 = Layer2 score_pct ÷ 100。
+
+    查不到分數的股票（多半是跌出候選池的孤兒持股）給 0：缺資料就不給正面待遇。
     """
 
     return layer2_scores.get(code, 0.0) / 100.0
 
 
 def calculate_base_allocation(weights: dict, selected_stocks: list[str]) -> dict[str, float]:
-    """基礎配置 = 可信度加權報酬率占比 x 80%（方案A，allocator.txt 步驟 1）。
+    """基礎配置 = 該檔權重 ÷ 權重合計 × TARGET_INVESTMENT_RATIO。
 
-    某股票沒有數值、或數值是負的，視為 0（負報酬不該拿到正配置）。
+    沒有權重或權重為負的股票視為 0；全部都是 0 時退回均分。
     """
 
     relevant_weights = {code: max(weights.get(code, 0.0), 0.0) for code in selected_stocks}
@@ -65,7 +62,7 @@ def calculate_base_allocation(weights: dict, selected_stocks: list[str]) -> dict
 
 
 def apply_confidence_adjustment(base_allocation: dict, confidences: dict) -> dict:
-    """信心度調整 = 基礎配置 x (該支信心度 / 平均信心度)（步驟 2）。"""
+    """信心度調整 = 基礎配置 × (該檔信心度 ÷ 平均信心度)。"""
 
     if not confidences:
         return dict(base_allocation)
@@ -79,13 +76,10 @@ def apply_confidence_adjustment(base_allocation: dict, confidences: dict) -> dic
 
 
 def apply_signal_adjustment(allocation: dict, snapshot: PortfolioSnapshot) -> dict:
-    """特殊處理（步驟 8）：SELL 訊號依 sell_amount 減碼。
+    """SELL 信號依 sell_amount 減碼：目標 = 目前持股權重 × (1 − sell_amount)。
 
-    不管是硬停損、超買賣出還是趨勢反轉，「賣 X%」的原意都是賣掉「目前持股」的
-    X%，所以一律用目前實際持股價值占帳戶淨值的比例當基準，乘以 (1 - sell_amount)。
-    不能用剛從夏普值算出來的目標配置當基準 —— 那代表「理論上應該持有多少」，
-    跟「現在持有多少」是兩回事，混用會讓賣出股數對不上規則講的百分比。
-    孤兒持股（已經不在今天選股名單、根本沒有夏普配置目標）尤其會算錯。
+    硬停損、超買、趨勢反轉的「賣 X%」都是賣掉目前持股的 X%，所以基準是目前持股，
+    不是剛算出來的目標配置；孤兒持股沒有目標配置，用目標當基準會算錯。
     """
 
     adjusted = dict(allocation)
@@ -98,20 +92,17 @@ def apply_signal_adjustment(allocation: dict, snapshot: PortfolioSnapshot) -> di
 def apply_freed_cash_to_buy_signals(
     pre_signal_allocation: dict, post_signal_allocation: dict, snapshot: PortfolioSnapshot
 ) -> dict:
-    """把 apply_signal_adjustment() 因為SELL訊號減碼釋出的資金，第一輪就分配掉，
-    不要每天都丟給 Compliance 的現金反饋收拾（2026-09-26 補上）。
+    """SELL 減碼釋出的資金在第一輪就分掉，否則現金每天超標、要靠 Compliance 重試補回。
 
-    釋出多少錢 = SELL訊號那幾檔，覆蓋前（照分數/信心度算出來的理論配置）跟
-    覆蓋後（照sell_amount減碼後的配置）的差額加總。分配順序：
-    1. 優先給BUY訊號的股票（今天有新的進場理由，照配置%高低搶額度，頂到上限換下一檔）
-    2. BUY都頂到上限還分不完，才給HOLD訊號、且目前真的有持股的股票（維持既有部位
-       加碼；剛被SELL訊號減碼的股票故意不在這個名單裡——被動減碼的錢不該又繞回同
-       一檔，那樣等於白減碼）
-    3. 還分不完，就留著當現金，不勉強塞——這是合理的安全緩衝，不是bug。
+    釋出資金 = SELL 股票減碼前後的配置差額合計。分配順序：
+    1. BUY 信號的股票（今天有進場理由）。
+    2. 分不完，再給有持股的 HOLD 股票；SELL 股票本身不收，否則等於白減碼。
+    3. 還分不完就留現金。
+    分法由 settings.FREED_CASH_PRO_RATA_ENABLED 決定：依比例，或由大到小塞滿。
 
     Args:
-        pre_signal_allocation: apply_signal_adjustment() 執行「之前」的配置（步驟7的結果）。
-        post_signal_allocation: apply_signal_adjustment() 執行「之後」的配置（SELL已覆蓋）。
+        pre_signal_allocation: SELL 減碼之前的配置。
+        post_signal_allocation: SELL 減碼之後的配置。
     """
 
     freed_pct = sum(
@@ -132,26 +123,11 @@ def apply_freed_cash_to_buy_signals(
 
 
 def apply_daily_allocation_shift_cap(allocation: dict, snapshot: PortfolioSnapshot) -> dict:
-    """非SELL訊號的股票，今天目標配置跟昨天實際配置的差距，限制在
-    MAX_DAILY_ALLOCATION_SHIFT_PCT以內（2026-10-06新增，見對話中用軌道A
-    真實資料量化出的問題）。
+    """非 SELL 股票的目標配置，與目前持股權重的差距限制在 MAX_DAILY_ALLOCATION_SHIFT_PCT 內。
 
-    根因：Allocator每天都是從Layer2分數+今天的信心度/訊號重新算一次配置，
-    完全不記得昨天的實際配置是多少——單純因為某檔股票的BUY/HOLD訊號翻轉
-    （不是基本面改變，只是K值剛好跨過一個百分位門檻），或其他股票的分數
-    變化稀釋/墊高了它在總分池裡的相對權重，當天配置就可能一次性跳動十幾
-    個百分點。實測台積電單日從15%摔到3.8%，逼出一筆44,000股、113萬元的
-    賣單，手續費燒掉50萬元，投資論點本身完全沒變。
-
-    SELL訊號（硬停損/超買/趨勢反轉）故意排除在這個上限之外——那些是
-    Strategist刻意算出來的風險控制決策，sell_amount已經是正確的目標，
-    不該被這個防雜訊機制拖慢執行。半導體risk-off的風控調整也在這個函式
-    執行之後才套用（見AllocatorAgent.run()的呼叫順序），同樣不受這個
-    上限限制。
-
-    「昨天實際配置」＝目前持股股數 x 前一日收盤價 ÷ 帳戶淨值，跟
-    apply_signal_adjustment()算current_allocation_pct用的是同一個基準，
-    維持全檔一致的時間點語意。
+    Allocator 每天從分數重算，不記得昨天的配置；信號翻轉或其他股票分數變化，
+    就可能讓一檔配置單日跳十幾個百分點（台積電曾 15%→3.8%，手續費 50 萬）。
+    SELL 是 Strategist 的風控決定、半導體防禦在這步之後才套用，兩者都不受此上限。
     """
 
     adjusted = dict(allocation)
@@ -171,10 +147,8 @@ def cap_hold_signals_at_current(
 ) -> tuple[dict, float]:
     """HOLD 信號的股票，目標配置不得高於目前實際持股權重（#6）。
 
-    HOLD 的意思是「觀望」：沒持股就是不開新倉（目標 0），有持股就是不加碼（可以
-    減碼，例如配置上限、Active Share 要求降權）。Allocator 原本只看 SELL，HOLD
-    跟 BUY 一樣照分數配置——10/14 的 2303 停損隔天 Strategist 判「不符合開倉條件」，
-    Allocator 還是照分數買回 98 張。
+    HOLD 是「觀望」：沒持股就不開新倉（目標 0），有持股就不加碼（可以減碼，
+    例如配置上限、Active Share 要求降權）。
 
     exempt_codes：合規要求補足檔數時加進來的股票，那是為了符合官方檔數規則，
     不是信號決定，砍掉會讓檔數補不回來、合規重試空轉。
@@ -207,18 +181,9 @@ def apply_hold_signal_gate(
 ) -> dict:
     """HOLD 不准加碼，空出來的錢依配置比例分給 BUY 信號的股票（#6）。
 
-    2026-10-17 用 9/22–10/16 練習期回放比較四組（使用者 10/18 選定依比例）：
-    | 組別 | HOLD卻買進 | 來回交易 | 成本 | 合規沒過 | 現金最高 |
-    | 現況（照分數配置） | 22 | 32 | 661萬 | 0 | 23.2% |
-    | 空出來留現金 | 0 | 16 | 663萬 | 6天 | 35.1%（超過官方25%） |
-    | 由大到小塞給BUY | 0 | 19 | 878萬 | 0 | 21.9% |
-    | 依比例分給BUY（採用） | 0 | 21 | 913萬 | 0 | 19.7% |
-    依比例比由大到小多 35 萬成本，換來分散在多檔、現金離 25% 上限較遠。
-
-    AllocatorAgent.run() 呼叫兩次：反饋調整之前一次（補檔數、現金反饋才看得到真實配置），
-    單股上限之前再一次（攔住現金反饋加回 HOLD 的錢），不用在每個調整步驟各自判斷信號。
-
+    不留現金（現金會超過官方 25% 上限），也不由大到小塞（錢集中在少數幾檔）；#6 回放，使用者 10/18 選定。
     轉給 BUY 的錢最多補到 settings.TARGET_INVESTMENT_RATIO，其餘留現金。
+    AllocatorAgent.run() 在反饋前後各呼叫一次，不用在每個調整步驟各自判斷信號。
 
     ineligible_buy_codes：不收空出來資金的 BUY 股票（半導體防禦期間的半導體股，
     不能把防禦模式減掉的錢又塞回去）。
@@ -228,8 +193,7 @@ def apply_hold_signal_gate(
     if surplus <= 0:
         return adjusted
 
-    # 轉給 BUY 最多補到目標投資比例，不能把現金壓到安全水位以下——回放實測沒有這條
-    # 上限時，10/02 現金只剩 0.2%、10/05 現金變負數，整組觸發 100% 現金保底。
+    # 不補到目標投資比例以上，否則現金會被壓到負數、觸發 100% 現金保底（#6）
     room_to_investment_target = max(settings.TARGET_INVESTMENT_RATIO - sum(adjusted.values()), 0.0)
     surplus = min(surplus, room_to_investment_target)
 
@@ -241,9 +205,8 @@ def apply_hold_signal_gate(
 def apply_buy_signal_floor(allocation: dict, snapshot: PortfolioSnapshot) -> dict:
     """BUY 鎖（#27）：BUY 信號的持股，目標配置不低於目前實際持股權重。
 
-    跟 HOLD 閘門（cap_hold_signals_at_current）對稱：HOLD 不准加碼，BUY 不准減碼。
-    9/22–10/16 回放：Allocator 每天從零重算，信心度 0.9↔0.65 跳動、分數稀釋就減碼 BUY，
-    幾天後又買回；33 筆調配置賣出沒有一筆是官方規則逼的。
+    跟 HOLD 閘門對稱：HOLD 不准加碼，BUY 不准減碼。Allocator 每天從零重算，
+    信心度跳動或分數稀釋就會減碼 BUY、幾天後又買回。
 
     鎖讓路給三件事：
     1. 單股上限：底線最多到上限，超過的照樣減碼。
@@ -281,24 +244,13 @@ def apply_buy_signal_floor(allocation: dict, snapshot: PortfolioSnapshot) -> dic
 
 
 def apply_semiconductor_risk_off_adjustment(allocation: dict, sector_by_code: dict) -> dict:
-    """半導體risk-off防禦模式觸發時的配置調整（見
-    utils/macro_risk_signals.py、agents/selector.py 的模組說明）：
+    """半導體防禦模式的配置調整（訊號見 utils/macro_risk_signals.py）：
 
-    1. 半導體持股的配置打 SEMICONDUCTOR_RISK_OFF_SCORE_MULTIPLIER 折扣。
-    2. 釋出的資金裡，先保底撥 TELECOM_DEFENSIVE_MINIMUM_WEIGHT_PCT 給電信
-       三雄（settings.TELECOM_DEFENSIVE_WHITELIST，均分；只處理Selector
-       已經換進selected_stocks的那幾檔，不在allocation裡的不處理）。
-    3. 剩下的部分按比例灌回其他非半導體、非電信三雄的持股——跟
-       research/semiconductor_risk_off_rebalance_backtest.py 校準
-       時用的調整公式一致，數字(0.5、5%)是從那份回測抓出來的保守初始值，
-       不是網格搜尋裡表現最好的邊緣值（同一份歷史資料拿來驗證訊號存在、
-       又拿來校準參數，magnitude本身就會比實際上線樂觀，保守值是刻意的
-       選擇）。
-
-    電信三雄即使保底，也不會超過半導體釋出的資金量——TELECOM_DEFENSIVE_
-    MINIMUM_WEIGHT_PCT(5%)遠小於典型半導體曝險打五折釋出的量，正常情況
-    不會發生「保底金額超過釋出金額」這種要另外防呆的邊界，維持跟回測
-    腳本一樣的簡單實作。
+    1. 半導體持股配置乘上 SEMICONDUCTOR_RISK_OFF_SCORE_MULTIPLIER。
+    2. 釋出的資金先撥 TELECOM_DEFENSIVE_MINIMUM_WEIGHT_PCT 均分給已在配置裡的電信三雄。
+    3. 剩下的依比例加回其他非半導體、非電信股。
+    公式與參數來自 research/semiconductor_risk_off_rebalance_backtest.py 的保守值。
+    電信保底（5%）遠小於半導體打折釋出的量，所以不另外處理保底超過釋出的情況。
     """
 
     semiconductor_codes = [c for c in allocation if sector_by_code.get(c) == settings.SEMICONDUCTOR_SECTOR_NAME]
@@ -330,7 +282,7 @@ def apply_semiconductor_risk_off_adjustment(allocation: dict, sector_by_code: di
 
 
 def enforce_allocation_caps(allocation: dict) -> dict:
-    """檢查上限（步驟 3）：2330 <= 25%，其他 <= 10%。"""
+    """單股上限裁切：台積電 ≤25%，其他 ≤10%（limit_for）。"""
 
     return {code: min(value, limit_for(code)) for code, value in allocation.items()}
 

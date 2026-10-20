@@ -15,13 +15,11 @@ from utils.state_manager import PipelineState
 
 
 STOCK_LIST_STARTER_ALLOCATION = settings.OTHER_STOCK_ALLOCATION_LIMIT * 0.3  # 新加入股票的起始配置，避免一次拉高風險
-
-
 SECTOR_CONCENTRATION_PENALTY_WEIGHT = 100  # 產業占比每 1% 換算成的得分扣分，數字越大越鼓勵分散
 
 
 def apply_risk_feedback(allocation: dict, suggested_adjustments: dict) -> dict:
-    """讀取 Risk Checker 的 suggested_adjustments，覆寫受影響股票的配置（步驟 4）。"""
+    """Risk Checker 建議的個股權重，直接覆寫配置；現金與檔數另外處理。"""
 
     adjusted = dict(allocation)
     for code, adjustment in suggested_adjustments.items():
@@ -35,12 +33,8 @@ def apply_risk_feedback(allocation: dict, suggested_adjustments: dict) -> dict:
 def apply_stock_list_changes(allocation: dict, stocks_to_add: list[str], stocks_to_remove: list[str]) -> dict:
     """把「要加入/移除哪些股票」的決定套用到配置上：加入給起始配置、移除配置歸零。
 
-    移除故意設成 0.0，不是直接把 key 從 dict 裡刪掉（2026-09-21 發現的真實 bug：
-    直接刪掉的話，如果這檔股票目前真的有持股，build_allocation_plan() 根本不會
-    幫它算 target_shares，等於完全不會產生賣出委託——決策上說要移除，實際上
-    卻永遠賣不掉，一直留在持倉裡。設成 0.0 才會讓 target_shares 正確算成 0，
-    產生真正的 SELL 委託；沒有持股的候選股被移除時，也只是多一筆無影響的
-    HOLD 記錄，不會有副作用。
+    移除設成 0.0 而不是刪掉 key：刪掉的話 build_allocation_plan() 不會算這檔，
+    有持股就永遠產生不了賣出委託。
     """
 
     adjusted = dict(allocation)
@@ -80,14 +74,10 @@ def _describe_addable_candidates(candidate_pool: list[dict], already_selected: s
 def decide_stock_list_by_rules(
     stock_count_adjustment: dict, allocation: dict, candidate_pool: list[dict], market_data: dict
 ) -> dict:
-    """依 score 挑要加入的股票，並用產業分散度當調整因子；移除時優先砍配置最低、
-    且產業占比偏高的股票。不是單純字母排序，是真的考慮技術面強弱和產業集中度。
-    """
+    """檔數超過上限時，移除配置最低、產業占比偏高的股票；不足時，依技術面分數扣產業集中度挑股補進。"""
 
     stock_sectors = {c["code"]: c.get("sector", "未分類") for c in candidate_pool}
-    # 檔數只算配置 > 0 的股票，跟 Compliance check_stock_count() 算 target_shares > 0 一致。
-    # 2026-10-18（#6）：原本用 len(allocation)，連配置 0% 的股票（SELL 出清、HOLD 閘門歸零）
-    # 都算進去——合規說只剩 19 檔，這裡卻算成不缺，重試 2 次都沒補，回放 10/16 實測。
+    # 檔數只算配置 > 0 的股票，跟 Compliance check_stock_count() 算 target_shares > 0 一致（#6）
     held_codes = [code for code, weight in allocation.items() if weight > 0]
     current_count = len(held_codes)
 
@@ -117,14 +107,10 @@ def decide_stock_list_by_rules(
 
 
 def apply_cash_feedback(allocation: dict, cash_adjustment: dict) -> dict:
-    """現金調整：現金不足時優先減少占比最高的股票（allocator.txt【現金管理】原文）；
-    現金太多時反過來優先加碼占比最高的股票（受單股上限限制），兩個方向都是先動
-    「已經最有信心」的部位，不是齊頭式等比例調整。
+    """把投資比例調到 1 − 目標現金比例，兩個方向都先動占比最高的部位，不齊頭式調整。
 
-    這個雙向邏輯之前只做了「現金不足要減碼」這一半，「現金太多要加碼」被當成
-    no-op 直接跳過（見 `if amount_to_trim <= 0: return`）——第一次有持倉延續到
-    第二天、Strategist 賣出訊號讓現金比例衝到 25% 上限以上時才發現：這個分支
-    連跑 3 次重試 cash_ratio 都紋風不動，因為根本沒有程式碼路徑會真的加碼。
+    現金不足：從占比最高的股票依序減碼。
+    現金太多：從占比最高的股票依序加碼，每檔頂到單股上限為止。
     """
 
     adjusted = dict(allocation)
@@ -151,14 +137,10 @@ def apply_cash_feedback(allocation: dict, cash_adjustment: dict) -> dict:
 
 
 def apply_active_share_feedback(allocation: dict, active_share_adjustment: dict) -> dict:
-    """Active Share 違規時的精確反饋（2026-09-25 補上）：優先降低跟最差ETF
-    重疊最深的持股權重，不是整個排除。
+    """Active Share 違規：跟最差 ETF 重疊的持股降權 ACTIVE_SHARE_TRIM_RATIO，不整檔排除。
 
-    見 agents/compliance_checker.py 的 check_active_share()：overlap_codes
-    已經是「投組前10大裡，跟worst_etf權重也高的那幾檔」，依重疊程度排序過，
-    這裡只要照比例砍就好，不用重新判斷該砍誰。降低而非歸零，是刻意跟
-    stock_selection 階段那種「整檔踢除」的粗略預防措施做出區隔——Compliance
-    這裡已經有配完權重的真實數字，可以做更精準的局部調整，不用犧牲整個部位。
+    overlap_codes 由 compliance_checker.check_active_share() 挑好；這裡已有配完的權重，
+    可以局部降權，不必像選股階段那樣整檔踢除。
     """
 
     adjusted = dict(allocation)
@@ -169,13 +151,10 @@ def apply_active_share_feedback(allocation: dict, active_share_adjustment: dict)
 
 
 def apply_single_stock_overage_feedback(allocation: dict, overage_adjustment: dict) -> dict:
-    """單股超限（加碼造成、或5天寬限期滿到期）的反饋（2026-09-25補上）：把違規股票的
-    目標權重砍到上限的 SINGLE_STOCK_OVERAGE_TARGET_RATIO（留安全邊際，不是貼著上限）。
+    """單股超限：違規股票的目標權重壓到上限 × SINGLE_STOCK_OVERAGE_TARGET_RATIO，留安全邊際。
 
-    這個調整改的是「明天的目標權重」，改不了「今天已經持有的部位」——今天的違規已經
-    發生，沒辦法透過調整目標權重讓它消失，這個反饋是為了讓明天的部位往合規方向收斂，
-    不是要在同一天的重試迴圈裡把今天的檢查變成PASS（那件事本來就做不到，見
-    agents/compliance_checker.py 的 check_single_stock_overage() 模組說明）。
+    改的是之後的目標權重，改不了今天已持有的部位，所以不會讓當天的檢查變成 PASS
+    （見 compliance_checker.check_single_stock_overage()）。
     """
 
     adjusted = dict(allocation)
