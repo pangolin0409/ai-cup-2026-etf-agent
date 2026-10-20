@@ -37,11 +37,14 @@ def build_adjustment_history(state: PipelineState, risk_off_active: bool) -> dic
     }
 
 
+EXTREME_TOTAL_ALLOCATION = 2.5  # 配置合計正常 ≤1；超過 250% 代表計算出錯，不是策略判斷
+
+
 def build_basic_check(summary: dict) -> dict:
     return {
         "calculation_valid": True,
         "cash_not_negative": summary["final_cash"] >= 0,
-        "extreme_values": summary["total_final_allocation"] > 2.5,
+        "extreme_values": summary["total_final_allocation"] > EXTREME_TOTAL_ALLOCATION,
         "ready_for_risk_check": True,
     }
 
