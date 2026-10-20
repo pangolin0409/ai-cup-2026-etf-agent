@@ -26,7 +26,6 @@ def _official_schema_validator() -> Draft202012Validator:
     return Draft202012Validator(schema, format_checker=Draft202012Validator.FORMAT_CHECKER)
 
 
-
 def check_official_schema(dplan: dict) -> list[str]:
     """用主辦方官方 schema 做結構層驗證，回傳每一條錯誤（含出錯欄位路徑）。"""
 
@@ -36,7 +35,6 @@ def check_official_schema(dplan: dict) -> list[str]:
         f"[schema] {'/'.join(str(part) for part in error.absolute_path) or '(root)'}：{error.message}"
         for error in errors
     ]
-
 
 
 def check_orders_match_official_formula(
@@ -64,7 +62,6 @@ def check_orders_match_official_formula(
     return problems
 
 
-
 def check_inference_conclusions_match_actions(dplan: dict) -> list[str]:
     """推論標題句（conclusion）的方向要跟引用它的決策一致：decisions 看 action，
     no_trade_decisions 是不動。標題句是程式組的，這裡是寫檔前最後一道關鍵字防線。"""
@@ -89,31 +86,14 @@ def check_inference_conclusions_match_actions(dplan: dict) -> list[str]:
     return problems
 
 
+def check_official_hard_rules(dplan: dict, allocation_plan: dict, allocation_summary: dict) -> list[str]:
+    """現金區間、持股檔數、單股上限、現金比例。
 
-def validate_dplan(
-    dplan: dict,
-    current_holdings: dict,
-    allocation_plan: dict,
-    allocation_summary: dict,
-    market_data: dict | None = None,
-    account_value: float | None = None,
-) -> None:
-    """送出前的自我檢查，對應指南「提交前自我檢查」裡機械可查的項目。
-
-    第一步先跑官方 schema（結構層），再做 schema 表達不了的語意檢查。
-    全部檢查完才一次丟出，不是抓到第一個問題就停，這樣每次修正能看到全貌。
-    有問題就丟 DPlanValidationError，呼叫端（main.py）不應該把沒過檢查的
-    檔案寫到硬碟。
-
-    持股檔數/單股權重上限/現金比例這三項直接重用 agents/compliance_checker.py
-    已經測過的判斷函式，不在這裡重寫一份——這裡的重點是「獨立覆核」：上游
-    Compliance Checker 重試用完會降級成 FAIL_BUT_PROCEED（違規但放行進
-    Meta Agent），那種情況下違規其實還在，D-Plan 產生器不能因為上游已經
-    「處理過」就假設沒事，一定要在送出前自己再檢查一次官方硬規則。
+    這裡是「獨立覆核」：上游 Compliance Checker 重試用完會降級成 FAIL_BUT_PROCEED
+    （違規但放行），違規其實還在，送出前一定要自己再檢查一次官方硬規則。
     """
 
-    problems: list[str] = check_official_schema(dplan)
-
+    problems = []
     cash_lo, cash_hi = dplan["market_view"]["posture"]["target_cash_pct_range"]
     if cash_lo > cash_hi:
         problems.append(f"market_view.posture.target_cash_pct_range 下界大於上界：[{cash_lo}, {cash_hi}]")
@@ -129,69 +109,70 @@ def validate_dplan(
     cash_ratio_check = check_cash_ratio(allocation_summary.get("cash_ratio", 0.0))
     if cash_ratio_check["status"] != "PASS":
         problems.append(f"現金比例不合規：{cash_ratio_check.get('message', cash_ratio_check)}")
+    return problems
+
+
+def check_reference_chain(dplan: dict) -> list[str]:
+    """每個引用都指到存在的上一層；委託股數是整張。"""
 
     source_ids = {s["source_id"] for s in dplan["sources"]}
     obs_ids = {o["obs_id"] for o in dplan["observations"]}
     inf_ids = {i["inf_id"] for i in dplan["inferences"]}
     decision_ids = {d["decision_id"] for d in dplan["decisions"]}
-
-    for obs in dplan["observations"]:
-        for ref in obs["source_ref"]:
-            if ref not in source_ids:
-                problems.append(f"observation {obs['obs_id']} 引用不存在的 source {ref}")
-
-    problems.extend(
-        f"market_view 引用不存在的 observation {ref}"
-        for ref in dplan["market_view"]["basis_refs"]
-        if ref not in obs_ids
-    )
-
-    for inf in dplan["inferences"]:
-        for ref in inf["premise_refs"]:
-            if ref not in obs_ids:
-                problems.append(f"inference {inf['inf_id']} 引用不存在的 observation {ref}")
-
-    for decision in dplan["decisions"]:
-        for ref in decision["inference_refs"]:
-            if ref not in inf_ids:
-                problems.append(f"decision {decision['decision_id']} 引用不存在的 inference {ref}")
-
-    for no_trade in dplan["no_trade_decisions"]:
-        for ref in no_trade["reason_refs"]:
-            if ref not in inf_ids:
-                problems.append(f"no_trade_decision {no_trade['ticker']} 引用不存在的 inference {ref}")
-
+    problems = [
+        f"observation {obs['obs_id']} 引用不存在的 source {ref}"
+        for obs in dplan["observations"] for ref in obs["source_ref"] if ref not in source_ids
+    ]
+    problems += [f"market_view 引用不存在的 observation {ref}" for ref in dplan["market_view"]["basis_refs"] if ref not in obs_ids]
+    problems += [
+        f"inference {inf['inf_id']} 引用不存在的 observation {ref}"
+        for inf in dplan["inferences"] for ref in inf["premise_refs"] if ref not in obs_ids
+    ]
+    problems += [
+        f"decision {decision['decision_id']} 引用不存在的 inference {ref}"
+        for decision in dplan["decisions"] for ref in decision["inference_refs"] if ref not in inf_ids
+    ]
+    problems += [
+        f"no_trade_decision {no_trade['ticker']} 引用不存在的 inference {ref}"
+        for no_trade in dplan["no_trade_decisions"] for ref in no_trade["reason_refs"] if ref not in inf_ids
+    ]
     for order in dplan["orders"]:
         if order["decision_ref"] not in decision_ids:
             problems.append(f"order {order['ticker']} 引用不存在的 decision {order['decision_ref']}")
         if order["shares"] % settings.SHARES_PER_LOT != 0:
             problems.append(f"order {order['ticker']} 股數 {order['shares']} 不是 {settings.SHARES_PER_LOT} 的倍數")
+    return problems
 
-    # 覆蓋完整性：每檔目前持股要出現在 decisions 或 no_trade_decisions 恰好一次
-    decision_tickers = [d["ticker"] for d in dplan["decisions"]]
-    no_trade_tickers = [n["ticker"] for n in dplan["no_trade_decisions"]]
-    covered = set(decision_tickers) | set(no_trade_tickers)
-    duplicated = (set(decision_tickers) & set(no_trade_tickers))
+
+def check_holdings_coverage(dplan: dict, current_holdings: dict) -> list[str]:
+    """每檔目前持股要出現在 decisions 或 no_trade_decisions 恰好一次。"""
+
+    decision_tickers = {d["ticker"] for d in dplan["decisions"]}
+    no_trade_tickers = {n["ticker"] for n in dplan["no_trade_decisions"]}
+    problems = []
+    duplicated = decision_tickers & no_trade_tickers
     if duplicated:
         problems.append(f"以下股票同時出現在 decisions 跟 no_trade_decisions：{sorted(duplicated)}")
-    missing = set(current_holdings) - covered
+    missing = set(current_holdings) - (decision_tickers | no_trade_tickers)
     if missing:
         problems.append(f"以下目前持股沒有出現在 decisions 或 no_trade_decisions：{sorted(missing)}")
+    return problems
 
-    problems.extend(check_inference_conclusions_match_actions(dplan))
 
-    if market_data is not None and account_value:
-        problems.extend(check_orders_match_official_formula(dplan, current_holdings, market_data, account_value))
+def check_oversell(dplan: dict, current_holdings: dict) -> list[str]:
+    """指南 §⑥：賣出股數不得超過實際持有；資料包 void_reasons 有 oversell＝整批作廢。
 
-    # 超賣檢查（指南 §⑥：賣出股數不得超過實際持有；資料包 void_reasons 有 oversell＝整批作廢）。
-    # 上限用 trade_date 對應的資料包庫存（utils/holdings_reconciliation.py），
-    # 還沒匯入資料包時退回用自己的帳本。
+    上限用 trade_date 對應的資料包庫存（utils/holdings_reconciliation.py），
+    還沒匯入資料包時退回用自己的帳本。
+    """
+
     official_holdings = fetch_official_holdings(dplan["trade_date"])
     holdings_shares = (
-        {code: shares for code, shares in official_holdings.items()}
+        dict(official_holdings)
         if official_holdings is not None
         else {code: h.get("shares", 0) for code, h in current_holdings.items()}
     )
+    problems = []
     for order in dplan["orders"]:
         if order["side"] != ORDER_SELL:
             continue
@@ -200,6 +181,32 @@ def validate_dplan(
             problems.append(
                 f"order {order['ticker']} 賣出 {order['shares']} 股，超過持有 {held} 股（C13 超賣，整份會被拒收）"
             )
+    return problems
+
+
+def validate_dplan(
+    dplan: dict,
+    current_holdings: dict,
+    allocation_plan: dict,
+    allocation_summary: dict,
+    market_data: dict | None = None,
+    account_value: float | None = None,
+) -> None:
+    """送出前的自我檢查，對應指南「提交前自我檢查」裡機械可查的項目。
+
+    先跑官方 schema（結構層），再做 schema 表達不了的語意檢查。全部檢查完才一次丟出，
+    每次修正能看到全貌。有問題就丟 DPlanValidationError，呼叫端（main.py）不應該
+    把沒過檢查的檔案寫到硬碟。
+    """
+
+    problems = check_official_schema(dplan)
+    problems += check_official_hard_rules(dplan, allocation_plan, allocation_summary)
+    problems += check_reference_chain(dplan)
+    problems += check_holdings_coverage(dplan, current_holdings)
+    problems += check_inference_conclusions_match_actions(dplan)
+    if market_data is not None and account_value:
+        problems += check_orders_match_official_formula(dplan, current_holdings, market_data, account_value)
+    problems += check_oversell(dplan, current_holdings)
 
     if problems:
         raise DPlanValidationError("D-Plan 驗證失敗，共 " + str(len(problems)) + " 項：\n" + "\n".join(problems))

@@ -12,8 +12,9 @@ from typing import Callable
 
 from config import settings
 from utils.dplan.common import (
-    ADD, BUY, COUNTER_EVIDENCE_MAX_LENGTH, INFERENCE_LOGIC_MAX_LENGTH, SELL_ALL, SHORT_TEXT_MAX_LENGTH, TRIM, _truncate,
+    ADD, BUY, COUNTER_EVIDENCE_MAX_LENGTH, DPlanInputs, INFERENCE_LOGIC_MAX_LENGTH, SELL_ALL, SHORT_TEXT_MAX_LENGTH, TRIM, _truncate,
 )
+from utils.dplan.evidence import ObservationIndex
 from utils.dplan.orders import classify_decision_action
 from utils.inference_narrator import ACTION_LABELS, KEEP, SELL_TYPE_LABELS, build_blackboard, compose_logic
 from utils.market_view_narrator import build_market_blackboard, fallback_market_text
@@ -29,13 +30,10 @@ def classify_market_regime(market_condition: dict) -> str:
     return "neutral"
 
 
-
-# 操作姿態跟著今日委託的實際淨買賣方向走（指南：stance＝「你打算怎麼做」）。2026-10-14 以前從
-# 0050 漲跌推 stance，可能出現「姿態寫積極、委託卻淨賣超」的矛盾。
+# 操作姿態跟著今日委託的實際淨買賣方向走（指南：stance＝「你打算怎麼做」）；
+# 從 0050 漲跌推 stance 會出現「姿態寫積極、委託卻淨賣超」的矛盾。
 STANCE_BY_EXPOSURE = {"increase": "aggressive", "hold": "neutral", "reduce": "defensive"}
-
 CASH_RANGE_BAND = 0.015  # 圍繞實際現金比例的小緩衝，反映記帳/整股捨入的正常誤差
-
 
 
 def determine_net_exposure_intent(allocation_summary: dict, account_value: float) -> str:
@@ -52,7 +50,6 @@ def determine_net_exposure_intent(allocation_summary: dict, account_value: float
     return "hold"
 
 
-
 def _target_cash_pct_range(cash_ratio: float) -> list[float]:
     # 官方 schema 規定區間每個值都要在 [0, 0.25]。現金合規時上界夾在 CASH_RATIO_MAX，
     # 避免例如現金 24% 加緩衝變成 25.5% 被結構層拒收。
@@ -65,7 +62,6 @@ def _target_cash_pct_range(cash_ratio: float) -> list[float]:
         round(max(cash_ratio - CASH_RANGE_BAND, 0.0), 4),
         round(min(cash_ratio + CASH_RANGE_BAND, upper_cap), 4),
     ]
-
 
 
 def build_market_view(
@@ -119,18 +115,15 @@ def build_market_view(
     }
 
 
-
 TELECOM_SWAP_PREFIX = "【半導體risk-off防禦換股】"
-
 BACKFILL_PREFIX = "【本日候補遞補】"
-
 
 
 def _selection_background(stock_detail: dict | None, layer3_entry: dict | None) -> str | None:
     """選股背景：Layer3 白話總結（stock_selection/layer3_plain_summary.py）；沒資料就不寫。
 
-    2026-10-14 起不再直接搬 Selector 的 reason（Layer3 LLM 寫給內部看的 rationale，七成是
-    「查無法說會資料…旗標陣列留空」的套話，且夾雜內部用語）。防禦換股、當日遞補這兩種
+    不直接搬 Selector 的 reason：那是 Layer3 LLM 寫給內部看的 rationale，七成是
+    「查無法說會資料…旗標陣列留空」的套話，且夾雜內部用語。防禦換股、當日遞補這兩種
     Selector 特殊情況改用白話說明。
     """
 
@@ -145,17 +138,16 @@ def _selection_background(stock_detail: dict | None, layer3_entry: dict | None) 
     return "；".join(notes) if notes else None
 
 
-
 def _fallback_logic(code: str, headline: str | None, background: str | None, stock_obs_id: str) -> str:
-    """LLM 不可用或沒通過驗證時的推論 logic：標題句＋選股背景（2026-10-14 起不再拼 Strategist 原文，
-    原本為此維護的 33 條程式用語替換規則已刪除）。"""
+    """LLM 不可用或沒通過驗證時的推論 logic：標題句＋選股背景。
+
+    不拼 Strategist 原文：原文滿是程式用語，替換規則維護不完。"""
 
     parts = [headline] if headline else []
     if background:
         parts.append(f"選股背景：{background}")
     logic = "".join(parts) or f"{code}：無額外選股背景說明，依據 {stock_obs_id} 所列技術指標"
     return _truncate(logic, INFERENCE_LOGIC_MAX_LENGTH)
-
 
 
 # 推論只寫「觸發了什麼＋關鍵數字」，不寫內部參數與系統代號（2026-10-14 跟使用者確認的揭露原則）
@@ -175,13 +167,9 @@ ADJUSTMENT_REASON_LABELS = {
 }
 
 SCORE_TARGET_REASONS = ("selection_score", "confidence")
-
 ACTION_VERBS = {action: ACTION_LABELS[action] for action in (BUY, ADD, TRIM, SELL_ALL)}  # 動作名稱只維護一份
-
 MIN_DRIVER_WEIGHT_GAP = 0.001  # 權重差距小於 0.1% 不列為原因
-
 MAX_DRIVERS = 3
-
 
 
 def explain_decision_drivers(
@@ -233,7 +221,6 @@ def explain_decision_drivers(
     return [text for _, text, _ in top], {reason for _, _, reason in top}
 
 
-
 def _position_weights(code: str, item: dict, market_data: dict, account_value: float) -> tuple[float, float]:
     close = market_data.get(code, {}).get("order_sizing_close") or 0.0
     if not account_value:
@@ -241,22 +228,9 @@ def _position_weights(code: str, item: dict, market_data: dict, account_value: f
     return item["current_holding"] * close / account_value, item["target_shares"] * close / account_value
 
 
-
 def build_inferences(
-    relevant_codes: list[str],
-    stock_details: dict,
-    signal_analysis: dict,
-    market_obs_id: str,
-    obs_id_by_code: dict[str, str],
-    facts_by_code: dict[str, dict],
-    sox_obs_id: str | None = None,
-    allocation_plan: dict | None = None,
-    market_data: dict | None = None,
-    account_value: float = 0.0,
-    layer3_entries: dict[str, dict] | None = None,
-    layer3_obs_id_by_code: dict[str, str] | None = None,
-    semiconductor_risk_off: dict | None = None,
-    semiconductor_codes: set[str] | None = None,
+    inputs: DPlanInputs,
+    index: ObservationIndex,
     narrator: Callable[[dict[str, dict]], dict[str, dict]] | None = None,
     narration_log: dict | None = None,
 ) -> tuple[list[dict], dict[str, str]]:
@@ -267,17 +241,12 @@ def build_inferences(
     原因含半導體防禦輪動時，推論引用 ^SOX 那筆 observation。
 
     logic / counter_evidence：有 narrator（utils/inference_narrator.py 的 LLM 寫手＋雙層驗證）
-    且該檔通過驗證，就用 LLM 依事實黑板寫的解釋；否則用下面的程式模板（標題句＋選股背景＋
-    技術面、規則挑出的反方訊號）。narration_log 有傳就記下每檔用了哪一版、失敗原因。
+    且該檔通過驗證，就用 LLM 依事實黑板寫的解釋；否則用程式模板（標題句＋選股背景）。
+    narration_log 有傳就記下每檔用了哪一版、失敗原因。
     """
 
     drafts = [
-        _draft_inference(
-            f"I{i}", code, stock_details, signal_analysis, market_obs_id, obs_id_by_code, facts_by_code,
-            sox_obs_id, allocation_plan or {}, market_data or {}, account_value, layer3_entries or {},
-            layer3_obs_id_by_code or {}, semiconductor_risk_off or {}, semiconductor_codes or set(),
-        )
-        for i, code in enumerate(relevant_codes, start=1)
+        _draft_inference(f"I{i}", code, inputs, index) for i, code in enumerate(inputs.relevant_codes, start=1)
     ]
 
     blackboards = {draft["code"]: draft["blackboard"] for draft in drafts if draft["blackboard"]}
@@ -298,70 +267,67 @@ def build_inferences(
     return inferences, {draft["code"]: draft["inference"]["inf_id"] for draft in drafts}
 
 
+def _describe_action(
+    code: str, name: str, item: dict, signal: dict | None, current_weight: float, target_weight: float
+) -> tuple[str | None, str, list[str], set[str]]:
+    """回傳 (動作, 標題句, 原因文字, 原因代號)；股數沒變時動作是 None。"""
 
-def _draft_inference(
-    inf_id: str,
-    code: str,
-    stock_details: dict,
-    signal_analysis: dict,
-    market_obs_id: str,
-    obs_id_by_code: dict[str, str],
-    facts_by_code: dict[str, dict],
-    sox_obs_id: str | None,
-    allocation_plan: dict,
-    market_data: dict,
-    account_value: float,
-    layer3_entries: dict[str, dict],
-    layer3_obs_id_by_code: dict[str, str],
-    semiconductor_risk_off: dict,
-    semiconductor_codes: set[str],
-) -> dict:
-    """一檔股票的模板版推論＋給 LLM 寫手的事實黑板（沒有配置結果的股票不建黑板）。"""
-
-    signal = signal_analysis.get(code)
-    premise_refs = [market_obs_id, obs_id_by_code[code]]
-    layer3_entry = layer3_entries.get(code)
-    if layer3_entry and code in layer3_obs_id_by_code:
-        premise_refs.append(layer3_obs_id_by_code[code])
-    facts = facts_by_code.get(code, {})
-    background = _selection_background(stock_details.get(code), layer3_entry)
-    inference = {"inf_id": inf_id, "premise_refs": premise_refs}
-
-    item = allocation_plan.get(code)
-    if item is None:
-        inference.update(logic=_fallback_logic(code, None, background, obs_id_by_code[code]), counter_evidence=None)
-        inference["confidence"] = signal.get("confidence", 0.5) if signal else 0.5
-        return {"code": code, "inference": inference, "blackboard": None}
-
-    name = load_official_stock_universe().get(code, {}).get("name", "")
-    current_weight, target_weight = _position_weights(code, item, market_data, account_value)
     action = classify_decision_action(item["current_holding"], item["target_shares"])
     if action is None:
         reason = item.get("policy_note") or "目標股數與目前持股相同"
         headline = f"今日維持 {code} {name} 原持股（權重 {current_weight:.1%}）：{reason}。"
-        drivers = [reason]
-    else:
-        lots = abs(item["target_shares"] - item["current_holding"]) // settings.SHARES_PER_LOT
-        drivers, driver_reasons = explain_decision_drivers(item, signal, current_weight, target_weight)
-        reasons_text = "；".join(drivers) if drivers else "依今日配置結果調整至目標權重"
-        headline = (
-            f"今日{ACTION_VERBS[action]} {code} {name} {lots:,} 張，"
-            f"權重 {current_weight:.1%} → {target_weight:.1%}。主要原因：{reasons_text}。"
-        )
-        if sox_obs_id and "risk_off" in driver_reasons:
-            premise_refs.append(sox_obs_id)
+        return None, headline, [reason], set()
 
+    lots = abs(item["target_shares"] - item["current_holding"]) // settings.SHARES_PER_LOT
+    drivers, driver_reasons = explain_decision_drivers(item, signal, current_weight, target_weight)
+    reasons_text = "；".join(drivers) if drivers else "依今日配置結果調整至目標權重"
+    headline = (
+        f"今日{ACTION_VERBS[action]} {code} {name} {lots:,} 張，"
+        f"權重 {current_weight:.1%} → {target_weight:.1%}。主要原因：{reasons_text}。"
+    )
+    return action, headline, drivers, driver_reasons
+
+
+def _base_premise_refs(code: str, inputs: DPlanInputs, index: ObservationIndex) -> list[str]:
+    """大盤、個股，有 Layer3 選股背景時再加那筆。"""
+
+    premise_refs = [index.market_obs_id, index.obs_id_by_code[code]]
+    if inputs.layer3_entries.get(code) and code in index.layer3_obs_id_by_code:
+        premise_refs.append(index.layer3_obs_id_by_code[code])
+    return premise_refs
+
+
+def _draft_inference(inf_id: str, code: str, inputs: DPlanInputs, index: ObservationIndex) -> dict:
+    """一檔股票的模板版推論＋給 LLM 寫手的事實黑板（沒有配置結果的股票不建黑板）。"""
+
+    signal = inputs.signal_analysis.get(code)
+    confidence = signal.get("confidence", 0.5) if signal else 0.5
+    stock_obs_id = index.obs_id_by_code[code]
+    layer3_entry = inputs.layer3_entries.get(code)
+    premise_refs = _base_premise_refs(code, inputs, index)
+    background = _selection_background(inputs.stock_details.get(code), layer3_entry)
+    inference = {"inf_id": inf_id, "premise_refs": premise_refs}
+
+    item = inputs.allocation_plan.get(code)
+    if item is None:
+        fallback_logic = _fallback_logic(code, None, background, stock_obs_id)
+        inference.update(logic=fallback_logic, counter_evidence=None, confidence=confidence)
+        return {"code": code, "inference": inference, "blackboard": None}
+
+    name = load_official_stock_universe().get(code, {}).get("name", "")
+    current_weight, target_weight = _position_weights(code, item, inputs.market_data, inputs.account_value)
+    action, headline, drivers, driver_reasons = _describe_action(code, name, item, signal, current_weight, target_weight)
     # 半導體股在防禦期間，黑板會列出 SOX 走勢，LLM 可能拿來寫反方訊號，推論要引用那筆事實
-    semiconductor_under_risk_off = bool(semiconductor_risk_off.get("active")) and code in semiconductor_codes
-    if sox_obs_id and semiconductor_under_risk_off and sox_obs_id not in premise_refs:
-        premise_refs.append(sox_obs_id)
+    under_risk_off = bool(inputs.semiconductor_risk_off.get("active")) and code in inputs.semiconductor_codes
+    if index.sox_obs_id and ("risk_off" in driver_reasons or under_risk_off):
+        premise_refs.append(index.sox_obs_id)
 
     # 模板版（LLM 沒通過時用）：標題句＋選股背景，反方訊號留空
     inference.update(
-        logic=_fallback_logic(code, headline, background, obs_id_by_code[code]),
+        logic=_fallback_logic(code, headline, background, stock_obs_id),
         conclusion=_truncate(headline, SHORT_TEXT_MAX_LENGTH),
         counter_evidence=None,
-        confidence=signal.get("confidence", 0.5) if signal else 0.5,
+        confidence=confidence,
     )
     blackboard = build_blackboard(
         code=code,
@@ -373,13 +339,11 @@ def _draft_inference(
         target_weight=target_weight,
         selection_background=background,
         signal=signal,
-        indicators=market_data.get(code, {}),
-        facts=facts,
+        indicators=inputs.market_data.get(code, {}),
+        facts=index.facts_by_code.get(code, {}),
         weight_limit=limit_for(code),
-        in_weekly_selection=bool(facts),  # build_observations 只替本週有評分的股票算 facts
+        in_weekly_selection=bool(index.facts_by_code.get(code)),  # 只有本週有評分的股票才有 facts
         layer3_risk_note=(layer3_entry or {}).get("risk_note"),
-        sox_cumulative_return_pct=(
-            semiconductor_risk_off.get("sox_cumulative_return_pct") if semiconductor_under_risk_off else None
-        ),
+        sox_cumulative_return_pct=inputs.semiconductor_risk_off.get("sox_cumulative_return_pct") if under_risk_off else None,
     )
     return {"code": code, "inference": inference, "blackboard": blackboard}

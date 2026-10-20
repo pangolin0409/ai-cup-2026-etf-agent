@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Callable
 
 from config import settings
-from utils.dplan.common import DPlanValidationError, now_taipei_iso
+from utils.dplan.common import DPlanInputs, DPlanValidationError, now_taipei_iso
 from utils.dplan.evidence import _append_layer3_sources, build_observations, build_sources
 from utils.dplan.orders import build_decisions_and_no_trade, build_orders
 from utils.dplan.reasoning import build_inferences, build_market_view
@@ -22,15 +22,13 @@ from utils.selection_outputs import load_layer2_scores, load_plain_summaries
 
 
 _CODE_VERSION_GLOB_DIRS = ["agents", "agents/allocator", "prompts"]
-
 _CODE_VERSION_EXTRA_FILES = ["config/settings.py"]
-
 
 
 def compute_code_version() -> str:
     """用會影響決策行為的檔案內容算 sha256 前 12 碼，當成 code_version。
 
-    專案沒有 git repo，內容雜湊比手動維護版本號可靠：只要 agents/*.py、agents/allocator/*.py、
+    內容雜湊比手動維護版本號可靠：只要 agents/*.py、agents/allocator/*.py、
     config/settings.py 或 prompts/*.txt 有任何改動（包含改參數、改
     prompt——指南明講這些都算「改版」），雜湊值就會自動跟著變，不用記得
     手動 bump 版本號。
@@ -53,7 +51,6 @@ def compute_code_version() -> str:
     return f"sha256:{hasher.hexdigest()[:12]}"
 
 
-
 def build_agent_metadata(run_started_at: str, run_completed_at: str) -> dict:
     return {
         "model_provider": "google",
@@ -64,14 +61,12 @@ def build_agent_metadata(run_started_at: str, run_completed_at: str) -> dict:
     }
 
 
-
 def _relevant_codes(allocation_plan: dict) -> list[str]:
     """目前持股 + 這次要買進的股票，排序過確保 ID 產生順序穩定、方便對照。"""
 
     return sorted(
         code for code, item in allocation_plan.items() if item["current_holding"] > 0 or item["target_shares"] > 0
     )
-
 
 
 def _price_basis_date(market_data: dict, date: str) -> str:
@@ -85,7 +80,6 @@ def _price_basis_date(market_data: dict, date: str) -> str:
     if not sizing_dates:
         return date
     return max(set(sizing_dates), key=sizing_dates.count)
-
 
 
 def build_default_narrators() -> tuple[Callable | None, Callable | None]:
@@ -103,19 +97,60 @@ def build_default_narrators() -> tuple[Callable | None, Callable | None]:
     )
 
 
-
 def save_narration_log(date: str, narration_log: dict[str, dict]) -> Path | None:
-    """每檔推論用了 LLM 版還是模板版、重寫幾次、每次失敗原因，事後檢查用。"""
+    """每檔推論用了 LLM 版還是模板版、重寫幾次、每次失敗原因，事後檢查用。
+
+    通過幾段的統計由 main.py 寫進事件檔（utils/run_events.py collect_dplan_events）。"""
 
     if not narration_log:
         return None
-    llm_count = sum(1 for result in narration_log.values() if result["source"] == "llm")
-    print(f"[dplan] D-Plan 文字 LLM 撰寫：{llm_count}/{len(narration_log)} 段通過驗證（個股推論＋大盤研判），其餘退回模板")
     settings.LOGS_DIR.mkdir(parents=True, exist_ok=True)
     path = settings.LOGS_DIR / f"inference_narration_{date}.json"
     path.write_text(json.dumps(narration_log, ensure_ascii=False, indent=2), encoding="utf-8")
     return path
 
+
+def _resolve_narrators(narrator: Callable | None, market_narrator: Callable | None) -> tuple[Callable | None, Callable | None]:
+    """呼叫端沒傳的 narrator 用 build_default_narrators() 補上。"""
+
+    if narrator is not None and market_narrator is not None:
+        return narrator, market_narrator
+    default_narrator, default_market_narrator = build_default_narrators()
+    return narrator or default_narrator, market_narrator or default_market_narrator
+
+
+def load_dplan_inputs(final_state: dict) -> DPlanInputs:
+    """final_state 的欄位＋Layer2 分數、Layer3 白話總結（讀檔）。"""
+
+    allocation_plan = final_state["allocation_plan"]
+    relevant_codes = _relevant_codes(allocation_plan)
+    all_layer3_summaries = load_plain_summaries()
+    return DPlanInputs(
+        date=final_state["date"],
+        relevant_codes=relevant_codes,
+        market_data=final_state["market_data"],
+        market_condition=final_state["market_condition"],
+        stock_details=final_state["stock_details"],
+        signal_analysis=final_state["signal_analysis"],
+        allocation_plan=allocation_plan,
+        allocation_summary=final_state["allocation_summary"],
+        account_value=final_state["account_value"],
+        semiconductor_risk_off=final_state.get("semiconductor_risk_off", {}),
+        active_etf_holdings=final_state.get("active_etf_holdings", {}),
+        layer2_scores=load_layer2_scores(),
+        layer3_entries={code: all_layer3_summaries[code] for code in relevant_codes if code in all_layer3_summaries},
+        semiconductor_codes={
+            c["code"] for c in final_state.get("candidate_pool", []) if c.get("sector") == settings.SEMICONDUCTOR_SECTOR_NAME
+        },
+    )
+
+
+def _sox_as_of_date(semiconductor_risk_off: dict) -> str | None:
+    """有 ^SOX 累積報酬才列 S6 來源。"""
+
+    if semiconductor_risk_off.get("sox_cumulative_return_pct") is None:
+        return None
+    return semiconductor_risk_off.get("sox_as_of_date")
 
 
 def build_dplan(
@@ -132,106 +167,41 @@ def build_dplan(
     narration_log：呼叫端傳一個空 dict 進來，會被填入每段文字用了 LLM 還是模板，
     main.py 拿來寫事件檔（#21）；不傳就只寫 logs/inference_narration_{date}.json。"""
 
-    default_narrator, default_market_narrator = (
-        build_default_narrators() if narrator is None or market_narrator is None else (None, None)
-    )
-    narrator = narrator or default_narrator
-    market_narrator = market_narrator or default_market_narrator
+    narrator, market_narrator = _resolve_narrators(narrator, market_narrator)
+    narration_log = {} if narration_log is None else narration_log
+    inputs = load_dplan_inputs(final_state)
 
-    date = final_state["date"]
-    market_data = final_state["market_data"]
-    market_condition = final_state["market_condition"]
-    stock_details = final_state["stock_details"]
-    signal_analysis = final_state["signal_analysis"]
-    allocation_plan = final_state["allocation_plan"]
-    allocation_summary = final_state["allocation_summary"]
-    account_value = final_state["account_value"]
-    semiconductor_risk_off = final_state.get("semiconductor_risk_off", {})
-    active_etf_holdings = final_state.get("active_etf_holdings", {})
-    layer2_scores = load_layer2_scores()
-
-    relevant_codes = _relevant_codes(allocation_plan)
-    sox_as_of_date = (
-        semiconductor_risk_off.get("sox_as_of_date")
-        if semiconductor_risk_off.get("sox_cumulative_return_pct") is not None
-        else None
-    )
-
-    if narration_log is None:
-        narration_log = {}
-    all_layer3_summaries = load_plain_summaries()
-    layer3_entries = {code: all_layer3_summaries[code] for code in relevant_codes if code in all_layer3_summaries}
-
-    sources = build_sources(date, _price_basis_date(market_data, date), sox_as_of_date)
-    layer3_source_ids = _append_layer3_sources(sources, layer3_entries)
-    observations, market_obs_id, sox_obs_id, obs_id_by_code, facts_by_code, layer3_obs_id_by_code = build_observations(
-        relevant_codes,
-        market_condition,
-        market_data,
-        stock_details,
-        active_etf_holdings,
-        layer2_scores,
-        semiconductor_risk_off,
-        layer3_entries,
-        layer3_source_ids,
-    )
+    sources = build_sources(inputs.date, _price_basis_date(inputs.market_data, inputs.date),
+                            _sox_as_of_date(inputs.semiconductor_risk_off))
+    layer3_source_ids = _append_layer3_sources(sources, inputs.layer3_entries)
+    index = build_observations(inputs, layer3_source_ids)
     market_view = build_market_view(
-        market_condition,
-        market_obs_id,
-        allocation_summary,
-        account_value,
-        sox_obs_id,
-        semiconductor_risk_off,
-        narrator=market_narrator,
-        narration_log=narration_log,
+        inputs.market_condition, index.market_obs_id, inputs.allocation_summary, inputs.account_value,
+        index.sox_obs_id, inputs.semiconductor_risk_off, narrator=market_narrator, narration_log=narration_log,
     )
-    inferences, inf_id_by_code = build_inferences(
-        relevant_codes,
-        stock_details,
-        signal_analysis,
-        market_obs_id,
-        obs_id_by_code,
-        facts_by_code,
-        sox_obs_id,
-        allocation_plan,
-        market_data,
-        account_value,
-        layer3_entries,
-        layer3_obs_id_by_code,
-        semiconductor_risk_off,
-        {c["code"] for c in final_state.get("candidate_pool", []) if c.get("sector") == settings.SEMICONDUCTOR_SECTOR_NAME},
-        narrator=narrator,
-        narration_log=narration_log,
-    )
-    save_narration_log(date, narration_log)
+    inferences, inf_id_by_code = build_inferences(inputs, index, narrator=narrator, narration_log=narration_log)
+    save_narration_log(inputs.date, narration_log)
     decisions, no_trade_decisions, decision_id_by_code = build_decisions_and_no_trade(
-        relevant_codes, allocation_plan, inf_id_by_code, market_data, account_value
+        inputs.relevant_codes, inputs.allocation_plan, inf_id_by_code, inputs.market_data, inputs.account_value
     )
     orders = build_orders(
-        relevant_codes,
-        allocation_plan,
-        market_data,
-        account_value,
-        decision_id_by_code,
+        inputs.relevant_codes, inputs.allocation_plan, inputs.market_data, inputs.account_value, decision_id_by_code,
         {decision["decision_id"]: decision["target_weight"] for decision in decisions},
     )
-    agent_metadata = build_agent_metadata(run_started_at, now_taipei_iso())
-
     return {
         "schema_version": settings.DPLAN_SCHEMA_VERSION,
         "doc_type": "D-Plan",
         "team_id": team_id,
-        "trade_date": date,
+        "trade_date": inputs.date,
         "sources": sources,
-        "observations": observations,
+        "observations": index.observations,
         "market_view": market_view,
         "inferences": inferences,
         "decisions": decisions,
         "no_trade_decisions": no_trade_decisions,
         "orders": orders,
-        "agent_metadata": agent_metadata,
+        "agent_metadata": build_agent_metadata(run_started_at, now_taipei_iso()),
     }
-
 
 
 def write_dplan(dplan: dict) -> Path:

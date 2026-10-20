@@ -28,20 +28,16 @@ def classify_decision_action(current_holding: int, target_shares: int) -> str | 
     return None
 
 
-
 DECLARED_WEIGHT_DECIMALS = 8
-
 # 宣告權重取目標張數區間的哪個位置：中點（+半張）給主辦方重算留最大緩衝；中點超過單股
 # 上限時退到區間下緣附近（+0.01 張），避免宣告值看起來超限
 DECLARED_WEIGHT_LOT_OFFSETS = (0.5, 0.01)
-
 
 
 def official_target_shares(target_weight: float, nav: float, close: float) -> int:
     """指南 §⑥ 官方推導：floor(target_weight × 前日淨值 ÷ 前日收盤價 ÷ 1000) × 1000。"""
 
     return math.floor(target_weight * nav / close / settings.SHARES_PER_LOT) * settings.SHARES_PER_LOT
-
 
 
 def declare_target_weight(code: str, target_shares: int, nav: float, close: float) -> float:
@@ -71,6 +67,24 @@ def declare_target_weight(code: str, target_shares: int, nav: float, close: floa
     raise ValueError(f"{code}: 找不到能用官方公式還原 {target_shares} 股的權重（淨值 {nav}、收盤價 {close}）")
 
 
+def _no_trade_entry(code: str, item: dict, inf_id: str) -> dict:
+    return {
+        "ticker": code,
+        "reason_refs": [inf_id],
+        "reason": _truncate(item.get("reasoning", "配置比例與目前持股一致，維持不動"), SHORT_TEXT_MAX_LENGTH),
+    }
+
+
+def _decision_entry(decision_id: str, code: str, action: str, inf_id: str, target_weight: float) -> dict:
+    return {
+        "decision_id": decision_id,
+        "ticker": code,
+        "action": action,
+        "target_weight": target_weight,
+        "inference_refs": [inf_id],
+        "risk_check": f"{target_weight:.2%} <= {limit_for(code):.0%} 上限",
+    }
+
 
 def build_decisions_and_no_trade(
     relevant_codes: list[str],
@@ -88,45 +102,17 @@ def build_decisions_and_no_trade(
     decisions: list[dict] = []
     no_trade_decisions: list[dict] = []
     decision_id_by_code: dict[str, str] = {}
-    decision_counter = 1
-
     for code in relevant_codes:
         item = allocation_plan[code]
-        current_holding = item["current_holding"]
-        target_shares = item["target_shares"]
-        action = classify_decision_action(current_holding, target_shares)
-        inf_id = inf_id_by_code[code]
-
+        action = classify_decision_action(item["current_holding"], item["target_shares"])
         if action is None:
-            no_trade_decisions.append(
-                {
-                    "ticker": code,
-                    "reason_refs": [inf_id],
-                    "reason": _truncate(item.get("reasoning", "配置比例與目前持股一致，維持不動"), SHORT_TEXT_MAX_LENGTH),
-                }
-            )
+            no_trade_decisions.append(_no_trade_entry(code, item, inf_id_by_code[code]))
             continue
-
-        decision_id = f"D{decision_counter}"
-        decision_counter += 1
-        limit = limit_for(code)
-        target_weight = declare_target_weight(
-            code, target_shares, account_value, market_data[code]["order_sizing_close"]
-        )
-        decisions.append(
-            {
-                "decision_id": decision_id,
-                "ticker": code,
-                "action": action,
-                "target_weight": target_weight,
-                "inference_refs": [inf_id],
-                "risk_check": f"{target_weight:.2%} <= {limit:.0%} 上限",
-            }
-        )
+        decision_id = f"D{len(decisions) + 1}"
+        target_weight = declare_target_weight(code, item["target_shares"], account_value, market_data[code]["order_sizing_close"])
+        decisions.append(_decision_entry(decision_id, code, action, inf_id_by_code[code], target_weight))
         decision_id_by_code[code] = decision_id
-
     return decisions, no_trade_decisions, decision_id_by_code
-
 
 
 def build_orders(

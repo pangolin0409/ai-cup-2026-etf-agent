@@ -7,13 +7,14 @@ D-Plan 的事實層：sources（資料出處）與 observations（觀察）。
 """
 
 import json
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
 from config import settings
 from utils import tpex_data, twse_data
 from utils.active_etf import calculate_crowdedness
-from utils.dplan.common import TAIPEI_TZ, _iso_at_taipei, _to_iso, _truncate, now_taipei_iso
+from utils.dplan.common import TAIPEI_TZ, DPlanInputs, _iso_at_taipei, _to_iso, _truncate, now_taipei_iso
 from utils.market_data import ORDER_SIZING_SOURCE_TPEX, ORDER_SIZING_SOURCE_TWSE
 
 
@@ -25,7 +26,6 @@ def _file_mtime_iso(path: Path) -> str:
     return _to_iso(mtime)
 
 
-
 def _read_active_etf_as_of_date() -> str:
     try:
         with open(settings.ACTIVE_ETF_HOLDINGS_PATH, encoding="utf-8") as f:
@@ -34,31 +34,22 @@ def _read_active_etf_as_of_date() -> str:
         return ""
 
 
-
 # 前日收盤價的出處 → source_id；查不到交易所數字時退回 yfinance（S2）
 SOURCE_ID_BY_PRICE_SOURCE = {ORDER_SIZING_SOURCE_TWSE: "S1", ORDER_SIZING_SOURCE_TPEX: "S5"}
-
 YFINANCE_SOURCE_ID = "S2"
-
 ACTIVE_ETF_SOURCE_ID = "S3"
-
 LAYER2_SOURCE_ID = "S4"
-
 SOX_SOURCE_ID = "S6"
-
 SOX_QUOTE_URL = "https://finance.yahoo.com/quote/%5ESOX"
 
 # 美股收盤（美東 16:00）換算台北時間是隔天清晨 04:00（夏令）或 05:00（冬令），取較晚的時點
 US_CLOSE_IN_TAIPEI_NEXT_DAY = "05:00:00"
-
 LAYER2_CODE_PATH = "stock_selection/layer2_filter.py"
-
 
 
 def _us_close_in_taipei_iso(us_trade_date: str) -> str:
     next_day = (datetime.strptime(us_trade_date, "%Y-%m-%d") + timedelta(days=1)).strftime("%Y-%m-%d")
     return _iso_at_taipei(next_day, US_CLOSE_IN_TAIPEI_NEXT_DAY)
-
 
 
 def _append_layer3_sources(sources: list[dict], layer3_entries: dict[str, dict]) -> dict[str, str]:
@@ -99,6 +90,18 @@ def _append_layer3_sources(sources: list[dict], layer3_entries: dict[str, dict])
     return source_ids
 
 
+def _fetched_source(source_id: str, authority: str, name: str, url: str, content_as_of: str) -> dict:
+    """本次執行時抓取的來源；fetched_at 是組 D-Plan 的當下。"""
+
+    return {
+        "source_id": source_id,
+        "authority": authority,
+        "name": name,
+        "url": url,
+        "content_as_of": content_as_of,
+        "fetched_at": now_taipei_iso(),
+    }
+
 
 def build_sources(date: str, price_basis_date: str, sox_as_of_date: str | None) -> list[dict]:
     """列出這次 pipeline 實際用到的資料源，S1~S6 順序固定，對應到後面
@@ -108,73 +111,35 @@ def build_sources(date: str, price_basis_date: str, sox_as_of_date: str | None) 
     S1/S2/S5 的 content_as_of 都是這天收盤——T 開盤前寫 D-Plan 時，資料
     描述的是 T-1，不是 T。
 
-    【2026-10-12】S3 改填 vendor：Fundmeow 是彙整網站不是投信本身，指南
-    「看內容性質」的原則下，數字資料表屬 vendor。原本的 S4（舊方案A 的
-    historical_return.json 回測報酬）已經不參與配置，移除；S4 改成 Layer2
-    多因子評分——observation 的主要佐證數字（layer2_score_pct）原本沒有
-    對應來源。
+    S3 填 vendor：Fundmeow 是彙整網站不是投信本身，指南「看內容性質」，數字資料表屬 vendor。
+    S4 是 Layer2 多因子評分，observation 的主要佐證數字（layer2_score_pct）出自這裡。
     """
 
-    etf_as_of_date = _read_active_etf_as_of_date() or date
-
+    price_close_as_of = _iso_at_taipei(price_basis_date)
+    etf_as_of = _iso_at_taipei(_read_active_etf_as_of_date() or date, "00:00:00")
+    layer2_name = (
+        "內部 Layer2 多因子評分（自產資料：以 TWSE/TPEx 月營收、三大法人買賣超與 yfinance 價量，"
+        f"依 {LAYER2_CODE_PATH} 計算動能／法人籌碼／營收加速度，輸出 stock_selection/output/layer2_candidates.csv）"
+    )
     sources = [
-        {
-            "source_id": "S1",
-            "authority": "twse",
-            "name": "TWSE 每日收盤行情（上市個股前日收盤價，委託股數公式用）",
-            "url": twse_data.TWSE_DAILY_CLOSE_ALL_URL,
-            "content_as_of": _iso_at_taipei(price_basis_date),
-            "fetched_at": now_taipei_iso(),
-        },
-        {
-            "source_id": "S2",
-            "authority": "vendor",
-            "name": "Yahoo Finance 個股與大盤代理（0050）歷史 OHLC，供均線/KD/布林通道使用",
-            "url": "https://finance.yahoo.com",
-            "content_as_of": _iso_at_taipei(price_basis_date),
-            "fetched_at": now_taipei_iso(),
-        },
-        {
-            "source_id": ACTIVE_ETF_SOURCE_ID,
-            "authority": "vendor",
-            "name": "主動型 ETF 前 N 大持股權重（Fundmeow 彙整之公開資料，每日由 update_active_etf_holdings.py 抓取）",
-            "url": settings.ACTIVE_ETF_HOLDINGS_SOURCE_URL,
-            "content_as_of": _iso_at_taipei(etf_as_of_date, "00:00:00"),
-            "fetched_at": now_taipei_iso(),
-        },
-        {
-            "source_id": LAYER2_SOURCE_ID,
-            "authority": "other",
-            "name": (
-                "內部 Layer2 多因子評分（自產資料：以 TWSE/TPEx 月營收、三大法人買賣超與 yfinance 價量，"
-                f"依 {LAYER2_CODE_PATH} 計算動能／法人籌碼／營收加速度，輸出 stock_selection/output/layer2_candidates.csv）"
-            ),
-            "url": f"{settings.PROJECT_REPO_BLOB_URL}/{LAYER2_CODE_PATH}",
-            "content_as_of": _file_mtime_iso(settings.LAYER2_CANDIDATES_PATH),
-            "fetched_at": now_taipei_iso(),
-        },
-        {
-            "source_id": "S5",
-            "authority": "tpex",
-            "name": "TPEx 上櫃股票每日收盤行情（上櫃個股前日收盤價，委託股數公式用）",
-            "url": tpex_data.TPEX_DAILY_CLOSE_QUOTES_URL,
-            "content_as_of": _iso_at_taipei(price_basis_date),
-            "fetched_at": now_taipei_iso(),
-        },
+        _fetched_source("S1", "twse", "TWSE 每日收盤行情（上市個股前日收盤價，委託股數公式用）",
+                        twse_data.TWSE_DAILY_CLOSE_ALL_URL, price_close_as_of),
+        _fetched_source(YFINANCE_SOURCE_ID, "vendor", "Yahoo Finance 個股與大盤代理（0050）歷史 OHLC，供均線/KD/布林通道使用",
+                        "https://finance.yahoo.com", price_close_as_of),
+        _fetched_source(ACTIVE_ETF_SOURCE_ID, "vendor",
+                        "主動型 ETF 前 N 大持股權重（Fundmeow 彙整之公開資料，每日由 update_active_etf_holdings.py 抓取）",
+                        settings.ACTIVE_ETF_HOLDINGS_SOURCE_URL, etf_as_of),
+        _fetched_source(LAYER2_SOURCE_ID, "other", layer2_name, f"{settings.PROJECT_REPO_BLOB_URL}/{LAYER2_CODE_PATH}",
+                        _file_mtime_iso(settings.LAYER2_CANDIDATES_PATH)),
+        _fetched_source("S5", "tpex", "TPEx 上櫃股票每日收盤行情（上櫃個股前日收盤價，委託股數公式用）",
+                        tpex_data.TPEX_DAILY_CLOSE_QUOTES_URL, price_close_as_of),
     ]
     if sox_as_of_date:
         sources.append(
-            {
-                "source_id": SOX_SOURCE_ID,
-                "authority": "vendor",
-                "name": "Yahoo Finance 費城半導體指數（^SOX）日收盤，供半導體 risk-off 防禦訊號使用",
-                "url": SOX_QUOTE_URL,
-                "content_as_of": _us_close_in_taipei_iso(sox_as_of_date),
-                "fetched_at": now_taipei_iso(),
-            }
+            _fetched_source(SOX_SOURCE_ID, "vendor", "Yahoo Finance 費城半導體指數（^SOX）日收盤，供半導體 risk-off 防禦訊號使用",
+                            SOX_QUOTE_URL, _us_close_in_taipei_iso(sox_as_of_date))
         )
     return sources
-
 
 
 def _numeric_values(raw_values: dict) -> dict:
@@ -187,7 +152,6 @@ def _numeric_values(raw_values: dict) -> dict:
         for key, value in raw_values.items()
         if isinstance(value, (int, float)) and not isinstance(value, bool)
     }
-
 
 
 def _build_market_observation(obs_id: str, market_condition: dict) -> dict:
@@ -213,7 +177,6 @@ def _build_market_observation(obs_id: str, market_condition: dict) -> dict:
         "statement": statement,
         "values": values,
     }
-
 
 
 def _build_sox_observation(obs_id: str, semiconductor_risk_off: dict) -> dict | None:
@@ -244,7 +207,6 @@ def _build_sox_observation(obs_id: str, semiconductor_risk_off: dict) -> dict | 
     }
 
 
-
 def _compute_stock_facts(code: str, indicators: dict, active_etf_holdings: dict, layer2_scores: dict) -> dict:
     """重新算一份可靠的個股事實，不依賴 stock_details 裡的技術面/歷史報酬欄位。
 
@@ -254,13 +216,9 @@ def _compute_stock_facts(code: str, indicators: dict, active_etf_holdings: dict,
     這些原始數字照抄回來（規則版 fallback 才會有完整欄位）。D-Plan 的
     observations 是「事實」，不能因為 LLM 沒抄而變成 None，所以這裡直接用
     market_data / active_etf_holdings / Layer2 分數這些永遠可靠的原始
-    資料源重算，順便重用 agents.selector 裡已經驗證過的公式，不重新發明一次。
+    資料源重算，擁擠度重用 utils/active_etf.py 的公式。
 
-    【2026-09-24】layer2_score_pct 取代 credibility_weighted_return 成為主要
-    佐證數字：後者算的 historical_return 是舊方案A股票池，跟 stock_selection
-    Layer1-3 的新候選股大半不重疊，繼續把它當「事實」放進 observations 會誤導
-    （例如顯示「6年歷史報酬率0.0%」，但這檔股票其實是Layer2高分股，只是剛好
-    不在舊回測池裡）。2026-10-12 起 historical_return 完全不進 D-Plan。
+    主要佐證數字用 layer2_score_pct：它出自 Layer1-3 的候選股評分，跟選股依據一致。
     """
 
     ma20 = indicators.get("MA20")
@@ -275,7 +233,6 @@ def _compute_stock_facts(code: str, indicators: dict, active_etf_holdings: dict,
     }
 
 
-
 def _previous_close_fact(indicators: dict) -> tuple[str, dict, str]:
     """前日收盤價（委託股數公式用）的敘述、數值與出處 source_id。"""
 
@@ -283,7 +240,6 @@ def _previous_close_fact(indicators: dict) -> tuple[str, dict, str]:
     previous_close = indicators.get("order_sizing_close")
     statement = f"，前日（{indicators.get('order_sizing_date')}）收盤價 {previous_close}"
     return statement, {"previous_close": previous_close}, price_source_id
-
 
 
 def _build_stock_observation(obs_id: str, code: str, indicators: dict, has_scoring: bool, facts: dict) -> dict:
@@ -332,9 +288,7 @@ def _build_stock_observation(obs_id: str, code: str, indicators: dict, has_scori
     }
 
 
-
 MAX_EARNINGS_HIGHLIGHTS_IN_OBSERVATION = 2
-
 
 
 def _build_layer3_observation(obs_id: str, code: str, entry: dict, layer3_source_ids: dict[str, str]) -> dict | None:
@@ -364,69 +318,76 @@ def _build_layer3_observation(obs_id: str, code: str, entry: dict, layer3_source
     }
 
 
-
-def build_observations(
-    relevant_codes: list[str],
-    market_condition: dict,
-    market_data: dict,
-    stock_details: dict,
-    active_etf_holdings: dict,
-    layer2_scores: dict,
-    semiconductor_risk_off: dict,
-    layer3_entries: dict[str, dict] | None = None,
-    layer3_source_ids: dict[str, str] | None = None,
-) -> tuple[list[dict], str, str | None, dict[str, str], dict[str, dict], dict[str, str]]:
-    """回傳 (observations, market_obs_id, sox_obs_id, obs_id_by_code, facts_by_code, layer3_obs_id_by_code)。
-
-    layer3_obs_id_by_code：有 Layer3 選股背景（法說會／展望報告）的股票才有，推論引用它。
+@dataclass(frozen=True)
+class ObservationIndex:
+    """observations 與推論要引用的 obs_id。
 
     sox_obs_id：抓不到 ^SOX 資料時是 None（不列這筆，也不列 S6 來源）。
-
-    facts_by_code 會再傳給 build_inferences()，確保 observation 跟 inference
-    講的是同一份重算過的事實，不會兩邊各自對 stock_details 做不一致的假設。
+    facts_by_code：重算過的個股事實，推論也用同一份，兩邊不會各自假設。
+    layer3_obs_id_by_code：有 Layer3 選股背景（法說會／展望報告）的股票才有。
     """
 
-    observations = []
-    counter = 1
+    observations: list[dict]
+    market_obs_id: str
+    sox_obs_id: str | None
+    obs_id_by_code: dict[str, str]
+    facts_by_code: dict[str, dict]
+    layer3_obs_id_by_code: dict[str, str]
 
-    market_obs_id = f"O{counter}"
-    observations.append(_build_market_observation(market_obs_id, market_condition))
-    counter += 1
 
-    sox_obs_id: str | None = None
-    sox_observation = _build_sox_observation(f"O{counter}", semiconductor_risk_off)
-    if sox_observation is not None:
-        sox_obs_id = sox_observation["obs_id"]
-        observations.append(sox_observation)
-        counter += 1
+def _next_obs_id(observations: list[dict]) -> str:
+    return f"O{len(observations) + 1}"
+
+
+def _append_stock_observations(observations: list[dict], inputs: DPlanInputs) -> tuple[dict[str, str], dict[str, dict]]:
+    """每檔股票一筆；只有本週有評分的股票才算 facts。回傳 (obs_id_by_code, facts_by_code)。"""
 
     obs_id_by_code: dict[str, str] = {}
     facts_by_code: dict[str, dict] = {}
-    for code in relevant_codes:
-        indicators = market_data.get(code, {})
-        stock_detail = stock_details.get(code)
+    for code in inputs.relevant_codes:
+        indicators = inputs.market_data.get(code, {})
+        stock_detail = inputs.stock_details.get(code)
         has_scoring = stock_detail is not None and stock_detail.get("signal_strength") != "excluded"
         facts = (
-            _compute_stock_facts(code, indicators, active_etf_holdings, layer2_scores)
+            _compute_stock_facts(code, indicators, inputs.active_etf_holdings, inputs.layer2_scores)
             if has_scoring
             else {}
         )
         facts_by_code[code] = facts
+        obs_id_by_code[code] = _next_obs_id(observations)
+        observations.append(_build_stock_observation(obs_id_by_code[code], code, indicators, has_scoring, facts))
+    return obs_id_by_code, facts_by_code
 
-        obs_id = f"O{counter}"
-        counter += 1
-        observations.append(_build_stock_observation(obs_id, code, indicators, has_scoring, facts))
-        obs_id_by_code[code] = obs_id
 
+def _append_layer3_observations(
+    observations: list[dict], inputs: DPlanInputs, layer3_source_ids: dict[str, str]
+) -> dict[str, str]:
     layer3_obs_id_by_code: dict[str, str] = {}
-    for code in relevant_codes:
-        entry = (layer3_entries or {}).get(code)
+    for code in inputs.relevant_codes:
+        entry = inputs.layer3_entries.get(code)
         layer3_observation = (
-            _build_layer3_observation(f"O{counter}", code, entry, layer3_source_ids or {}) if entry else None
+            _build_layer3_observation(_next_obs_id(observations), code, entry, layer3_source_ids) if entry else None
         )
         if layer3_observation:
             observations.append(layer3_observation)
             layer3_obs_id_by_code[code] = layer3_observation["obs_id"]
-            counter += 1
+    return layer3_obs_id_by_code
 
-    return observations, market_obs_id, sox_obs_id, obs_id_by_code, facts_by_code, layer3_obs_id_by_code
+
+def build_observations(inputs: DPlanInputs, layer3_source_ids: dict[str, str]) -> ObservationIndex:
+    """依序：大盤 → ^SOX（有資料才列）→ 每檔股票 → Layer3 選股背景；obs_id 連續編號。"""
+
+    observations = [_build_market_observation("O1", inputs.market_condition)]
+    sox_observation = _build_sox_observation(_next_obs_id(observations), inputs.semiconductor_risk_off)
+    if sox_observation is not None:
+        observations.append(sox_observation)
+    obs_id_by_code, facts_by_code = _append_stock_observations(observations, inputs)
+    layer3_obs_id_by_code = _append_layer3_observations(observations, inputs, layer3_source_ids)
+    return ObservationIndex(
+        observations=observations,
+        market_obs_id="O1",
+        sox_obs_id=sox_observation["obs_id"] if sox_observation else None,
+        obs_id_by_code=obs_id_by_code,
+        facts_by_code=facts_by_code,
+        layer3_obs_id_by_code=layer3_obs_id_by_code,
+    )
