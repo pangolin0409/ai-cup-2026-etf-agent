@@ -1,84 +1,110 @@
 # 台股主動式 ETF Agent - 開發指南
 
-專案背景（比賽目的、限制、架構、目前問題）見 @CONTEXT.md；架構決定見 `docs/adr/`。
+背景見 @CONTEXT.md；架構決定見 `docs/adr/`。
 
 ## 寫碼規則
 
-寫碼、審 diff、驗收重構前，先讀 `docs/style.md`（命名、公式、註解、尺寸、錯誤處理、log、審查清單）。以下 4 條是硬規則：
+寫碼、審 diff、驗收重構前，先讀 `docs/style.md`。
 
-1. **尺寸**：函數 ≤50 行；模組超過 500 行就提出拆分。
-2. **錯誤與 log**：不吞錯，失敗要留原因；`agents/`、`utils/` 不用 `print`，改寫事件檔（`RunEventLog`）。
-3. **依賴單向**：`utils/` 不 import `agents/`，共用函數往下移。
-4. **註解不寫修正史**：寫為什麼；發現經過放 commit、ADR、issue。
+| 硬規則 | 做法 |
+|---|---|
+| **尺寸** | 函數 ≤50 行；模組超過 500 行就提出拆分 |
+| **錯誤與 log** | 不吞錯，要留原因；`agents/`、`utils/` 不用 `print`，改寫 `RunEventLog` |
+| **依賴單向** | `utils/` 不 import `agents/`；共用函數往下移 |
+| **註解不寫修正史** | 寫為什麼；發現經過放 commit、ADR、issue |
 
-既有程式碼的違規由重構總單處理；只改本次任務碰到的地方，其他不要順手改。
-
----
+- 既有違規由重構總單（#32）處理。
+- 只改本次任務碰到的地方，不要順手改。
 
 ## 測試與驗證
 
 ### 跑測試
-- 一律用 profolio 環境：`/Users/gordonfang/opt/anaconda3/envs/profolio/bin/python3 -m pytest`（`test/` 與 `stock_selection/` 的測試一起跑，約 6 秒）。
-- **不呼叫 Gemini**：Agent 建構子注入 `test/conftest.py` 的 `StubGeminiClient`，強制走規則版／模板路徑——真的呼叫既慢又不穩定，結果也不固定。
-- **不碰真實資料與網路**：會讀寫 `data/` 追蹤檔、連網更新 ETF 持股、寫報告書的地方，一律 stub 掉或寫到 `tmp_path`（曾因相對路徑在 repo 根目錄累積 `fake_report.txt`，#17）。
-- 技術指標用 `make_indicators()`（`test/conftest.py`）組出測試輸入；測試編號沿用 `ALO-01`、`INTG-13` 這類前綴往下編。
+- 指令：`/Users/gordonfang/opt/anaconda3/envs/profolio/bin/python3 -m pytest`
+- 範圍：`test/` 與 `stock_selection/` 一起跑，約 6 秒。
+
+測試不碰外部：
+
+| 不要碰 | 改用 | 為什麼 |
+|---|---|---|
+| Gemini | `test/conftest.py` 的 `StubGeminiClient` | 真呼叫慢、不穩、結果不固定 |
+| `data/` 追蹤檔、網路、報告書 | stub 掉或寫到 `tmp_path` | 曾在 repo 根目錄累積 `fake_report.txt`（#17） |
+
+- 測試輸入用 `make_indicators()`（`test/conftest.py`）組。
+- 測試編號沿用 `ALO-01`、`INTG-13` 這類前綴往下編。
 
 ### 計算公式驗證
-新指標或改公式時，要有「已知輸入 → 手算預期值」的測試：
-```python
-# 例：KD 指標驗證（指標在 utils/market_data.py 的 _calculate_indicators() 計算）
-# 已知輸入：連續 9 天的 High=[100,101,102,...], Low=[90,91,92,...]
-# 手算 RSV、K、D 的預期值，驗證輸出是否一致
-```
+新指標或改公式，要有「已知輸入 → 手算預期值」的測試。
+- 例：KD 指標（`utils/market_data.py` 的 `_calculate_indicators()`）。
+- 給連續 9 天的 High、Low，手算 RSV、K、D，比對輸出。
 
 ### 策略改動的回放驗證
-會改變買賣決策的改動（issue 標 `策略`、`需回測`），上線前要用練習期真實資料回放——由使用者下 `/strategy-replay [N]`（`strategy_replay.py`，比對 `main` 與工作目錄），規則已內建：
-- **用當天實際跑出來的指標**（`logs/daily_log_*.json`），不要重抓 yfinance 重算——重算的數字可能跟正式執行時對不起來。
-- **起點用當天真實的持股狀態**，不要從空手開始——空手起點幾乎測不到停損、超買、趨勢反轉等賣出訊號。
-- **不能用到 T 日以後的資料**（避免偷看未來）。
-- 結果整理成「改前 vs 改後」的表格：交易筆數、來回交易、交易成本、淨值差異，經使用者確認才上線。
+適用：會改買賣決策的改動（issue 標 `策略`、`需回測`）。
+- 上線前，由使用者下 `/strategy-replay [N]`。
+- 它比對 `main` 與工作目錄（`strategy_replay.py`），以下規則已內建：
+
+| 規則 | 為什麼 |
+|---|---|
+| 用當天實際的指標（`logs/daily_log_*.json`），不重抓 yfinance | 重算的數字可能對不上正式執行 |
+| 起點用當天真實持股，不從空手開始 | 空手測不到停損、超買、趨勢反轉 |
+| 不用 T 日以後的資料 | 避免偷看未來 |
+
+- 結果整理成「改前 vs 改後」表：交易筆數、來回交易、交易成本、淨值差異。
+- 經使用者確認才上線。
 
 ### 多日／跨模組測試
-改買賣或配置邏輯，單一函數測試不夠，還要一條「連跑多天」或「跨模組」測試：
-- **同一條件連續成立 N 天**，斷言只觸發一次（或照設計遞減），不會每天重複下單。
-- **串過下游**（Strategist → Allocator → Compliance），檢查不變量；不變量清單見 `docs/adr/` 的不變量 ADR（待建）。
-
----
+改買賣或配置邏輯，還要一條「連跑多天」或「跨模組」測試：
+- **連續 N 天成立**：斷言只觸發一次（或照設計遞減）。
+- **串過下游**（Strategist → Allocator → Compliance）：檢查不變量。
+- 不變量清單：`docs/adr/` 的不變量 ADR（待建）。
 
 ## 未來擴展指南
 
-1. **新技術指標**：在 `utils/market_data.py` 的 `_calculate_indicators()` 計算，週期參數放 `config/settings.py`「技術指標參數」區；買賣規則加在 `agents/strategist.py` 的 `evaluate_*` 純函數。硬停損一律由程式直接下單，不經 LLM。
-2. **新門檻或參數**：放 `config/settings.py` 對應區塊（現金水位、配置、風險評估、合規檢查、交易成本等），註解寫來源——官方規則或公告日期、回放驗證的日期與結果。
-3. **新風險維度／合規規則**：分別加在 `agents/risk_checker.py`、`agents/compliance_checker.py`，只回報分數或違規，不直接改權重；要調整由 Allocator 重算（反饋迴圈見 `docs/architecture.md` §2）。
-4. **交易成本**：費率放 `config/settings.py`「交易成本」區，Allocator 與 Compliance Checker 共用，不在各處寫死。
-5. **D-Plan 說明文字**：數字一律來自程式算好的事實（黑板），LLM 只負責寫說明（`utils/inference_narrator.py`、`utils/market_view_narrator.py`，提示詞在 `prompts/`）；LLM 失敗時要能退回模板，D-Plan 照常通過官方 schema 驗證。
-6. **架構或決策有變動**：同步更新 `docs/architecture.md`、`CONTEXT.md`／`docs/context/`；重大設計決定寫成 ADR（`docs/adr/`）。
+| 要加什麼 | 放哪 | 規則 |
+|---|---|---|
+| 新技術指標 | `utils/market_data.py` 的 `_calculate_indicators()` | 週期參數放 `settings`「技術指標參數」區 |
+| 買賣規則 | `agents/strategist.py` 的 `evaluate_*` 純函數 | 硬停損由程式直接下單，不經 LLM |
+| 新門檻或參數 | `config/settings.py` 對應區塊 | 註解寫來源：官方規則、公告日期，或回放日期與結果 |
+| 風險維度 | `agents/risk_checker.py` | 只回報分數，不改權重；由 Allocator 重算（`docs/architecture.md` §2） |
+| 合規規則 | `agents/compliance_checker.py` | 只回報違規，不改權重；同上 |
+| 交易成本 | `settings`「交易成本」區 | Allocator 與 Compliance 共用，不在各處寫死 |
+| D-Plan 說明文字 | `utils/inference_narrator.py`、`utils/market_view_narrator.py`；提示詞在 `prompts/` | 數字來自程式（黑板），LLM 只寫說明；失敗退回模板，仍要過官方 schema |
 
----
+架構或決策有變動時：
+- 同步 `docs/architecture.md`、`CONTEXT.md`／`docs/context/`。
+- 重大決定寫成 ADR（`docs/adr/`）。
 
 ## 待辦與 Issue 規則
 
-待辦一律記在 GitHub Issues（`gh issue list`），規則見 `docs/issue_rules.md`。重點：
-- 開新 session 先看 issue，一個 session 處理一張；結束前在 issue 留言寫進度。
-- commit 訊息附 issue 編號，例如「冷卻期 (#5)」。
-- 做完附證據（測試、真實資料重跑數字），**由使用者確認才關閉**。
-- 10/27 開賽後只修 `bug`；`策略` 類改動要先回測、經使用者確認才上線。
+規則見 `docs/issue_rules.md`。重點：
 
----
+| 時機 | 要做的事 |
+|---|---|
+| 開 session | 先看 `gh issue list`；一個 session 處理一張 |
+| 結束 session | 在 issue 留言寫進度 |
+| commit | 訊息附編號，例：「冷卻期 (#5)」 |
+| 做完 | 附證據（測試、真實資料重跑數字）；**使用者確認才關閉** |
+| 10/27 開賽後 | 只修 `bug`；`策略` 類要先回測、經使用者確認才上線 |
 
 ## 工作原則
 
-- 提案或解釋量化規則（選股、配置、合規門檻）時，**先用專案真實資料或真的跑一次流程，把算出來的數字整理成表格給使用者看**，不要只靠推理說「應該會怎樣」。
-- Why：使用者只採信實際算出來的數字；Active Share 公式第一版沒實測就交出，覆核才發現用錯公式。
-- **改買賣／配置前，先想兩件事**：
-  - **連續天數**：條件連續多天成立時，每天從零重算會被當成新事件重複觸發。
-  - **上下游**：Selector → Strategist → Allocator → Risk → Compliance → Meta → D-Plan／`settle.py`，誰也讀或改同一部位？
-- Why：2026-09～10 同類 bug 修了 6 次，每次只修症狀所在模組。例：死叉每天砍 50%（10/06，3 檔少賺約 3,343 萬）；停損 -5% 每天重複砍，2303 10/07–10/12 連砍三次剩 1/8（#25）。記憶散在 6 處、上下游不互讀，修完 Strategist 後來回交易全來自 Allocator。
-- **同類錯誤第二次出現，就停手找共同結構**：別再逐一修改，先問這些錯是不是同一個結構造成的。
-- **找到共同結構後，邀使用者一起設計統一框架**：說明共同特徵，提出 1–2 個框架選項與取捨，由使用者決定方向。
-- **框架優先於散落的修補**：把處理集中在一個地方，例外才寫死，不要在各處各自 hardcode。
+**1. 用真實數字說話**
+- 提案或解釋量化規則前，先用真實資料跑一次。
+- 把算出來的數字整理成表格，不要只靠推理。
+- Why：Active Share 公式第一版沒實測，覆核才發現用錯。
 
----
+**2. 改買賣／配置前，先想兩件事**
+
+| 檢查 | 要問的問題 |
+|---|---|
+| **連續天數** | 條件連續多天成立，每天重算會不會重複觸發？ |
+| **上下游** | Selector → Strategist → Allocator → Risk → Compliance → Meta → D-Plan／`settle.py`，誰也讀或改同一部位？ |
+
+- Why：同類 bug 修了 6 次，每次只修症狀所在模組（#25、#26）。
+
+**3. 同類錯誤第二次出現，就停手**
+- 先找共同結構，別再逐一修改。
+- 找到後，提出 1–2 個框架選項與取捨，由使用者決定。
+- 框架優先：處理集中在一處，例外才寫死。
 
 ## 回報法度（對話回覆、GitHub issue／留言一律適用）
 
