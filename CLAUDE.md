@@ -1,116 +1,17 @@
-# 台股主動式 ETF Agent - 開發風格指南
+# 台股主動式 ETF Agent - 開發指南
 
 專案背景（比賽目的、限制、架構、目前問題）見 @CONTEXT.md；架構決定見 `docs/adr/`。
 
-## 核心原則
+## 寫碼規則
 
-### 1. Clean Code
-- **函數職責單一**：一個函數只做一件事（計算、數據加載、交易邏輯各自分離）
-- **易讀的名稱**：變數和函數名要讓人一眼看懂意圖，不要縮寫（`buy_price` 不 `bp`）
-- **無副作用**：純函數優於有狀態的函數
-- **短函數優於長函數**：超過 50 行就考慮拆分
+寫碼、審 diff、驗收重構前，先讀 `docs/style.md`（命名、公式、註解、尺寸、錯誤處理、log、審查清單）。以下 4 條是硬規則：
 
-### 2. 計算公式 - 人類可讀
-計算邏輯應該**直白映射到數學公式**，讓非程序員也能驗證：
+1. **尺寸**：函數 ≤50 行；模組超過 500 行就提出拆分。
+2. **錯誤與 log**：不吞錯，失敗要留原因；`agents/`、`utils/` 不用 `print`，改寫事件檔（`RunEventLog`）。
+3. **依賴單向**：`utils/` 不 import `agents/`，共用函數往下移。
+4. **註解不寫修正史**：寫為什麼；發現經過放 commit、ADR、issue。
 
-```python
-# ❌ 難讀
-k = sum([max(c[i]-min(l[i:i+9]), 0) / (max(h[i:i+9])-min(l[i:i+9])) * 100 for i in range(len(c))])
-
-# ✅ 易讀
-lowest_low = low_series.rolling(window=9).min()
-highest_high = high_series.rolling(window=9).max()
-rsv = 100 * (close - lowest_low) / (highest_high - lowest_low)
-k_line = rsv.ewm(com=2).mean()
-```
-
-**規則**：
-1. 每個中間步驟都用有意義的變數名
-2. 註解說明數學含義（如「RSV = 相對強度值」）
-3. 避免深度嵌套的表達式
-
-### 3. 模組化設計
-
-架構與各模組職責見 `docs/architecture.md`。
-
----
-
-## 代碼風格規則
-
-### 1. 變數命名
-```python
-# ✅ 好
-close_price = df['Close']
-ma_short = close.rolling(20).mean()
-kd_upper_bound = df['K'].quantile(0.9)
-buy_price_history = {}
-
-# ❌ 避免
-cp = df['Close']
-sma = close.rolling(20).mean()
-upper = df['K'].quantile(0.9)
-bph = {}
-```
-
-### 2. 計算步驟分解
-```python
-# ✅ 易讀
-lowest_low_9d = low_series.rolling(window=9).min()
-highest_high_9d = high_series.rolling(window=9).max()
-raw_stochastic = 100 * (close - lowest_low_9d) / (highest_high_9d - lowest_low_9d)
-k_line = raw_stochastic.ewm(com=2).mean()
-
-# ❌ 難讀
-rsv = 100 * (c - l.rolling(9).min()) / (h.rolling(9).max() - l.rolling(9).min())
-K = rsv.ewm(2).mean()
-```
-
-### 3. 函數簽名要清楚
-```python
-# ✅ 清楚的輸入輸出
-def analyze_stock(df: pd.DataFrame, ma_short: int = 20, ma_long: int = 60) -> pd.Series:
-    """
-    計算股票的交易信號。
-    
-    Args:
-        df: K 線 DataFrame（必須包含 Open, High, Low, Close, Volume）
-        ma_short: 短期均線天數（預設 20 日）
-        ma_long: 長期均線天數（預設 60 日）
-    
-    Returns:
-        action Series（每日的交易信號：'buy', 'sell', 'hold'）
-    """
-
-# ❌ 含糊不清
-def calc(d, ms=20, ml=60):
-    pass
-```
-
-### 4. 註解只說 Why，不說 What
-```python
-# ❌ 廢話
-x = df['Close'].rolling(20).mean()  # 計算 20 天均線
-
-# ✅ 有用
-ma_short = df['Close'].rolling(20).mean()  # 20 日快速均線作為近期動能判斷
-
-# ⭐ 更好：名稱本身就說明 What，註解補充 Why
-ma_short = df['Close'].rolling(20).mean()  # 20 日快速均線反應短期動量，用於入場確認
-```
-
-### 5. 魔法數字要命名
-```python
-# ❌ 魔法數字
-kd_upper = series.quantile(0.9)
-if len(series) > 30:
-
-# ✅ 有名稱的常數
-OVERBOUGHT_PERCENTILE = 0.9
-MIN_HISTORY_DAYS = 30
-
-kd_upper = series.quantile(OVERBOUGHT_PERCENTILE)
-if len(series) > MIN_HISTORY_DAYS:
-```
+既有程式碼的違規由重構總單處理；只改本次任務碰到的地方，其他不要順手改。
 
 ---
 
@@ -152,30 +53,6 @@ if len(series) > MIN_HISTORY_DAYS:
 4. **交易成本**：費率放 `config/settings.py`「交易成本」區，Allocator 與 Compliance Checker 共用，不在各處寫死。
 5. **D-Plan 說明文字**：數字一律來自程式算好的事實（黑板），LLM 只負責寫說明（`utils/inference_narrator.py`、`utils/market_view_narrator.py`，提示詞在 `prompts/`）；LLM 失敗時要能退回模板，D-Plan 照常通過官方 schema 驗證。
 6. **架構或決策有變動**：同步更新 `docs/architecture.md`、`CONTEXT.md`／`docs/context/`；重大設計決定寫成 ADR（`docs/adr/`）。
-
----
-
-## 代碼審查清單
-
-在改動程式碼前，檢查：
-- [ ] 函數名清楚表達意圖？
-- [ ] 變數名避免縮寫？
-- [ ] 計算步驟可逐行驗證？
-- [ ] 有多層嵌套的條件邏輯嗎？（應拆分成子函數）
-- [ ] 魔法數字都有命名常數？
-- [ ] 新增函數有 type hints？
-- [ ] 複雜計算有中文註解說明 Why？
-- [ ] 條件會不會**連續多天成立**？每天重算會重複觸發嗎？狀態存在哪、怎麼跨天？
-- [ ] 上下游誰會讀或改同一個部位／狀態？它們的假設會破嗎？
-- [ ] 改買賣／配置時，有「連跑多天」或「跨模組」測試檢查不變量？
-
----
-
-## 參考資料
-
-- Clean Code: Robert C. Martin
-- Pandas 最佳實踐：官方文檔
-- 本專案的技術指標邏輯應該能讓量化分析師看懂
 
 ---
 
