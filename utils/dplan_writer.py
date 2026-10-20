@@ -33,15 +33,14 @@ from typing import Callable
 
 from jsonschema import Draft202012Validator
 
-from agents.allocator.rules import load_layer2_scores
-from agents.compliance_checker import check_cash_ratio, check_single_stock_limit, check_stock_count
-from agents.selector import calculate_crowdedness
 from config import settings
 from utils import tpex_data, twse_data
+from utils.active_etf import calculate_crowdedness
+from utils.compliance_rules import check_cash_ratio, check_single_stock_limit, check_stock_count
+from utils.selection_outputs import load_layer2_scores, load_plain_summaries
 from utils.market_data import ORDER_SIZING_SOURCE_TPEX, ORDER_SIZING_SOURCE_TWSE
 from utils.holdings_reconciliation import fetch_official_holdings
 from utils.official_universe import load_official_stock_universe
-from stock_selection.layer3_plain_summary import load_plain_summaries
 from utils.gemini_client import GeminiClient
 from utils.inference_narrator import ACTION_LABELS, KEEP, SELL_TYPE_LABELS, build_blackboard, compose_logic, find_action_contradictions, narrate_inferences
 from utils.market_view_narrator import build_market_blackboard, fallback_market_text, narrate_market_view

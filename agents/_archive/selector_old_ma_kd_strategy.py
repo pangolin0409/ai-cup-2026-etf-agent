@@ -28,11 +28,11 @@ import json
 from config import settings
 from agents.base_agent import BaseAgent
 from agents.selector import (
-    calculate_crowdedness,
     calculate_credibility_weighted_return,
     calculate_selection_score,
     is_excluded_by_avoidance_rules,
 )
+from utils.active_etf import calculate_crowdedness
 from utils.gemini_client import GeminiClient
 from utils.prompt_loader import load_prompt_text
 from utils.state_manager import PipelineState

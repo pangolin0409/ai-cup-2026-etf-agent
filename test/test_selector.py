@@ -12,12 +12,12 @@ import json
 from conftest import make_indicators
 
 from config import settings
+from utils.active_etf import calculate_crowdedness
 from agents.selector import (
     SelectorAgent,
     apply_daily_avoidance_check,
     apply_semiconductor_risk_off_swap,
     backfill_from_stage2_ranking,
-    calculate_crowdedness,
     calculate_credibility_weighted_return,
     is_excluded_by_avoidance_rules,
     load_layer3_final_selection,

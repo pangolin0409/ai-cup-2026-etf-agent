@@ -28,9 +28,9 @@ from agents.allocator.rules import (
     calculate_base_allocation,
     calculate_layer2_score_weight,
     enforce_allocation_caps,
-    load_layer2_scores,
 )
 from agents.allocator.snapshot import BUY, HOLD, SELL, PortfolioSnapshot
+from utils.selection_outputs import load_layer2_scores
 
 
 # ALO-01: 基礎配置依報酬率高低分配資金

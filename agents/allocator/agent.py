@@ -15,11 +15,11 @@ from agents.allocator.rules import (
     apply_semiconductor_risk_off_adjustment,
     build_signal_allocation,
     enforce_allocation_caps,
-    load_layer2_scores,
 )
 from agents.allocator.snapshot import PortfolioSnapshot
 from agents.allocator.trace import AllocationTrace
 from agents.base_agent import BaseAgent
+from utils.selection_outputs import load_layer2_scores
 from utils.state_manager import PipelineState
 
 

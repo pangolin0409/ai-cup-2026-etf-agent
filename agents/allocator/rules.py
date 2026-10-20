@@ -7,8 +7,6 @@
 不變量：SELL 一律以目前持股為基準減碼；HOLD 不加碼；投資比例不超過 TARGET_INVESTMENT_RATIO。
 """
 
-import csv
-
 from config import settings
 from agents.allocator.distribution import fill_pool_largest_first, fill_pool_pro_rata, fill_rooms_pro_rata
 from agents.allocator.snapshot import BUY, HOLD, SELL, PortfolioSnapshot
@@ -17,21 +15,6 @@ from utils.single_stock_overage import limit_for
 
 
 MAX_DAILY_ALLOCATION_SHIFT_PCT = 0.05  # 非 SELL 股票單日配置變動上限（見 apply_daily_allocation_shift_cap）
-
-
-def load_layer2_scores() -> dict[str, float]:
-    """讀 stock_selection 算好的 Layer2 score_pct（0-100），當基礎配置的權重來源。
-
-    進 Selector 候選名單的股票一定有 Layer2 分數（ADR-0002）。找不到檔案代表選股還沒跑過，
-    回傳空 dict，讓 calculate_base_allocation() 退回均分。
-    """
-
-    if not settings.LAYER2_CANDIDATES_PATH.exists():
-        return {}
-    # encoding="utf-8-sig"：這份CSV開頭有UTF-8 BOM，見 stock_selection/run_layer3.py 的說明。
-    with open(settings.LAYER2_CANDIDATES_PATH, newline="", encoding="utf-8-sig") as f:
-        rows = list(csv.DictReader(f))
-    return {row["code"]: float(row["score_pct"]) for row in rows}
 
 
 def calculate_layer2_score_weight(code: str, layer2_scores: dict) -> float:

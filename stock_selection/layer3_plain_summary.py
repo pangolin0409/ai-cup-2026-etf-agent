@@ -156,13 +156,6 @@ def save_plain_summaries(summaries: dict[str, dict], path: Path = None) -> Path:
     return path
 
 
-def load_plain_summaries(path: Path = None) -> dict[str, dict]:
-    """沒有檔案（還沒跑過改寫）回傳空字典，D-Plan 就不寫選股背景，不會出錯。"""
-
-    path = path or settings.LAYER3_PLAIN_SUMMARY_PATH
-    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(description="把 Layer3 Stage1 研判改寫成白話（D-Plan 選股背景用）")
     parser.add_argument("--stage1", default=str(settings.LAYER3_STAGE1_RESULT_PATH), help="Layer3 Stage1 結果檔")
