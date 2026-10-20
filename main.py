@@ -18,7 +18,9 @@ from config import settings
 from orchestrator import build_orchestrator
 from utils.active_share_streak import check_active_share_streak_progress, update_active_share_streak
 from utils.holdings_reconciliation import fetch_official_holdings
-from utils.dplan_writer import DPlanValidationError, build_dplan, now_taipei_iso, validate_dplan, write_dplan
+from utils.dplan.builder import build_dplan, write_dplan
+from utils.dplan.common import DPlanValidationError, now_taipei_iso
+from utils.dplan.validation import validate_dplan
 from utils.logger import PipelineLogger, RunEventLog
 from utils.macro_risk_signals import evaluate_semiconductor_risk_off
 from utils.market_data import MarketDataLoader

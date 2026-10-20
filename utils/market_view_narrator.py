@@ -1,6 +1,6 @@
 """D-Plan 大盤研判（market_view）的事實黑板與 LLM 撰寫（2026-10-14）
 
-regime／stance／posture／現金區間全部由程式決定（dplan_writer.build_market_view），這裡只負責
+regime／stance／posture／現金區間全部由程式決定（utils/dplan/reasoning.py build_market_view），這裡只負責
 logic 與 counter_evidence 兩段文字：黑板 → LLM 寫手 → 規則檢查 → LLM 審查員 → 帶原因重寫
 （流程見 utils/narration_review.py）；都不過就用 fallback_market_text() 的模板。
 

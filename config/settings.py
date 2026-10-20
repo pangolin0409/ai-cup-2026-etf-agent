@@ -430,10 +430,10 @@ INFERENCE_NARRATOR_MAX_WORKERS = 6  # 各檔平行撰寫的執行緒數；太多
 
 
 # ---------------------------------------------------------------------------
-# D-Plan 每日繳交（utils/dplan_writer.py，見 official_doc/D-Plan_撰寫指南_v4.3.md）
+# D-Plan 每日繳交（utils/dplan/，見 official_doc/D-Plan_撰寫指南_v4.3.md）
 # ---------------------------------------------------------------------------
 # 隊伍代號由主辦方配發，照抄，不自行改動。跟 GOOGLE_API_KEY 一樣放 .env，
-# 不寫死在程式碼裡；沒設定就是空字串，dplan_writer.py 會直接拒絕產出檔案，
+# 不寫死在程式碼裡；沒設定就是空字串，utils/dplan/builder.py 會直接拒絕產出檔案，
 # 不會生出一份 team_id 是空字串的 D-Plan。
 TEAM_ID = os.getenv("TEAM_ID", "")
 

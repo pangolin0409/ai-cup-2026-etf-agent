@@ -138,7 +138,7 @@ sequenceDiagram
     participant MR as macro_risk_signals
     participant G as Orchestrator（LangGraph）
     participant A as Agents
-    participant D as dplan_writer
+    participant D as dplan
     participant S as settlement
     participant T as 跨日追蹤
 
@@ -242,7 +242,7 @@ D-Plan 驗證失敗時仍會留下計畫紀錄（委託為空），結算後持�
 | Risk Checker | `agents/risk_checker.py` | 否 | 5 個風險維度 |
 | Compliance Checker | `agents/compliance_checker.py` | 否 | 7 項競賽規則 |
 | Meta Agent | `agents/meta_agent.py` | 敘述文字才用 | 最終決策、報告書 |
-| D-Plan writer | `utils/dplan_writer.py` | 否 | 組出引用鏈，以官方 schema 驗證 |
+| D-Plan writer | `utils/dplan/`（evidence、reasoning、orders、validation、builder） | 否 | 組出引用鏈，以官方 schema 驗證 |
 | 跨天記憶庫 | `utils/memory_store.py` | 否 | 個股／投組／市場三層記憶；main 存提案、settle 依成交落定（ADR-0012） |
 | 異常事件檔 | `utils/run_events.py`、`utils/logger.py`（`RunEventLog`） | 否 | 把結算、決策流程、D-Plan、跨日追蹤的結果翻成事件，寫進每晚的 jsonl（ADR-0011） |
 
@@ -298,7 +298,7 @@ flowchart TB
     MACRO -->|防禦輪動| ALC
     L2CSV -->|基礎權重| ALC
 
-    subgraph DPLAN["③ dplan_writer.py 組成 D-Plan"]
+    subgraph DPLAN["③ utils/dplan/ 組成 D-Plan"]
         S_SOURCES["sources<br/>所有原始資料的出處"]
         S_OBS["observations<br/>事實：大盤、SOX、每檔指標與前日收盤價、法說會重點"]
         S_MV["market_view<br/>大盤研判＋淨買賣方向、現金區間"]
@@ -367,11 +367,11 @@ flowchart TB
 
 | D-Plan 裡的文字 | 由誰產生 | 是不是 LLM 寫的 | 什麼時候產生 |
 |---|---|---|---|
-| 推論 conclusion（今日加碼…主要原因…） | `dplan_writer`，讀 Allocator 的調整紀錄（`AllocationTrace`） | 否，程式組句（全是事實） | 每天 |
+| 推論 conclusion（今日加碼…主要原因…） | `utils/dplan/reasoning.py`，讀 Allocator 的調整紀錄（`AllocationTrace`） | 否，程式組句（全是事實） | 每天 |
 | 推論 logic（選股背景＋技術面） | `inference_narrator` 依事實黑板撰寫 | 是（規則檢查＋LLM 審查） | 每天 |
 | 推論 counter_evidence（反方訊號與衝突調解） | 同上 | 是（同上） | 每天 |
 | 大盤研判（market_view 的 logic、counter_evidence） | `market_view_narrator` 依大盤黑板撰寫；regime／stance／posture 由程式決定 | 是（規則檢查＋LLM 審查，不過退回模板） | 每天 |
-| observations 的事實 | `dplan_writer`，讀 market_data、Layer2、法說會重點 | 否（法說會重點是 Layer3 從原文擷取） | 每天 |
+| observations 的事實 | `utils/dplan/evidence.py`，讀 market_data、Layer2、法說會重點 | 否（法說會重點是 Layer3 從原文擷取） | 每天 |
 
 推論的 logic / counter_evidence 由 LLM 寫手根據「事實黑板」撰寫：黑板只收結構化事實（今日動作、
 權重、技術指標數值與條件是否成立、Strategist 訊號方向、Layer3 白話總結、擁擠度、SOX），上游的原文

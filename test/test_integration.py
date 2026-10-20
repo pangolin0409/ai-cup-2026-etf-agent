@@ -334,7 +334,9 @@ def test_intg13_market_holiday_and_trading_day_helpers():
 # D-Plan 覆蓋檢查不過（不用估計價格硬補），事件檔報 ERROR 通知人工處理
 def test_intg14_holding_without_market_data_flows_through_to_dplan():
     from agents.allocator import AllocatorAgent
-    from utils.dplan_writer import DPlanValidationError, build_dplan, validate_dplan
+    from utils.dplan.builder import build_dplan
+    from utils.dplan.common import DPlanValidationError
+    from utils.dplan.validation import validate_dplan
     from utils.run_events import ERROR, collect_pipeline_events
 
     account_value = 1_000_000_000.0

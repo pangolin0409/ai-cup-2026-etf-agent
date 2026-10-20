@@ -73,5 +73,5 @@ def test_gem02_timed_out_writer_falls_back_to_template(hanging_server_url, clien
 
     result = narrate_inference(_blackboard(), writer, FakeJudge(["YES"]), max_rewrites=0)
 
-    assert result["narrative"] is None and result["source"] == "fallback"  # dplan_writer 收到 None 就用模板
+    assert result["narrative"] is None and result["source"] == "fallback"  # utils/dplan/ 收到 None 就用模板
     assert "寫手輸出無法使用" in result["failures"][0]  # 逾時原因會寫進 inference_narration 紀錄

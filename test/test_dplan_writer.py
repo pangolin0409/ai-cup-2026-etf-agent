@@ -1,4 +1,4 @@
-"""utils/dplan_writer.py 的測試：D-Plan JSON 產生器（P0 新增，還沒有獨立的
+"""utils/dplan/ 的測試：D-Plan JSON 產生器（P0 新增，還沒有獨立的
 prose 案例書，先直接寫成 pytest，日後要補書再回頭對照）。
 
 重點測三件事：(1) 從 final_state 組出來的 D-Plan 引用鏈是完整、可驗證的，
@@ -11,15 +11,11 @@ import json
 from conftest import make_indicators
 
 from config import settings
-from utils.dplan_writer import (
-    DPlanValidationError,
-    build_dplan,
-    classify_decision_action,
-    determine_net_exposure_intent,
-    validate_dplan,
-    write_dplan,
-    ADD, BUY, SELL_ALL, TRIM,
-)
+from utils.dplan.builder import build_dplan, write_dplan
+from utils.dplan.common import ADD, BUY, SELL_ALL, TRIM, DPlanValidationError
+from utils.dplan.orders import classify_decision_action
+from utils.dplan.reasoning import determine_net_exposure_intent
+from utils.dplan.validation import validate_dplan
 
 
 def _indicators(code, price=100.0):
@@ -331,7 +327,7 @@ def test_dplan11_classify_decision_action_boundaries():
 # 重試用完降級放行），target_cash_pct_range 的上界如果硬夾在 CASH_RATIO_MAX，
 # 會產生「下界 > 上界」的無效區間（2026-09-14 真實跑出 [0.4364, 0.25]）。
 def test_dplan13_cash_range_stays_valid_when_actual_cash_exceeds_ceiling():
-    from utils.dplan_writer import build_market_view
+    from utils.dplan.reasoning import build_market_view
 
     over_ceiling_summary = {"total_buy_cost": 0.0, "total_sell_proceeds": 0.0, "cash_ratio": 0.45}
     market_view = build_market_view(
@@ -370,7 +366,7 @@ def test_dplan12_market_view_basis_refs_points_to_real_observation():
 
 # DPLAN-18: ★ 產出的 D-Plan 要通過主辦方官方 schema v4.3（結構層），版本號填 4.3
 def test_dplan18_output_passes_official_schema():
-    from utils.dplan_writer import check_official_schema
+    from utils.dplan.validation import check_official_schema
 
     state = _final_state()
     dplan = build_dplan(state, "TEAM_TEST", "2026-09-18T08:00:00+08:00")
@@ -419,7 +415,7 @@ def test_dplan21_short_inference_logic_padded_to_minimum_length():
 
 # DPLAN-22: 現金合規但接近上限（24%）時，區間上界加緩衝後不能超過 schema 的 0.25
 def test_dplan22_cash_range_capped_at_ceiling_when_compliant():
-    from utils.dplan_writer import build_market_view
+    from utils.dplan.reasoning import build_market_view
 
     near_ceiling_summary = {"total_buy_cost": 0.0, "total_sell_proceeds": 0.0, "cash_ratio": 0.24}
     market_view = build_market_view(
@@ -509,7 +505,7 @@ def _risk_off_state(active: bool, cumulative_return_pct: float | None = -4.2):
 # DPLAN-26: ★ SOX 納入 market_view 依據；「半導體防禦輪動」是交易原因時，推論要引用 SOX；
 # 大盤判定不是 risk_off 時把方向相反的 SOX 訊號列進 counter_evidence
 def test_dplan26_sox_cited_in_market_view_and_semiconductor_inference():
-    from utils.dplan_writer import check_official_schema
+    from utils.dplan.validation import check_official_schema
 
     state = _risk_off_state(active=True)
     # 1103 出清：Allocator 紀錄顯示防禦輪動把它的權重調降（2026-10-14 起推論依實際原因引用 SOX）
@@ -555,7 +551,7 @@ def test_dplan27_missing_sox_data_omits_source_and_observation():
 def test_dplan28_declared_weight_reproduces_shares_via_official_formula():
     import random
 
-    from utils.dplan_writer import declare_target_weight, official_target_shares
+    from utils.dplan.orders import declare_target_weight, official_target_shares
 
     rng = random.Random(20261013)
     for _ in range(2000):
@@ -569,7 +565,7 @@ def test_dplan28_declared_weight_reproduces_shares_via_official_formula():
 
 # DPLAN-29: 中點（+半張）超過單股 10% 上限時，宣告值退到區間下緣，不讓 D-Plan 看起來超限
 def test_dplan29_declared_weight_stays_within_limit_when_possible():
-    from utils.dplan_writer import declare_target_weight, official_target_shares
+    from utils.dplan.orders import declare_target_weight, official_target_shares
 
     nav, close = 1_000_000_000.0, 9_990.0
     target_shares = 10_000  # 實際 9.99%，中點（10.5 張）10.49% 會超過上限，要退到區間下緣
@@ -597,7 +593,7 @@ def test_dplan30_validator_rejects_order_not_matching_official_formula():
 # DPLAN-31: ★ 10/13 練習實例重現：Strategist 判斷續抱，但半導體防禦輪動讓 1605 被加碼——
 # 原因只挑「讓權重變大」的步驟，不能出現續抱／減碼的理由
 def test_dplan31_drivers_follow_actual_direction():
-    from utils.dplan_writer import explain_decision_drivers
+    from utils.dplan.reasoning import explain_decision_drivers
 
     item = {"adjustments": [
         {"reason": "selection_score", "delta": 0.030},
@@ -613,7 +609,7 @@ def test_dplan31_drivers_follow_actual_direction():
 
 # DPLAN-32: 停損一律排第一並附目前損益；選股目標低於目前持有也列為減碼原因
 def test_dplan32_stop_loss_first_with_pnl():
-    from utils.dplan_writer import explain_decision_drivers
+    from utils.dplan.reasoning import explain_decision_drivers
 
     item = {"adjustments": [{"reason": "selection_score", "delta": 0.02}, {"reason": "signal", "delta": -0.02}]}
     signal = {"action": "SELL", "sell_type": "HARD_STOP_LOSS", "pnl_pct": -0.078}
@@ -625,7 +621,7 @@ def test_dplan32_stop_loss_first_with_pnl():
 
 # DPLAN-33: ★ 整份 D-Plan：每筆決策的推論第一句動作都跟決策一致；不動的持股寫明不動的原因
 def test_dplan33_inference_headline_matches_decision_action():
-    from utils.dplan_writer import ACTION_VERBS
+    from utils.dplan.reasoning import ACTION_VERBS
 
     state = _final_state()
     dplan = build_dplan(state, "TEAM_TEST", "2026-09-18T08:00:00+08:00")
@@ -649,9 +645,9 @@ LAYER3_ENTRY_1101 = {
 
 
 def _dplan_with_layer3(monkeypatch, state):
-    from utils import dplan_writer
+    from utils.dplan import builder
 
-    monkeypatch.setattr(dplan_writer, "load_plain_summaries", lambda: {"1101": LAYER3_ENTRY_1101})
+    monkeypatch.setattr(builder, "load_plain_summaries", lambda: {"1101": LAYER3_ENTRY_1101})
     state["stock_details"]["1101"]["reason"] = "本檔股票之候選風險旗標與候選背書旗標均為「無」，依規則不自創旗標，故旗標陣列皆留空。"
     return build_dplan(state, "TEAM_TEST", "2026-09-18T08:00:00+08:00")
 
@@ -659,7 +655,7 @@ def _dplan_with_layer3(monkeypatch, state):
 # DPLAN-34: ★ Layer3 選股背景改用白話總結並有完整出處：玉山報告（fininst）＋法說會文字稿（media），
 # 編號接在固定來源後面連續不跳號；推論引用法說會事實、風險提醒進反方訊號；Selector 套話不再出現
 def test_dplan34_layer3_background_with_sources(monkeypatch):
-    from utils.dplan_writer import check_official_schema
+    from utils.dplan.validation import check_official_schema
 
     dplan = _dplan_with_layer3(monkeypatch, _final_state())  # 沒有 SOX → 不列 S6
 
@@ -679,9 +675,9 @@ def test_dplan34_layer3_background_with_sources(monkeypatch):
 
 # DPLAN-34b: 法說會風險提醒交給 LLM 寫手（放進事實黑板）；模板版不寫反方訊號
 def test_dplan34b_layer3_risk_note_goes_to_blackboard(monkeypatch):
-    from utils import dplan_writer
+    from utils.dplan import builder
 
-    monkeypatch.setattr(dplan_writer, "load_plain_summaries", lambda: {"1101": LAYER3_ENTRY_1101})
+    monkeypatch.setattr(builder, "load_plain_summaries", lambda: {"1101": LAYER3_ENTRY_1101})
     captured = {}
     dplan = build_dplan(
         _final_state(), "TEAM_TEST", "2026-09-18T08:00:00+08:00",
@@ -701,9 +697,9 @@ def test_dplan35_layer3_sources_follow_sox(monkeypatch):
 
 # DPLAN-36: 沒有 Layer3 白話總結的股票：不寫選股背景，也不搬 Selector 的原文
 def test_dplan36_no_layer3_summary_means_no_background(monkeypatch):
-    from utils import dplan_writer
+    from utils.dplan import builder
 
-    monkeypatch.setattr(dplan_writer, "load_plain_summaries", lambda: {})
+    monkeypatch.setattr(builder, "load_plain_summaries", lambda: {})
     state = _final_state()
     state["stock_details"]["1101"]["reason"] = "查無法說會資料，無法驗證候選旗標。"
     dplan = build_dplan(state, "TEAM_TEST", "2026-09-18T08:00:00+08:00")
@@ -733,7 +729,7 @@ def test_dplan40_every_allocator_adjustment_reason_has_label():
     import re
     from pathlib import Path
 
-    from utils.dplan_writer import ADJUSTMENT_REASON_LABELS, SCORE_TARGET_REASONS
+    from utils.dplan.reasoning import ADJUSTMENT_REASON_LABELS, SCORE_TARGET_REASONS
 
     allocator_dir = Path(__file__).resolve().parent.parent / "agents" / "allocator"
     allocator_source = "\n".join(path.read_text(encoding="utf-8") for path in sorted(allocator_dir.glob("*.py")))

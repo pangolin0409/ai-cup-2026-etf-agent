@@ -5,7 +5,7 @@ v4.3 起主辦方提供資料包（DataPack），holdings[].shares 就是系統�
 trade_date 對應的那份。
 
 查不到資料包（練習模式還沒產生、正式模式還沒匯入）回傳 None，呼叫端
-（utils/dplan_writer.py validate_dplan）退回用自己的帳本當上限。
+（utils/dplan/validation.py validate_dplan）退回用自己的帳本當上限。
 """
 
 from utils.datapack import load_archived_datapack, tradable_shares

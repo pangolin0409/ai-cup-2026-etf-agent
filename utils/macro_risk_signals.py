@@ -45,7 +45,7 @@ def fetch_sox_cumulative_return(as_of_date: str) -> tuple[float | None, str | No
     點的資料不是look-ahead。
 
     回傳 (累積報酬%, 最後一根美股K棒日期)。日期給 D-Plan 的 SOX 來源標
-    content_as_of 用（見 utils/dplan_writer.py）。
+    content_as_of 用（見 utils/dplan/evidence.py）。
 
     抓不到資料（網路問題、yfinance回傳空值）回傳 (None, None)，呼叫端要把None當
     「本次無法判斷，視為沒有觸發」處理，不能讓整條pipeline因為這個外部

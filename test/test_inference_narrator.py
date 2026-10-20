@@ -9,7 +9,9 @@ from conftest import make_indicators
 from test_dplan_writer import _final_state, _inference_for
 
 from config import settings
-from utils.dplan_writer import DPlanValidationError, build_dplan, validate_dplan
+from utils.dplan.builder import build_dplan
+from utils.dplan.common import DPlanValidationError
+from utils.dplan.validation import validate_dplan
 from utils.inference_narrator import (
     KEEP,
     BUY,

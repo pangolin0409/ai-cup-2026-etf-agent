@@ -13,7 +13,7 @@
    不能有內部用語、字數；不過就不必浪費審查員的呼叫。
 5. 第二層 LLM 審查員：比對文字與黑板，只回 YES 或「NO: 原因」。
 6. 任一層不過，把原因當回饋請寫手重寫，最多 INFERENCE_MAX_REWRITES 次；仍不過就回傳
-   None，由 dplan_writer 退回原本的模板文字，確保 D-Plan 一定交得出去。
+   None，由 utils/dplan/reasoning.py 退回原本的模板文字，確保 D-Plan 一定交得出去。
 
 各檔互相獨立，用執行緒平行處理（narrate_inferences）。
 """
