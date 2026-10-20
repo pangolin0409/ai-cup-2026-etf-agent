@@ -9,6 +9,7 @@ from conftest import make_indicators
 
 from config import settings
 from agents.allocator import (
+    PortfolioSnapshot,
     allocate_shares_with_shared_pool,
     apply_semiconductor_risk_off_adjustment,
     calculate_base_allocation,
@@ -151,7 +152,7 @@ def test_alo14_sell_signal_uses_current_holding_value_as_base():
     }
     account_value = 1_000_000.0
 
-    result = apply_signal_adjustment(allocation, signal_analysis, current_holdings, market_data, account_value)
+    result = apply_signal_adjustment(allocation, PortfolioSnapshot(signal_analysis, current_holdings, market_data, account_value))
     # 目前持股價值占比 = 1000*100(order_sizing_close)/1,000,000 = 0.10，賣50% -> 剩 0.05
     assert abs(result["X"] - 0.05) < 1e-9
 
@@ -169,9 +170,7 @@ def _plan_for(allocation_pct, current_holdings, price=100.0, account_value=1_000
             close=price, ma20=price, ma60=price, k=50, d=50, average_price=price * 1.1, order_sizing_close=price
         )
     }
-    allocation_plan, summary = build_allocation_plan(
-        {"X": allocation_pct}, market_data, current_holdings, account_value, current_cash, {}
-    )
+    allocation_plan, summary = build_allocation_plan({"X": allocation_pct}, PortfolioSnapshot({}, current_holdings, market_data, account_value), current_cash, {})
     return allocation_plan.get("X"), summary
 
 
@@ -225,9 +224,7 @@ def test_alo20_removed_held_stock_still_gets_sell_all_order():
 # ALO-19: 候選股票查不到當天行情時，直接跳過不中斷
 def test_alo19_missing_market_data_skips_without_crash():
     market_data = {}  # 'X' 查不到行情
-    allocation_plan, summary = build_allocation_plan(
-        {"X": 0.20}, market_data, {}, 1_000_000.0, 500_000.0, {}
-    )
+    allocation_plan, summary = build_allocation_plan({"X": 0.20}, PortfolioSnapshot({}, {}, market_data, 1_000_000.0), 500_000.0, {})
     assert "X" not in allocation_plan
     assert summary["total_stocks"] == 0
 
@@ -370,7 +367,7 @@ def test_freed_cash_goes_to_buy_signal_stocks_first():
     pre_signal = {"SELL_A": 0.08, "BUY_A": 0.03}
     post_signal = {"SELL_A": 0.03, "BUY_A": 0.03}  # SELL_A被砍到0.03，釋出0.05
     signal_analysis = {"SELL_A": {"action": SELL}, "BUY_A": {"action": BUY}}
-    result = apply_freed_cash_to_buy_signals(pre_signal, post_signal, signal_analysis, current_holdings={})
+    result = apply_freed_cash_to_buy_signals(pre_signal, post_signal, PortfolioSnapshot(signal_analysis, {}, {}, 0.0))
     assert result["BUY_A"] == 0.03 + 0.05  # 全部釋出的錢都給了唯一一檔BUY（沒頂到10%上限）
     assert result["SELL_A"] == 0.03  # SELL那檔本身配置不變
 
@@ -386,7 +383,7 @@ def test_freed_cash_overflow_goes_to_held_hold_signal_stocks():
         "HOLD_A": {"action": HOLD},
     }
     current_holdings = {"HOLD_A": {"shares": 1000}}
-    result = apply_freed_cash_to_buy_signals(pre_signal, post_signal, signal_analysis, current_holdings)
+    result = apply_freed_cash_to_buy_signals(pre_signal, post_signal, PortfolioSnapshot(signal_analysis, current_holdings, {}, 0.0))
     # BUY_A從0.08最多加到OTHER_STOCK_ALLOCATION_LIMIT(0.10)，只吃得下0.02
     assert result["BUY_A"] == settings.OTHER_STOCK_ALLOCATION_LIMIT
     # 剩下0.08給HOLD_A：0.02 + 0.08 = 0.10，也頂到上限
@@ -399,7 +396,7 @@ def test_freed_cash_ignores_hold_signal_stock_not_actually_held():
     pre_signal = {"SELL_A": 0.10, "HOLD_A": 0.0}
     post_signal = {"SELL_A": 0.0, "HOLD_A": 0.0}
     signal_analysis = {"SELL_A": {"action": SELL}, "HOLD_A": {"action": HOLD}}
-    result = apply_freed_cash_to_buy_signals(pre_signal, post_signal, signal_analysis, current_holdings={})
+    result = apply_freed_cash_to_buy_signals(pre_signal, post_signal, PortfolioSnapshot(signal_analysis, {}, {}, 0.0))
     assert result["HOLD_A"] == 0.0  # 沒有BUY候選、HOLD_A沒有真持股，錢留著沒分出去
 
 
@@ -410,7 +407,7 @@ def test_freed_cash_never_reflows_into_the_sell_stock_itself():
     post_signal = {"SELL_A": 0.03}
     signal_analysis = {"SELL_A": {"action": SELL}}
     current_holdings = {"SELL_A": {"shares": 1000}}
-    result = apply_freed_cash_to_buy_signals(pre_signal, post_signal, signal_analysis, current_holdings)
+    result = apply_freed_cash_to_buy_signals(pre_signal, post_signal, PortfolioSnapshot(signal_analysis, current_holdings, {}, 0.0))
     assert result["SELL_A"] == 0.03  # 沒有被加回去
 
 
@@ -418,7 +415,7 @@ def test_freed_cash_no_sell_signal_is_noop():
     pre_signal = {"BUY_A": 0.05}
     post_signal = {"BUY_A": 0.05}
     signal_analysis = {"BUY_A": {"action": BUY}}
-    result = apply_freed_cash_to_buy_signals(pre_signal, post_signal, signal_analysis, current_holdings={})
+    result = apply_freed_cash_to_buy_signals(pre_signal, post_signal, PortfolioSnapshot(signal_analysis, {}, {}, 0.0))
     assert result == post_signal
 
 
@@ -642,7 +639,7 @@ def test_daily_shift_cap_clamps_large_drop_for_non_sell_signal():
     account_value = 1_014_928_371.0
 
     yesterday_allocation = 58000 * 2585 / account_value
-    result = apply_daily_allocation_shift_cap(allocation, signal_analysis, current_holdings, market_data, account_value)
+    result = apply_daily_allocation_shift_cap(allocation, PortfolioSnapshot(signal_analysis, current_holdings, market_data, account_value))
 
     assert result["2330"] == yesterday_allocation - MAX_DAILY_ALLOCATION_SHIFT_PCT
     assert result["2330"] > allocation["2330"]  # 比理論目標(3.8%)高，確實被卡住了，不是直接掉到底
@@ -658,7 +655,7 @@ def test_daily_shift_cap_clamps_large_increase_for_non_sell_signal():
     account_value = 1_000_000.0
 
     yesterday_allocation = 1000 * 100 / account_value
-    result = apply_daily_allocation_shift_cap(allocation, signal_analysis, current_holdings, market_data, account_value)
+    result = apply_daily_allocation_shift_cap(allocation, PortfolioSnapshot(signal_analysis, current_holdings, market_data, account_value))
 
     assert result["2330"] == yesterday_allocation + MAX_DAILY_ALLOCATION_SHIFT_PCT
     assert result["2330"] < allocation["2330"]
@@ -677,7 +674,7 @@ def test_daily_shift_cap_skips_sell_signal_codes():
     market_data = {"2330": make_indicators(close=2585, ma20=2585, ma60=2585, k=50, d=50, order_sizing_close=2585)}
     account_value = 1_014_928_371.0
 
-    result = apply_daily_allocation_shift_cap(allocation, signal_analysis, current_holdings, market_data, account_value)
+    result = apply_daily_allocation_shift_cap(allocation, PortfolioSnapshot(signal_analysis, current_holdings, market_data, account_value))
     assert result["2330"] == 0.0  # 完全不受上限影響，維持原樣
 
 
@@ -694,7 +691,7 @@ def test_daily_shift_cap_treats_brand_new_position_as_zero_baseline():
     market_data = {"2330": make_indicators(close=2585, ma20=2585, ma60=2585, k=50, d=50, order_sizing_close=2585)}
     account_value = 1_000_000_000.0
 
-    result = apply_daily_allocation_shift_cap(allocation, signal_analysis, current_holdings, market_data, account_value)
+    result = apply_daily_allocation_shift_cap(allocation, PortfolioSnapshot(signal_analysis, current_holdings, market_data, account_value))
     assert result["2330"] == MAX_DAILY_ALLOCATION_SHIFT_PCT
 
 
@@ -715,7 +712,7 @@ def test_no_trade_band_holds_small_adjustments_only():
     targets = {"A": 55_000, "B": 70_000, "C": 1_000, "D": 0}
     market_data = _band_market_data({"A": 100.0, "B": 100.0, "C": 100.0, "D": 100.0})
 
-    adjusted, held = apply_no_trade_band(targets, holdings, market_data, 100_000_000.0, sell_signal_codes=set())
+    adjusted, held = apply_no_trade_band(targets, PortfolioSnapshot({}, holdings, market_data, 100_000_000.0))
 
     assert held == ["A"]
     assert adjusted == {"A": 50_000, "B": 70_000, "C": 1_000, "D": 0}
@@ -731,7 +728,7 @@ def test_no_trade_band_never_blocks_sell_signal_or_over_limit_trim():
     targets = {"S": 46_000, "X": 100_000}  # 兩檔差額都只有 40～50 萬，小於容忍區間
     market_data = _band_market_data({"S": 100.0, "X": 100.0})
 
-    adjusted, held = apply_no_trade_band(targets, holdings, market_data, account_value, sell_signal_codes={"S"})
+    adjusted, held = apply_no_trade_band(targets, PortfolioSnapshot({"S": {"action": "SELL"}}, holdings, market_data, account_value))
 
     assert held == []
     assert adjusted == targets
@@ -747,7 +744,7 @@ def test_cap_daily_changes_defers_lowest_priority_beyond_limit(monkeypatch):
     targets = {"SIG": 0, "OUT": 0, "NEW": 1_000, "BIG": 20_000, "SMALL": 11_000}
     market_data = _band_market_data({code: 100.0 for code in targets})
 
-    adjusted, deferred = cap_daily_changes(targets, holdings, market_data, 100_000_000.0, sell_signal_codes={"SIG"})
+    adjusted, deferred = cap_daily_changes(targets, PortfolioSnapshot({"SIG": {"action": "SELL"}}, holdings, market_data, 100_000_000.0))
 
     assert sorted(deferred) == ["BIG", "SMALL"]  # 3 個名額給 SIG、OUT、NEW，加減碼全部延後
     assert adjusted["SIG"] == 0 and adjusted["OUT"] == 0 and adjusted["NEW"] == 1_000
@@ -760,9 +757,7 @@ def test_build_allocation_plan_records_actual_weight_and_reason_for_held_stock()
     market_data = {"A": make_indicators(close=100, ma20=100, ma60=100, k=50, d=50, average_price=100, order_sizing_close=100)}
     holdings = {"A": {"shares": 50_000, "avg_cost": 90.0, "holding_days": 3}}
 
-    allocation_plan, summary = build_allocation_plan(
-        {"A": 0.054}, market_data, holdings, 100_000_000.0, 95_000_000.0, {"A": {"reason": "原本理由"}}
-    )
+    allocation_plan, summary = build_allocation_plan({"A": 0.054}, PortfolioSnapshot({}, holdings, market_data, 100_000_000.0), 95_000_000.0, {"A": {"reason": "原本理由"}})
 
     item = allocation_plan["A"]
     assert item["shares_to_trade"] == 0
@@ -808,25 +803,18 @@ GATE_MARKET_DATA = {code: {"order_sizing_close": 5.0} for code in "ABCD"}
 
 
 def _gate(allocation, exempt_codes=frozenset(), ineligible_buy_codes=frozenset()):
-    return apply_hold_signal_gate(
-        allocation, GATE_SIGNALS, GATE_HOLDINGS, GATE_MARKET_DATA, GATE_ACCOUNT_VALUE,
-        exempt_codes=set(exempt_codes), ineligible_buy_codes=set(ineligible_buy_codes),
-    )
+    return apply_hold_signal_gate(allocation, PortfolioSnapshot(GATE_SIGNALS, GATE_HOLDINGS, GATE_MARKET_DATA, GATE_ACCOUNT_VALUE), exempt_codes=set(exempt_codes), ineligible_buy_codes=set(ineligible_buy_codes))
 
 
 # ALO-21: HOLD 有持股 → 壓回目前權重；沒持股 → 0；可以減碼；BUY 不受影響
 def test_alo21_hold_capped_at_current_weight():
-    adjusted, surplus = cap_hold_signals_at_current(
-        {"A": 0.08, "B": 0.03, "C": 0.06}, GATE_SIGNALS, GATE_HOLDINGS, GATE_MARKET_DATA, GATE_ACCOUNT_VALUE, set()
-    )
+    adjusted, surplus = cap_hold_signals_at_current({"A": 0.08, "B": 0.03, "C": 0.06}, PortfolioSnapshot(GATE_SIGNALS, GATE_HOLDINGS, GATE_MARKET_DATA, GATE_ACCOUNT_VALUE), set())
     assert adjusted["A"] == pytest.approx(0.05)  # 8% → 5%（目前持股）
     assert adjusted["B"] == 0.0  # 沒持股的 HOLD 不開新倉
     assert adjusted["C"] == 0.06  # BUY 不動
     assert surplus == pytest.approx(0.06)  # 3% + 3%
 
-    reduced, surplus = cap_hold_signals_at_current(
-        {"A": 0.04}, GATE_SIGNALS, GATE_HOLDINGS, GATE_MARKET_DATA, GATE_ACCOUNT_VALUE, set()
-    )
+    reduced, surplus = cap_hold_signals_at_current({"A": 0.04}, PortfolioSnapshot(GATE_SIGNALS, GATE_HOLDINGS, GATE_MARKET_DATA, GATE_ACCOUNT_VALUE), set())
     assert reduced["A"] == 0.04 and surplus == 0.0  # 減碼照做
 
 

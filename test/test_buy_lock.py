@@ -13,7 +13,7 @@ import pytest
 from conftest import make_indicators, StubGeminiClient
 
 from config import settings
-from agents.allocator import AllocatorAgent, BUY, SELL, apply_buy_signal_floor
+from agents.allocator import AllocatorAgent, BUY, SELL, PortfolioSnapshot, apply_buy_signal_floor
 from agents.compliance_checker import ComplianceCheckerAgent
 from agents.risk_checker import RiskCheckerAgent
 from agents.strategist import StrategistAgent
@@ -175,9 +175,7 @@ def test_blk05_floor_is_funded_by_unlocked_allocation():
     market_data = {code: make_indicators(close=STOCK_PRICE, ma20=STOCK_PRICE, ma60=STOCK_PRICE, k=50, d=50) for code in "AB"}
     signal_analysis = {"A": _buy_signal(HIGH_CONFIDENCE), "B": {"action": "HOLD", "confidence": 0.5, "position_action": {}}}
 
-    adjusted = apply_buy_signal_floor(
-        {"A": 0.05, "B": 0.825}, signal_analysis, _holdings_by_weight({"A": 0.07}), market_data, ACCOUNT_VALUE
-    )
+    adjusted = apply_buy_signal_floor({"A": 0.05, "B": 0.825}, PortfolioSnapshot(signal_analysis, _holdings_by_weight({"A": 0.07}), market_data, ACCOUNT_VALUE))
 
     assert adjusted["A"] == pytest.approx(0.07)
     assert adjusted["B"] == pytest.approx(0.805)
@@ -191,10 +189,7 @@ def test_blk06_floors_scaled_down_when_they_exceed_investment_budget():
     market_data = {code: make_indicators(close=STOCK_PRICE, ma20=STOCK_PRICE, ma60=STOCK_PRICE, k=50, d=50) for code in codes}
     signal_analysis = {code: _buy_signal(HIGH_CONFIDENCE) for code in codes}
 
-    adjusted = apply_buy_signal_floor(
-        {code: 0.0875 for code in codes}, signal_analysis, _holdings_by_weight({code: 0.095 for code in codes}),
-        market_data, ACCOUNT_VALUE,
-    )
+    adjusted = apply_buy_signal_floor({code: 0.0875 for code in codes}, PortfolioSnapshot(signal_analysis, _holdings_by_weight({code: 0.095 for code in codes}), market_data, ACCOUNT_VALUE))
 
     assert all(weight == pytest.approx(0.0875) for weight in adjusted.values())
     assert sum(adjusted.values()) == pytest.approx(settings.TARGET_INVESTMENT_RATIO)
@@ -229,11 +224,11 @@ def test_blk08_freed_cash_split_pro_rata_only_when_enabled(monkeypatch):
     }
 
     monkeypatch.setattr(settings, "FREED_CASH_PRO_RATA_ENABLED", True)
-    pro_rata = apply_freed_cash_to_buy_signals(pre_signal, post_signal, signal_analysis, {})
+    pro_rata = apply_freed_cash_to_buy_signals(pre_signal, post_signal, PortfolioSnapshot(signal_analysis, {}, {}, 0.0))
     assert pro_rata["A"] == pytest.approx(0.08)
     assert pro_rata["B"] == pytest.approx(0.04)
 
     monkeypatch.setattr(settings, "FREED_CASH_PRO_RATA_ENABLED", False)
-    largest_first = apply_freed_cash_to_buy_signals(pre_signal, post_signal, signal_analysis, {})
+    largest_first = apply_freed_cash_to_buy_signals(pre_signal, post_signal, PortfolioSnapshot(signal_analysis, {}, {}, 0.0))
     assert largest_first["A"] == pytest.approx(0.09)
     assert largest_first["B"] == pytest.approx(0.03)

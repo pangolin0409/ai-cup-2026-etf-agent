@@ -44,6 +44,7 @@ SELL訊號（策略層級的判斷）是分開的兩件事。
 """
 
 import csv
+from dataclasses import dataclass
 
 from config import settings
 from agents.base_agent import BaseAgent
@@ -52,6 +53,44 @@ from utils.single_stock_overage import limit_for
 from utils.state_manager import PipelineState
 
 BUY, SELL, HOLD = "BUY", "SELL", "HOLD"
+
+
+@dataclass(frozen=True)
+class PortfolioSnapshot:
+    """配置當下已知的事實：Strategist 信號、目前持股、行情、前一日收盤淨值。
+
+    「目前權重」一律用前一日收盤價（order_sizing_close）算，跟 account_value 同一個時間點；
+    當日成交均價要收盤後才知道，寫 D-Plan 當下還不存在。
+    """
+
+    signal_analysis: dict
+    current_holdings: dict
+    market_data: dict
+    account_value: float
+
+    @classmethod
+    def from_state(cls, state: PipelineState) -> "PortfolioSnapshot":
+        return cls(state["signal_analysis"], state["current_holdings"], state["market_data"], state["account_value"])
+
+    def action_of(self, code: str) -> str | None:
+        return self.signal_analysis.get(code, {}).get("action")
+
+    def codes_with(self, action: str) -> list[str]:
+        """信號是 action 的股票，順序同 signal_analysis。"""
+
+        return [code for code, signal in self.signal_analysis.items() if signal.get("action") == action]
+
+    def shares_of(self, code: str) -> int:
+        return self.current_holdings.get(code, {}).get("shares", 0)
+
+    def current_weight(self, code: str) -> float:
+        """目前實際持股權重 = 持股股數 × 前一日收盤價 ÷ 前一日淨值；沒持股或沒行情為 0。"""
+
+        current_shares = self.shares_of(code)
+        indicators = self.market_data.get(code)
+        if not current_shares or not indicators or not self.account_value:
+            return 0.0
+        return current_shares * indicators["order_sizing_close"] / self.account_value
 
 STOCK_LIST_STARTER_ALLOCATION = settings.OTHER_STOCK_ALLOCATION_LIMIT * 0.3  # 新加入股票的起始配置，避免一次拉高風險
 SECTOR_CONCENTRATION_PENALTY_WEIGHT = 100  # 產業占比每 1% 換算成的得分扣分，數字越大越鼓勵分散
@@ -117,9 +156,7 @@ def apply_confidence_adjustment(base_allocation: dict, confidences: dict) -> dic
     }
 
 
-def apply_signal_adjustment(
-    allocation: dict, signal_analysis: dict, current_holdings: dict, market_data: dict, account_value: float
-) -> dict:
+def apply_signal_adjustment(allocation: dict, snapshot: PortfolioSnapshot) -> dict:
     """特殊處理（步驟 8）：SELL 訊號依 sell_amount 減碼。
 
     不管是硬停損、超買賣出還是趨勢反轉，「賣 X%」的原意都是賣掉「目前持股」的
@@ -130,22 +167,9 @@ def apply_signal_adjustment(
     """
 
     adjusted = dict(allocation)
-    for code, signal in signal_analysis.items():
-        if signal.get("action") != SELL:
-            continue
-        sell_amount = signal["position_action"]["sell_amount"]
-        current_shares = current_holdings.get(code, {}).get("shares", 0)
-        indicators = market_data.get(code)
-
-        if current_shares and indicators and account_value:
-            # account_value 是前一日收盤淨值，要配對「前一日收盤價」才是同一個
-            # 時間點的基準；官方成交均價是今天收盤後才會知道的數字，寫 D-Plan
-            # 當下（盤前）根本不存在，不能拿來反推「目前持股占淨值多少比例」。
-            current_allocation_pct = current_shares * indicators["order_sizing_close"] / account_value
-        else:
-            current_allocation_pct = 0.0  # 沒有持股或沒有股價資料，代表本來就沒有部位可賣
-
-        adjusted[code] = current_allocation_pct * (1 - sell_amount)
+    for code in snapshot.codes_with(SELL):
+        sell_amount = snapshot.signal_analysis[code]["position_action"]["sell_amount"]
+        adjusted[code] = snapshot.current_weight(code) * (1 - sell_amount)
     return adjusted
 
 
@@ -199,7 +223,7 @@ def _fill_pool_pro_rata(allocation: dict, codes: list[str], pool_amount: float) 
 
 
 def apply_freed_cash_to_buy_signals(
-    pre_signal_allocation: dict, post_signal_allocation: dict, signal_analysis: dict, current_holdings: dict
+    pre_signal_allocation: dict, post_signal_allocation: dict, snapshot: PortfolioSnapshot
 ) -> dict:
     """把 apply_signal_adjustment() 因為SELL訊號減碼釋出的資金，第一輪就分配掉，
     不要每天都丟給 Compliance 的現金反饋收拾（2026-09-26 補上）。
@@ -217,32 +241,24 @@ def apply_freed_cash_to_buy_signals(
         post_signal_allocation: apply_signal_adjustment() 執行「之後」的配置（SELL已覆蓋）。
     """
 
-    sell_codes = [code for code, signal in signal_analysis.items() if signal.get("action") == SELL]
     freed_pct = sum(
         max(pre_signal_allocation.get(code, 0.0) - post_signal_allocation.get(code, 0.0), 0.0)
-        for code in sell_codes
+        for code in snapshot.codes_with(SELL)
     )
     if freed_pct <= 0:
         return dict(post_signal_allocation)
 
     fill_pool = _fill_pool_pro_rata if settings.FREED_CASH_PRO_RATA_ENABLED else _fill_pool_into_codes
-    buy_codes = [code for code, signal in signal_analysis.items() if signal.get("action") == BUY]
-    adjusted, remaining = fill_pool(post_signal_allocation, buy_codes, freed_pct)
+    adjusted, remaining = fill_pool(post_signal_allocation, snapshot.codes_with(BUY), freed_pct)
 
     if remaining > 0:
-        hold_codes = [
-            code
-            for code, signal in signal_analysis.items()
-            if signal.get("action") == HOLD and current_holdings.get(code, {}).get("shares", 0) > 0
-        ]
-        adjusted, remaining = fill_pool(adjusted, hold_codes, remaining)
+        held_hold_codes = [code for code in snapshot.codes_with(HOLD) if snapshot.shares_of(code) > 0]
+        adjusted, remaining = fill_pool(adjusted, held_hold_codes, remaining)
 
     return adjusted
 
 
-def apply_daily_allocation_shift_cap(
-    allocation: dict, signal_analysis: dict, current_holdings: dict, market_data: dict, account_value: float
-) -> dict:
+def apply_daily_allocation_shift_cap(allocation: dict, snapshot: PortfolioSnapshot) -> dict:
     """非SELL訊號的股票，今天目標配置跟昨天實際配置的差距，限制在
     MAX_DAILY_ALLOCATION_SHIFT_PCT以內（2026-10-06新增，見對話中用軌道A
     真實資料量化出的問題）。
@@ -267,16 +283,9 @@ def apply_daily_allocation_shift_cap(
 
     adjusted = dict(allocation)
     for code, target in allocation.items():
-        if signal_analysis.get(code, {}).get("action") == SELL:
+        if snapshot.action_of(code) == SELL:
             continue
-
-        indicators = market_data.get(code)
-        current_shares = current_holdings.get(code, {}).get("shares", 0)
-        if current_shares and indicators and account_value:
-            yesterday_allocation = current_shares * indicators["order_sizing_close"] / account_value
-        else:
-            yesterday_allocation = 0.0
-
+        yesterday_allocation = snapshot.current_weight(code)
         lower_bound = max(yesterday_allocation - MAX_DAILY_ALLOCATION_SHIFT_PCT, 0.0)
         upper_bound = yesterday_allocation + MAX_DAILY_ALLOCATION_SHIFT_PCT
         adjusted[code] = min(max(target, lower_bound), upper_bound)
@@ -287,23 +296,8 @@ def apply_daily_allocation_shift_cap(
 MIN_DISTRIBUTABLE_SURPLUS = 1e-9  # 剩下的資金小於此值視為分完，避免浮點雜訊讓迴圈空轉
 
 
-def _current_allocation_pct(code: str, current_holdings: dict, market_data: dict, account_value: float) -> float:
-    """目前實際持股權重 = 持股股數 × 前一日收盤價 ÷ 帳戶淨值（跟 apply_signal_adjustment 同一個基準）。"""
-
-    current_shares = current_holdings.get(code, {}).get("shares", 0)
-    indicators = market_data.get(code)
-    if not current_shares or not indicators or not account_value:
-        return 0.0
-    return current_shares * indicators["order_sizing_close"] / account_value
-
-
 def cap_hold_signals_at_current(
-    allocation: dict,
-    signal_analysis: dict,
-    current_holdings: dict,
-    market_data: dict,
-    account_value: float,
-    exempt_codes: set[str],
+    allocation: dict, snapshot: PortfolioSnapshot, exempt_codes: set[str]
 ) -> tuple[dict, float]:
     """HOLD 信號的股票，目標配置不得高於目前實際持股權重（#6）。
 
@@ -322,24 +316,22 @@ def cap_hold_signals_at_current(
     adjusted = dict(allocation)
     surplus = 0.0
     for code, target in allocation.items():
-        if code in exempt_codes or signal_analysis.get(code, {}).get("action") != HOLD:
+        if code in exempt_codes or snapshot.action_of(code) != HOLD:
             continue
-        current_pct = _current_allocation_pct(code, current_holdings, market_data, account_value)
+        current_pct = snapshot.current_weight(code)
         if target > current_pct:
             adjusted[code] = current_pct
             surplus += target - current_pct
     return adjusted, surplus
 
 
-def _buy_signal_room(
-    code: str, allocation: dict, current_holdings: dict, market_data: dict, account_value: float
-) -> float:
+def _buy_signal_room(code: str, allocation: dict, snapshot: PortfolioSnapshot) -> float:
     """BUY 股票還能加碼多少%：同時受單股上限、單日變動上限（MAX_DAILY_ALLOCATION_SHIFT_PCT）限制。"""
 
     single_stock_limit = (
         settings.TSMC_ALLOCATION_LIMIT if code == settings.TSMC_STOCK_CODE else settings.OTHER_STOCK_ALLOCATION_LIMIT
     )
-    yesterday_pct = _current_allocation_pct(code, current_holdings, market_data, account_value)
+    yesterday_pct = snapshot.current_weight(code)
     ceiling = min(single_stock_limit, yesterday_pct + MAX_DAILY_ALLOCATION_SHIFT_PCT)
     return max(ceiling - allocation.get(code, 0.0), 0.0)
 
@@ -371,13 +363,7 @@ def _fill_pro_rata(allocation: dict, rooms: dict[str, float], surplus: float) ->
 
 
 def apply_hold_signal_gate(
-    allocation: dict,
-    signal_analysis: dict,
-    current_holdings: dict,
-    market_data: dict,
-    account_value: float,
-    exempt_codes: set[str],
-    ineligible_buy_codes: set[str],
+    allocation: dict, snapshot: PortfolioSnapshot, exempt_codes: set[str], ineligible_buy_codes: set[str]
 ) -> dict:
     """HOLD 不准加碼，空出來的錢依配置比例分給 BUY 信號的股票（#6）。
 
@@ -398,9 +384,7 @@ def apply_hold_signal_gate(
     不能把防禦模式減掉的錢又塞回去）。
     """
 
-    adjusted, surplus = cap_hold_signals_at_current(
-        allocation, signal_analysis, current_holdings, market_data, account_value, exempt_codes
-    )
+    adjusted, surplus = cap_hold_signals_at_current(allocation, snapshot, exempt_codes)
     if surplus <= 0:
         return adjusted
 
@@ -409,18 +393,12 @@ def apply_hold_signal_gate(
     room_to_investment_target = max(settings.TARGET_INVESTMENT_RATIO - sum(adjusted.values()), 0.0)
     surplus = min(surplus, room_to_investment_target)
 
-    buy_codes = [
-        code
-        for code, signal in signal_analysis.items()
-        if signal.get("action") == BUY and code in adjusted and code not in ineligible_buy_codes
-    ]
-    rooms = {code: _buy_signal_room(code, adjusted, current_holdings, market_data, account_value) for code in buy_codes}
+    buy_codes = [code for code in snapshot.codes_with(BUY) if code in adjusted and code not in ineligible_buy_codes]
+    rooms = {code: _buy_signal_room(code, adjusted, snapshot) for code in buy_codes}
     return _fill_pro_rata(adjusted, rooms, surplus)
 
 
-def apply_buy_signal_floor(
-    allocation: dict, signal_analysis: dict, current_holdings: dict, market_data: dict, account_value: float
-) -> dict:
+def apply_buy_signal_floor(allocation: dict, snapshot: PortfolioSnapshot) -> dict:
     """BUY 鎖（#27）：BUY 信號的持股，目標配置不低於目前實際持股權重。
 
     跟 HOLD 閘門（cap_hold_signals_at_current）對稱：HOLD 不准加碼，BUY 不准減碼。
@@ -436,9 +414,9 @@ def apply_buy_signal_floor(
 
     floors = {}
     for code, target in allocation.items():
-        if signal_analysis.get(code, {}).get("action") != BUY:
+        if snapshot.action_of(code) != BUY:
             continue
-        current_pct = _current_allocation_pct(code, current_holdings, market_data, account_value)
+        current_pct = snapshot.current_weight(code)
         floor_pct = min(current_pct, limit_for(code))
         if floor_pct > target:
             floors[code] = floor_pct
@@ -819,11 +797,7 @@ def _is_over_single_stock_limit(code: str, current_shares: int, price: float, ac
 
 
 def apply_no_trade_band(
-    target_shares_by_code: dict[str, int],
-    current_holdings: dict,
-    market_data: dict,
-    account_value: float,
-    sell_signal_codes: set[str],
+    target_shares_by_code: dict[str, int], snapshot: PortfolioSnapshot
 ) -> tuple[dict[str, int], list[str]]:
     """容忍區間：已持有、只是加減碼、調整金額 < 淨值 × NO_TRADE_BAND_PCT 的股票維持原股數。
 
@@ -835,16 +809,18 @@ def apply_no_trade_band(
         (調整後的目標股數, 因容忍區間維持原股數的代號)
     """
 
+    account_value = snapshot.account_value
+    sell_signal_codes = set(snapshot.codes_with(SELL))
     adjusted = dict(target_shares_by_code)
     held_codes: list[str] = []
     band_amount = settings.NO_TRADE_BAND_PCT * account_value
     for code, target_shares in target_shares_by_code.items():
-        current_shares = current_holdings.get(code, {}).get("shares", 0)
+        current_shares = snapshot.shares_of(code)
         if current_shares == 0 or target_shares == 0 or target_shares == current_shares:
             continue
         if code in sell_signal_codes:
             continue
-        price = market_data.get(code, {}).get("order_sizing_close")
+        price = snapshot.market_data.get(code, {}).get("order_sizing_close")
         if not price or account_value <= 0:
             continue
         if _is_over_single_stock_limit(code, current_shares, price, account_value):
@@ -856,11 +832,7 @@ def apply_no_trade_band(
 
 
 def cap_daily_changes(
-    target_shares_by_code: dict[str, int],
-    current_holdings: dict,
-    market_data: dict,
-    account_value: float,
-    sell_signal_codes: set[str],
+    target_shares_by_code: dict[str, int], snapshot: PortfolioSnapshot
 ) -> tuple[dict[str, int], list[str]]:
     """當天要動的股票超過 DPLAN_MAX_DAILY_CHANGES 檔時，重要性低的維持原股數、延到之後。
 
@@ -871,19 +843,18 @@ def cap_daily_changes(
         (調整後的目標股數, 被延後的代號)
     """
 
-    def current_shares_of(code: str) -> int:
-        return current_holdings.get(code, {}).get("shares", 0)
-
+    current_shares_of = snapshot.shares_of
+    sell_signal_codes = set(snapshot.codes_with(SELL))
     changed_codes = [code for code, target in target_shares_by_code.items() if target != current_shares_of(code)]
     if len(changed_codes) <= settings.DPLAN_MAX_DAILY_CHANGES:
         return dict(target_shares_by_code), []
 
     def priority(code: str) -> tuple[int, float]:
         current_shares, target_shares = current_shares_of(code), target_shares_by_code[code]
-        price = market_data.get(code, {}).get("order_sizing_close") or 0.0
+        price = snapshot.market_data.get(code, {}).get("order_sizing_close") or 0.0
         if code in sell_signal_codes:
             category = 0
-        elif _is_over_single_stock_limit(code, current_shares, price, account_value):
+        elif _is_over_single_stock_limit(code, current_shares, price, snapshot.account_value):
             category = 1
         elif target_shares == 0:
             category = 2
@@ -915,12 +886,9 @@ def calculate_transaction_fee(trade_action: str, trade_value: float) -> float:
 
 def build_allocation_plan(
     final_allocation: dict,
-    market_data: dict,
-    current_holdings: dict,
-    account_value: float,
+    snapshot: PortfolioSnapshot,
     current_cash: float,
     stock_details: dict,
-    sell_signal_codes: set[str] | None = None,
     adjustment_trace: dict[str, list[dict]] | None = None,
 ) -> tuple[dict, dict]:
     """把最終配置百分比換算成股數與交易方向，回傳 (allocation_plan, summary)。
@@ -944,14 +912,10 @@ def build_allocation_plan(
     total_sell_proceeds = 0.0
     total_transaction_fees = 0.0
 
-    sell_signal_codes = sell_signal_codes or set()
+    market_data, account_value = snapshot.market_data, snapshot.account_value
     target_shares_by_code = allocate_shares_with_shared_pool(final_allocation, market_data, account_value)
-    target_shares_by_code, band_held_codes = apply_no_trade_band(
-        target_shares_by_code, current_holdings, market_data, account_value, sell_signal_codes
-    )
-    target_shares_by_code, deferred_codes = cap_daily_changes(
-        target_shares_by_code, current_holdings, market_data, account_value, sell_signal_codes
-    )
+    target_shares_by_code, band_held_codes = apply_no_trade_band(target_shares_by_code, snapshot)
+    target_shares_by_code, deferred_codes = cap_daily_changes(target_shares_by_code, snapshot)
     policy_notes = {code: NO_TRADE_BAND_NOTE.format(band=settings.NO_TRADE_BAND_PCT) for code in band_held_codes}
     policy_notes.update(
         {code: DEFERRED_CHANGE_NOTE.format(limit=settings.DPLAN_MAX_DAILY_CHANGES) for code in deferred_codes}
@@ -963,13 +927,13 @@ def build_allocation_plan(
             continue
         settlement_price = indicators["average_price"]
         target_shares = target_shares_by_code.get(code, 0)
-        current_shares = current_holdings.get(code, {}).get("shares", 0)
+        current_shares = snapshot.shares_of(code)
         shares_to_trade = target_shares - current_shares
         trade_action = BUY if shares_to_trade > 0 else SELL if shares_to_trade < 0 else HOLD
         trade_value = abs(shares_to_trade) * settlement_price
         transaction_fee = calculate_transaction_fee(trade_action, trade_value)
         if code in policy_notes and account_value:
-            allocation_pct = current_shares * indicators["order_sizing_close"] / account_value
+            allocation_pct = snapshot.current_weight(code)
 
         if trade_action == BUY:
             total_buy_cost += trade_value
@@ -1029,28 +993,21 @@ class AllocatorAgent(BaseAgent):
         trace.record("selection_score", allocation)
         allocation = apply_confidence_adjustment(allocation, confidences)
         trace.record("confidence", allocation)
+        snapshot = PortfolioSnapshot.from_state(state)
         pre_signal_allocation = allocation
-        allocation = apply_signal_adjustment(
-            allocation, signal_analysis, state["current_holdings"], state["market_data"], state["account_value"]
-        )
+        allocation = apply_signal_adjustment(allocation, snapshot)
         trace.record("signal", allocation)
         # SELL訊號釋出的資金，第一輪就分給BUY/HOLD訊號的股票，不要每天都靠Compliance
         # 的現金反饋才補回去（見 apply_freed_cash_to_buy_signals() 的說明）。
-        allocation = apply_freed_cash_to_buy_signals(
-            pre_signal_allocation, allocation, signal_analysis, state["current_holdings"]
-        )
+        allocation = apply_freed_cash_to_buy_signals(pre_signal_allocation, allocation, snapshot)
         trace.record("freed_cash", allocation)
         # 防止非賣出訊號的股票單日配置跳動過大（見apply_daily_allocation_shift_cap說明），
         # 要在SELL訊號/風控override都套用完「目標」之後，但在那些機制本身的執行之前，
         # 所以放在這裡——SELL的股票已經在上面apply_signal_adjustment算完目標，這裡跳過它們。
-        allocation = apply_daily_allocation_shift_cap(
-            allocation, signal_analysis, state["current_holdings"], state["market_data"], state["account_value"]
-        )
+        allocation = apply_daily_allocation_shift_cap(allocation, snapshot)
         trace.record("shift_cap", allocation)
         if settings.ALLOCATOR_BUY_LOCK_ENABLED:
-            allocation = apply_buy_signal_floor(
-                allocation, signal_analysis, state["current_holdings"], state["market_data"], state["account_value"]
-            )
+            allocation = apply_buy_signal_floor(allocation, snapshot)
             trace.record("buy_lock", allocation)
 
         risk_off_active = state.get("semiconductor_risk_off", {}).get("active", False)
@@ -1075,13 +1032,7 @@ class AllocatorAgent(BaseAgent):
         # 回放 10/16 實測：閘門只在最後跑時，補檔數算成 21 檔不用補，閘門歸零後只剩 17 檔。
         # 最後再跑一次，攔住現金反饋加回 HOLD 的錢。
         allocation = apply_hold_signal_gate(
-            allocation,
-            signal_analysis,
-            state["current_holdings"],
-            state["market_data"],
-            state["account_value"],
-            exempt_codes=set(),
-            ineligible_buy_codes=semiconductor_codes_during_risk_off,
+            allocation, snapshot, exempt_codes=set(), ineligible_buy_codes=semiconductor_codes_during_risk_off
         )
         trace.record("hold_gate", allocation)
 
@@ -1166,10 +1117,7 @@ class AllocatorAgent(BaseAgent):
         # 第二次 HOLD 閘門：攔住反饋調整（現金反饋加碼占比最高的股票）加回 HOLD 的錢
         allocation = apply_hold_signal_gate(
             allocation,
-            signal_analysis,
-            state["current_holdings"],
-            state["market_data"],
-            state["account_value"],
+            snapshot,
             exempt_codes=stock_count_added_codes,
             ineligible_buy_codes=semiconductor_codes_during_risk_off,
         )
@@ -1179,16 +1127,7 @@ class AllocatorAgent(BaseAgent):
         trace.record("allocation_cap", allocation)
 
         allocation_plan, summary = build_allocation_plan(
-            allocation,
-            state["market_data"],
-            state["current_holdings"],
-            state["account_value"],
-            state["current_cash"],
-            state["stock_details"],
-            sell_signal_codes={
-                code for code, signal in state.get("signal_analysis", {}).items() if signal.get("action") == SELL
-            },
-            adjustment_trace=trace.adjustments,
+            allocation, snapshot, state["current_cash"], state["stock_details"], adjustment_trace=trace.adjustments
         )
 
         basic_check = {

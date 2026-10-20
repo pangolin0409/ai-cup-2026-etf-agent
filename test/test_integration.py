@@ -13,6 +13,7 @@ from conftest import make_indicators, StubGeminiClient
 
 from config import settings
 from agents.allocator import (
+    PortfolioSnapshot,
     build_allocation_plan,
     apply_risk_feedback,
     apply_cash_feedback,
@@ -39,9 +40,7 @@ def test_intg01_risk_feedback_loop_resolves():
     market_data = _market_data(codes)
     allocation = {c: 0.035 for c in codes}
     allocation["c0"] = 0.22  # 單股過度集中，觸發風險
-    allocation_plan, summary = build_allocation_plan(
-        allocation, market_data, {}, 1_000_000.0, 1_000_000.0, {}
-    )
+    allocation_plan, summary = build_allocation_plan(allocation, PortfolioSnapshot({}, {}, market_data, 1_000_000.0), 1_000_000.0, {})
     state = {
         "allocation_plan": allocation_plan,
         "allocation_summary": summary,
@@ -54,9 +53,7 @@ def test_intg01_risk_feedback_loop_resolves():
     assert decide_after_risk_check({"risk_assessment": first_check["risk_assessment"]}) == "FEEDBACK_TO_ALLOCATOR"
 
     fixed_allocation = apply_risk_feedback(allocation, first_check["risk_assessment"]["suggested_adjustments"])
-    allocation_plan2, summary2 = build_allocation_plan(
-        fixed_allocation, market_data, {}, 1_000_000.0, 1_000_000.0, {}
-    )
+    allocation_plan2, summary2 = build_allocation_plan(fixed_allocation, PortfolioSnapshot({}, {}, market_data, 1_000_000.0), 1_000_000.0, {})
     state["allocation_plan"] = allocation_plan2
     state["allocation_summary"] = summary2
     state["risk_attempt"] = first_check["risk_attempt"]
@@ -90,7 +87,7 @@ def test_intg02_risk_checker_low_cash_feedback_resolves():
 
     market_data = _market_data(codes, price=1.0)
     fixed_allocation = apply_cash_feedback(allocation, {"target": cash_adjustment["suggested"]})
-    _, summary2 = build_allocation_plan(fixed_allocation, market_data, {}, 1_000_000.0, 1_000_000.0, {})
+    _, summary2 = build_allocation_plan(fixed_allocation, PortfolioSnapshot({}, {}, market_data, 1_000_000.0), 1_000_000.0, {})
     assert summary2["cash_ratio"] > cash_ratio
 
 
@@ -99,7 +96,7 @@ def test_intg03_compliance_excess_cash_feedback_resolves():
     codes = [f"c{i}" for i in range(25)]
     market_data = _market_data(codes, price=10.0)  # 低股價，確保每檔配置額度都買得起至少一張
     allocation = {c: 0.02 for c in codes}  # 投資 50%，現金 50%（超過25%上限）
-    allocation_plan, summary = build_allocation_plan(allocation, market_data, {}, 1_000_000.0, 1_000_000.0, {})
+    allocation_plan, summary = build_allocation_plan(allocation, PortfolioSnapshot({}, {}, market_data, 1_000_000.0), 1_000_000.0, {})
     assert summary["cash_ratio"] > settings.CASH_RATIO_MAX
 
     state = {
@@ -114,7 +111,7 @@ def test_intg03_compliance_excess_cash_feedback_resolves():
 
     cash_adjustment = first_check["compliance_check"]["feedback_to_allocator"]["cash_adjustment"]
     fixed_allocation = apply_cash_feedback(allocation, cash_adjustment)
-    allocation_plan2, summary2 = build_allocation_plan(fixed_allocation, market_data, {}, 1_000_000.0, 1_000_000.0, {})
+    allocation_plan2, summary2 = build_allocation_plan(fixed_allocation, PortfolioSnapshot({}, {}, market_data, 1_000_000.0), 1_000_000.0, {})
     assert summary2["cash_ratio"] < summary["cash_ratio"]
     assert summary2["cash_ratio"] <= settings.CASH_RATIO_MAX
 
@@ -170,9 +167,7 @@ def test_intg07_two_consecutive_trading_days():
     codes = ["A", "B"]
     market_data_day1 = _market_data(codes, price=100.0)
     allocation_day1 = {"A": 0.40, "B": 0.30}
-    allocation_plan_day1, _ = build_allocation_plan(
-        allocation_day1, market_data_day1, {}, 1_000_000.0, 1_000_000.0, {}
-    )
+    allocation_plan_day1, _ = build_allocation_plan(allocation_day1, PortfolioSnapshot({}, {}, market_data_day1, 1_000_000.0), 1_000_000.0, {})
     holdings_after_day1 = compute_next_holdings({}, allocation_plan_day1, market_data_day1, "ACCEPT")
     assert holdings_after_day1["A"]["holding_days"] == 0
 
@@ -196,12 +191,8 @@ def test_intg07_two_consecutive_trading_days():
     base_allocation = calculate_base_allocation({"A": 50.0, "B": 50.0}, ["A", "B"])
     from agents.allocator import apply_signal_adjustment
 
-    adjusted = apply_signal_adjustment(
-        base_allocation, strategist_result["signal_analysis"], holdings_after_day1, market_data_day2, 1_000_000.0
-    )
-    allocation_plan_day2, _ = build_allocation_plan(
-        adjusted, market_data_day2, holdings_after_day1, 1_000_000.0, 500_000.0, {}
-    )
+    adjusted = apply_signal_adjustment(base_allocation, PortfolioSnapshot(strategist_result["signal_analysis"], holdings_after_day1, market_data_day2, 1_000_000.0))
+    allocation_plan_day2, _ = build_allocation_plan(adjusted, PortfolioSnapshot({}, holdings_after_day1, market_data_day2, 1_000_000.0), 500_000.0, {})
     holdings_after_day2 = compute_next_holdings(holdings_after_day1, allocation_plan_day2, market_data_day2, "ACCEPT")
     # A 被減碼賣出後，如果還有剩，持有天數要正確遞增成 1
     if "A" in holdings_after_day2:
