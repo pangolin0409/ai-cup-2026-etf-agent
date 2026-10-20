@@ -4,7 +4,7 @@
 
 **摘要**：我方定位為「因子投資型、全市場選股」的主動 ETF：每週用基本面門檻與三個量化因子（動能、法人籌碼、營收加速度）打分，再由 AI 讀總經展望與法說會做質化複核；每天依技術訊號調整，並有停損、超買／趨勢反轉減碼、半導體防禦輪動等風控。比賽只比最終淨值，所以配置以「預期報酬」為主，不追求風險調整後報酬。策略說明文件三欄位已於 10/19 定案並對齊系統現況；剩用 AI Agent 產製正式文件（issue #16）。
 
-**來源**：`official_doc/ETF投資策略說明文件_草稿.md`（未追蹤草稿）、`official_doc/玉山挑戰賽_ETF投資策略說明文件_範例文件_v1.pdf`、比賽辦法 PDF、`config/settings.py`、`agents/allocator.py`、`agents/risk_checker.py`、`stock_selection/layer2_filter.py`、`stock_selection/layer3_cutoff.py`、GitHub issues #7、#16。
+**來源**：`official_doc/ETF投資策略說明文件_草稿.md`（未追蹤草稿）、`official_doc/玉山挑戰賽_ETF投資策略說明文件_範例文件_v1.pdf`、比賽辦法 PDF、`config/settings.py`、`agents/allocator/`、`agents/risk_checker.py`、`stock_selection/layer2_filter.py`、`stock_selection/layer3_cutoff.py`、GitHub issues #7、#16。
 
 ---
 

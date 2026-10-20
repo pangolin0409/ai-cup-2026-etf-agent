@@ -14,7 +14,7 @@ Layer3 最終裁切：把 Stage2 排序後的候選名單，裁到官方硬規�
 
 Active Share 真正的權責現在完全交給 Allocator 配完權重之後：
 agents/compliance_checker.py 的 check_active_share() 用官方公式精確驗證，
-FAIL 時透過 agents/allocator.py 的 apply_active_share_feedback() 精確降低
+FAIL 時透過 agents/allocator/feedback.py 的 apply_active_share_feedback() 精確降低
 （不是整個排除）跟最差 ETF 重疊最深的持股權重——這個精確反饋迴圈已經用真實
 資料驗證過（壓力測試：1輪調整就讓 Active Share 從 29.1% 拉到 49.7%），比這裡
 的粗略預防更準，不需要在候選階段就先犧牲掉候選股。
@@ -88,7 +88,7 @@ def select_final_holdings(
     真正完全沒有Layer2分數的孤兒持股（例如今天連Layer1基本面篩選都沒過），
     不會出現在ranked_codes裡——這種情況不是Layer3的責任範圍，交給每天的
     Allocator處理（查無Layer2分數會被配置0%，自然出清，見
-    agents/allocator.py 的 calculate_layer2_score_weight()）。
+    agents/allocator/rules.py 的 calculate_layer2_score_weight()）。
 
     Args:
         ranked_codes: Stage2 排序後的股票代碼清單（最看好排最前面），已經

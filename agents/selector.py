@@ -22,7 +22,7 @@ stock_selection/ 子系統（Layer1 基本面硬濾網 → Layer2 動能/法人�
 （選股階段）還沒配權重，只能用粗略的二元指標整檔犧牲掉候選股，不管基本面
 訊號多強。Active Share 現在完全交給 Allocator 配完權重之後，由 Compliance
 Checker 精確驗證＋精確反饋處理（見 agents/compliance_checker.py 的
-check_active_share()、agents/allocator.py 的 apply_active_share_feedback()，
+check_active_share()、agents/allocator/feedback.py 的 apply_active_share_feedback()，
 已用真實資料驗證：1輪調整就把Active Share從29.1%拉到49.7%），比這裡的粗略
 預防更準，不需要在候選階段先犧牲掉候選股。
 
@@ -36,7 +36,7 @@ check_active_share()、agents/allocator.py 的 apply_active_share_feedback()，
 agents/_archive/selector_old_ma_kd_strategy.py，不再使用；這裡留下的幾個
 函數（calculate_selection_score、calculate_crowdedness、
 is_excluded_by_avoidance_rules、calculate_credibility_weighted_return）是
-仍在使用中的通用工具函數，分別被 agents/allocator.py
+仍在使用中的通用工具函數，分別被 agents/allocator/
 （calculate_selection_score）、utils/dplan_writer.py（calculate_crowdedness
 ——只當D-Plan觀察事實的旁證，不是硬性排除、calculate_credibility_weighted_
 return）依賴，不能刪或搬走。
@@ -56,7 +56,7 @@ from utils.state_manager import PipelineState
 def calculate_selection_score(ma20: float, ma60: float, k: float, d: float) -> float:
     """得分 = (MA20/MA60 - 1.0) x 100 + (K - D) x 5。
 
-    被 agents/allocator.py 的 _describe_addable_candidates() 用來在「股票數
+    被 agents/allocator/feedback.py 的 _describe_addable_candidates() 用來在「股票數
     不足，需要臨時加碼候選股」時，挑技術面較強的股票，跟 Selector 選股策略
     本身無關，是通用的技術面評分公式。
     """

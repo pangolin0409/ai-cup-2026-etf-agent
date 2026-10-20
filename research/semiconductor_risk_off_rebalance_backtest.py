@@ -7,7 +7,7 @@ TELECOM_DEFENSIVE_MINIMUM_WEIGHT_PCT（電信三雄保底權重 X%）的初始�
 這不是重跑Selector/Allocator agent本身（那需要完整Layer1-3歷史重建，
 成本太高），是用「現在實際的30檔持股權重」當固定基準籌碼，模擬「如果
 每天都用現在這組持股、按當天是否觸發風控訊號調整權重」會得到什麼報酬
-序列——跟agents/allocator.py裡「按分數比例分錢」的實際機制不完全一樣
+序列——跟agents/allocator/裡「按分數比例分錢」的實際機制不完全一樣
 （這裡是對固定基準權重做比例調整，不是重新計算Layer2分數），但用來抓
 m跟X%的量級已經足夠，細部還是要等真的接進Allocator後再微調。
 

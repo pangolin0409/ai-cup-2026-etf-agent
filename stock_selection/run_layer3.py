@@ -16,7 +16,7 @@ CLI 入口：對 Layer2 候選池跑 Layer3（總經旗標 Stage1 + 跨股排序
 重疊過高的候選股，例如2330、2454）——那個判斷權責放錯地方，這個階段還沒配
 權重，只能用粗略的二元指標，不管候選股基本面多強都整檔犧牲掉。Active Share
 現在完全交給 Allocator 配完權重後，由 Compliance Checker 精確驗證+精確反饋
-處理（見 agents/compliance_checker.py、agents/allocator.py 的
+處理（見 agents/compliance_checker.py、agents/allocator/ 的
 apply_active_share_feedback()），詳見 layer3_cutoff.py 的模組說明。
 
 【2026-09-25】目前持有、但沒排進Layer2前40名的股票，只要還有Layer2完整分數

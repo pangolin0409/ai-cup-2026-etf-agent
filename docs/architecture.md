@@ -237,7 +237,7 @@ D-Plan 驗證失敗時仍會留下計畫紀錄（委託為空），結算後持�
 | Layer3 | `stock_selection/layer3_stage1.py`、`layer3_stage2.py` | 是 | 總經旗標、法說會判斷、跨股排序 |
 | Selector | `agents/selector.py` | 否 | 當日安全閥 + 遞補 |
 | Strategist | `agents/strategist.py` | 是（硬停損除外） | 布林 %B、死叉、倉位標籤狀態機 |
-| Allocator | `agents/allocator.py` | 否 | 權重 → 整張股數、交易成本、反饋調整 |
+| Allocator | `agents/allocator/` | 否 | 權重 → 整張股數、交易成本、反饋調整 |
 | 結算 | `settle.py`、`utils/settlement.py`、`utils/portfolio_writer.py` | 否 | 照繳交的委託以 T 日均價成交，回寫持倉 |
 | Risk Checker | `agents/risk_checker.py` | 否 | 5 個風險維度 |
 | Compliance Checker | `agents/compliance_checker.py` | 否 | 7 項競賽規則 |

@@ -12,13 +12,10 @@ import pytest
 from conftest import make_indicators, StubGeminiClient
 
 from config import settings
-from agents.allocator import (
-    PortfolioSnapshot,
-    build_allocation_plan,
-    apply_risk_feedback,
-    apply_cash_feedback,
-    calculate_base_allocation,
-)
+from agents.allocator.feedback import apply_cash_feedback, apply_risk_feedback
+from agents.allocator.orders import build_allocation_plan
+from agents.allocator.rules import calculate_base_allocation
+from agents.allocator.snapshot import PortfolioSnapshot
 from agents.risk_checker import RiskCheckerAgent, ACCEPT as RISK_ACCEPT
 from agents.compliance_checker import ComplianceCheckerAgent, PASS, CRITICAL_FAILURE
 from agents.strategist import StrategistAgent
@@ -189,7 +186,7 @@ def test_intg07_two_consecutive_trading_days():
 
     confidences = {c: s["confidence"] for c, s in strategist_result["signal_analysis"].items()}
     base_allocation = calculate_base_allocation({"A": 50.0, "B": 50.0}, ["A", "B"])
-    from agents.allocator import apply_signal_adjustment
+    from agents.allocator.rules import apply_signal_adjustment
 
     adjusted = apply_signal_adjustment(base_allocation, PortfolioSnapshot(strategist_result["signal_analysis"], holdings_after_day1, market_data_day2, 1_000_000.0))
     allocation_plan_day2, _ = build_allocation_plan(adjusted, PortfolioSnapshot({}, holdings_after_day1, market_data_day2, 1_000_000.0), 500_000.0, {})

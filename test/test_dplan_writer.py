@@ -735,7 +735,8 @@ def test_dplan40_every_allocator_adjustment_reason_has_label():
 
     from utils.dplan_writer import ADJUSTMENT_REASON_LABELS, SCORE_TARGET_REASONS
 
-    allocator_source = (Path(__file__).resolve().parent.parent / "agents" / "allocator.py").read_text(encoding="utf-8")
+    allocator_dir = Path(__file__).resolve().parent.parent / "agents" / "allocator"
+    allocator_source = "\n".join(path.read_text(encoding="utf-8") for path in sorted(allocator_dir.glob("*.py")))
     recorded_reasons = set(re.findall(r'trace\.record\("([a-z_]+)"', allocator_source))
     explained = set(ADJUSTMENT_REASON_LABELS) | set(SCORE_TARGET_REASONS) | {"signal"}  # signal 另外依訊號類型寫
 

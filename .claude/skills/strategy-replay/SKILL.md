@@ -20,7 +20,7 @@ Python 一律用 `/Users/gordonfang/opt/anaconda3/envs/profolio/bin/python3`，�
 | 情況 | 用不用 |
 |---|---|
 | 改買賣規則（停損、超買、冷卻期，`agents/strategist.py`） | ✅ |
-| 改配置或上限（單股、產業、資金再分配，`agents/allocator.py`、`config/settings.py`） | ✅ |
+| 改配置或上限（單股、產業、資金再分配，`agents/allocator/`、`config/settings.py`） | ✅ |
 | 修 bug、改 D-Plan 文字、改測試 | ❌ |
 | 改選股 Layer1–3 | ❌（Layer3 無法回測，屬 #20） |
 

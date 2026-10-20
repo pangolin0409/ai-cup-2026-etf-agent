@@ -2,34 +2,35 @@
 
 2026-09-24 之後新增的測試（load_layer2_scores / calculate_layer2_score_weight）
 接在檔案最後，不佔用 ALO 編號——修正基礎配置權重來源從舊版 historical_return
-換成 stock_selection 的 Layer2 score_pct，見 agents/allocator.py 模組說明。
+換成 stock_selection 的 Layer2 score_pct，見 agents/allocator/rules.py。
 """
 
 from conftest import make_indicators
 
 from config import settings
-from agents.allocator import (
-    PortfolioSnapshot,
+from agents.allocator import AllocatorAgent
+from agents.allocator.feedback import (
+    apply_active_share_feedback,
+    apply_cash_feedback,
+    apply_single_stock_overage_feedback,
+    apply_stock_list_changes,
+)
+from agents.allocator.orders import (
     allocate_shares_with_shared_pool,
-    apply_semiconductor_risk_off_adjustment,
-    calculate_base_allocation,
-    calculate_layer2_score_weight,
+    build_allocation_plan,
     calculate_target_shares,
     calculate_transaction_fee,
-    apply_active_share_feedback,
-    apply_single_stock_overage_feedback,
-    apply_freed_cash_to_buy_signals,
-    apply_cash_feedback,
-    apply_stock_list_changes,
-    enforce_allocation_caps,
-    apply_signal_adjustment,
-    build_allocation_plan,
-    load_layer2_scores,
-    AllocatorAgent,
-    BUY,
-    SELL,
-    HOLD,
 )
+from agents.allocator.rules import (
+    apply_freed_cash_to_buy_signals,
+    apply_semiconductor_risk_off_adjustment,
+    apply_signal_adjustment,
+    calculate_base_allocation,
+    calculate_layer2_score_weight,
+    enforce_allocation_caps,
+    load_layer2_scores,
+)
+from agents.allocator.snapshot import BUY, HOLD, SELL, PortfolioSnapshot
 
 
 # ALO-01: 基礎配置依報酬率高低分配資金
@@ -511,7 +512,7 @@ def test_shared_pool_never_exceeds_total_intended_budget():
     assert total_spent <= total_intended_budget
 
 
-# --- 半導體risk-off防禦機制（2026-10-04新增，見agents/allocator.py模組說明）---
+# --- 半導體risk-off防禦機制（2026-10-04新增，見 agents/allocator/rules.py）---
 
 
 def test_semiconductor_risk_off_adjustment_cuts_semiconductor_and_floors_telecom():
@@ -622,7 +623,7 @@ def test_allocator_agent_defaults_to_inactive_when_risk_off_key_missing():
     assert result["adjustment_history"]["semiconductor_risk_off_applied"] is False
 
 
-# --- 單日配置變動上限（2026-10-06新增，見agents/allocator.py模組說明）---
+# --- 單日配置變動上限（2026-10-06新增，見 agents/allocator/rules.py）---
 
 
 def test_daily_shift_cap_clamps_large_drop_for_non_sell_signal():
@@ -630,7 +631,7 @@ def test_daily_shift_cap_clamps_large_drop_for_non_sell_signal():
     SELL訊號，只是HOLD），應該被卡在昨天-5%的下限，不能一天內跳到3.8%。
     """
 
-    from agents.allocator import apply_daily_allocation_shift_cap, MAX_DAILY_ALLOCATION_SHIFT_PCT
+    from agents.allocator.rules import MAX_DAILY_ALLOCATION_SHIFT_PCT, apply_daily_allocation_shift_cap
 
     allocation = {"2330": 0.038}
     signal_analysis = {"2330": {"action": HOLD}}
@@ -646,7 +647,7 @@ def test_daily_shift_cap_clamps_large_drop_for_non_sell_signal():
 
 
 def test_daily_shift_cap_clamps_large_increase_for_non_sell_signal():
-    from agents.allocator import apply_daily_allocation_shift_cap, MAX_DAILY_ALLOCATION_SHIFT_PCT
+    from agents.allocator.rules import MAX_DAILY_ALLOCATION_SHIFT_PCT, apply_daily_allocation_shift_cap
 
     allocation = {"2330": 0.30}
     signal_analysis = {"2330": {"action": BUY}}
@@ -666,7 +667,7 @@ def test_daily_shift_cap_skips_sell_signal_codes():
     不該被這個防雜訊機制拖慢——即使跌幅遠超過上限，也要讓它完整執行。
     """
 
-    from agents.allocator import apply_daily_allocation_shift_cap
+    from agents.allocator.rules import apply_daily_allocation_shift_cap
 
     allocation = {"2330": 0.0}  # 硬停損全賣
     signal_analysis = {"2330": {"action": SELL}}
@@ -683,7 +684,7 @@ def test_daily_shift_cap_treats_brand_new_position_as_zero_baseline():
     配到MAX_DAILY_ALLOCATION_SHIFT_PCT，等於自動有「分批進場」的效果。
     """
 
-    from agents.allocator import apply_daily_allocation_shift_cap, MAX_DAILY_ALLOCATION_SHIFT_PCT
+    from agents.allocator.rules import MAX_DAILY_ALLOCATION_SHIFT_PCT, apply_daily_allocation_shift_cap
 
     allocation = {"2330": 0.25}
     signal_analysis = {"2330": {"action": BUY}}
@@ -706,7 +707,7 @@ def test_no_trade_band_holds_small_adjustments_only():
     """淨值 1 億、容忍 1%＝100 萬：A 只差 5 張×100 元＝50 萬→不動；B 差 20 張＝200 萬→照做；
     新買 C、出清 D 不受容忍區間限制。"""
 
-    from agents.allocator import apply_no_trade_band
+    from agents.allocator.orders import apply_no_trade_band
 
     holdings = {"A": {"shares": 50_000}, "B": {"shares": 50_000}, "D": {"shares": 10_000}}
     targets = {"A": 55_000, "B": 70_000, "C": 1_000, "D": 0}
@@ -721,7 +722,7 @@ def test_no_trade_band_holds_small_adjustments_only():
 def test_no_trade_band_never_blocks_sell_signal_or_over_limit_trim():
     """★ Strategist 賣出訊號、單股超過 10% 上限的減碼，差額再小都要照做。"""
 
-    from agents.allocator import apply_no_trade_band
+    from agents.allocator.orders import apply_no_trade_band
 
     account_value = 100_000_000.0
     holdings = {"S": {"shares": 50_000}, "X": {"shares": 105_000}}  # X 市值 1,050 萬＝10.5%，超限
@@ -737,7 +738,7 @@ def test_no_trade_band_never_blocks_sell_signal_or_over_limit_trim():
 def test_cap_daily_changes_defers_lowest_priority_beyond_limit(monkeypatch):
     """★ 超過上限時，依「賣出訊號→出清→新買→加減碼（金額大優先）」保留，其餘維持原股數。"""
 
-    from agents.allocator import cap_daily_changes
+    from agents.allocator.orders import cap_daily_changes
 
     monkeypatch.setattr(settings, "DPLAN_MAX_DAILY_CHANGES", 3)
     holdings = {"SIG": {"shares": 2_000}, "OUT": {"shares": 1_000}, "BIG": {"shares": 10_000}, "SMALL": {"shares": 10_000}}
@@ -770,7 +771,7 @@ def test_build_allocation_plan_records_actual_weight_and_reason_for_held_stock()
 
 
 def test_allocation_trace_records_each_step_and_ignores_noise():
-    from agents.allocator import AllocationTrace
+    from agents.allocator.trace import AllocationTrace
 
     trace = AllocationTrace()
     trace.record("selection_score", {"A": 0.05, "B": 0.03})
@@ -793,7 +794,7 @@ def test_allocation_trace_records_each_step_and_ignores_noise():
 #   D：BUY、持有 4 股   → 目前 2%，可加到 min(10%, 2%+5%) = 7%
 # ---------------------------------------------------------------------------
 
-from agents.allocator import apply_hold_signal_gate, cap_hold_signals_at_current
+from agents.allocator.rules import apply_hold_signal_gate, cap_hold_signals_at_current
 import pytest
 
 GATE_ACCOUNT_VALUE = 1000
@@ -856,7 +857,7 @@ def test_alo26_redistribution_capped_at_investment_target(monkeypatch):
 
 # ALO-27: 檔數只算配置 > 0 的股票：A、B 有配置、C 是 0% → 2 檔，下限 3 → 補 1 檔（C 也可以被補回）
 def test_alo27_stock_count_ignores_zero_weight(monkeypatch):
-    from agents.allocator import decide_stock_list_by_rules
+    from agents.allocator.feedback import decide_stock_list_by_rules
 
     monkeypatch.setattr(settings, "SELECTOR_TARGET_MIN", 3)
     candidate_pool = [{"code": code, "sector": "金融"} for code in "ABCD"]

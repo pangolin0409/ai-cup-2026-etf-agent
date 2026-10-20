@@ -101,7 +101,7 @@ def validate_strategist_llm_output(result: dict, expected_codes: set[str]) -> tu
 
 
 # validate_allocator_llm_output 已移除：Allocator 收回所有 LLM 呼叫（含加減股票的
-# 判斷），改用 agents/allocator.py 的 decide_stock_list_by_rules() 純規則運算，
+# 判斷），改用 agents/allocator/feedback.py 的 decide_stock_list_by_rules() 純規則運算，
 # 不再需要對 LLM 輸出做 schema 驗證。
 
 

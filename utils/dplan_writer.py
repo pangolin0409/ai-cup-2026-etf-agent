@@ -33,7 +33,7 @@ from typing import Callable
 
 from jsonschema import Draft202012Validator
 
-from agents.allocator import load_layer2_scores
+from agents.allocator.rules import load_layer2_scores
 from agents.compliance_checker import check_cash_ratio, check_single_stock_limit, check_stock_count
 from agents.selector import calculate_crowdedness
 from config import settings
@@ -1015,14 +1015,14 @@ def build_orders(
 # ⑦ agent_metadata
 # ---------------------------------------------------------------------------
 
-_CODE_VERSION_GLOB_DIRS = ["agents", "prompts"]
+_CODE_VERSION_GLOB_DIRS = ["agents", "agents/allocator", "prompts"]
 _CODE_VERSION_EXTRA_FILES = ["config/settings.py"]
 
 
 def compute_code_version() -> str:
     """用會影響決策行為的檔案內容算 sha256 前 12 碼，當成 code_version。
 
-    專案沒有 git repo，內容雜湊比手動維護版本號可靠：只要 agents/*.py、
+    專案沒有 git repo，內容雜湊比手動維護版本號可靠：只要 agents/*.py、agents/allocator/*.py、
     config/settings.py 或 prompts/*.txt 有任何改動（包含改參數、改
     prompt——指南明講這些都算「改版」），雜湊值就會自動跟著變，不用記得
     手動 bump 版本號。

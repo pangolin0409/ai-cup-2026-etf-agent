@@ -29,7 +29,7 @@ SOX_CUMULATIVE_DECLINE_THRESHOLD_PCT時觸發，觸發後至少維持
 SOX_RISK_OFF_MIN_HOLD_DAYS天（重複觸發不重新計時，見
 _apply_min_hold_transition()）。觸發期間：
 - agents/selector.py：把排名最弱的半導體持股換成電信三雄裡還沒持有的一檔
-- agents/allocator.py：半導體持股配置打五折，電信三雄保底拿到一筆配置
+- agents/allocator/rules.py：半導體持股配置打五折，電信三雄保底拿到一筆配置
 
 跨天狀態（目前是不是在防禦模式、還剩幾天冷卻）存在記憶庫市場層
 （utils/memory_store.py 的 semiconductor_risk_off）。

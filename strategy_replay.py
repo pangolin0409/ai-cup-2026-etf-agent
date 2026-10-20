@@ -410,7 +410,7 @@ def _import_project(code_root: Path) -> dict:
     import agents.meta_agent as meta_agent_module
     import agents.strategist as strategist_module
     import orchestrator
-    from agents.allocator import calculate_transaction_fee
+    from agents.allocator.orders import calculate_transaction_fee
     from utils.market_data import MarketDataLoader
     from utils.portfolio_writer import settle_positions
     from utils.state_manager import create_initial_state

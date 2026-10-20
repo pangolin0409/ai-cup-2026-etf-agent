@@ -2,7 +2,7 @@
 
 2026-09-25：Active Share 預防性排除（apply_crowdedness_exclusion）已經拔掉，
 那個判斷權責改交給 Allocator 配完權重後的精確反饋迴圈（見
-agents/compliance_checker.py、agents/allocator.py 的
+agents/compliance_checker.py、agents/allocator/ 的
 apply_active_share_feedback()），舊測試一併移除，不留沒人叫的函數測試。
 """
 

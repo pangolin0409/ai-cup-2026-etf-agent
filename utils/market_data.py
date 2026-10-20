@@ -324,7 +324,7 @@ class MarketDataLoader:
             return market_data
 
         # 初賽官方規則：當日交易的成交價格用「當日成交均價」，不是收盤價
-        # （收盤價只用在算 NAV，見 agents/allocator.py、utils/portfolio_writer.py）。
+        # （收盤價只用在算 NAV，見 agents/allocator/、utils/portfolio_writer.py）。
         # 上市股查 TWSE、上櫃股查 TPEx——兩個交易所各自的API，不能混用同一份
         # 端點。查不到均價（API失敗、當天沒交易）就退回收盤價當備援並記錄下來，
         # 不能讓整個 pipeline 因為這個次要資料源掛掉。

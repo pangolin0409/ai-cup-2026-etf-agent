@@ -29,7 +29,8 @@ build_executed_plan() 會把它換算成「舊持股全部賣出」。settle.py 
 import json
 
 from config import settings
-from agents.allocator import BUY, SELL, calculate_transaction_fee
+from agents.allocator.orders import calculate_transaction_fee
+from agents.allocator.snapshot import BUY, SELL
 from agents.strategist import POSITION_TAG_FULL
 
 FALLBACK_TO_CASH = "FALLBACK_TO_CASH"

@@ -13,7 +13,9 @@ import pytest
 from conftest import make_indicators, StubGeminiClient
 
 from config import settings
-from agents.allocator import AllocatorAgent, BUY, SELL, PortfolioSnapshot, apply_buy_signal_floor
+from agents.allocator import AllocatorAgent
+from agents.allocator.rules import apply_buy_signal_floor
+from agents.allocator.snapshot import BUY, SELL, PortfolioSnapshot
 from agents.compliance_checker import ComplianceCheckerAgent
 from agents.risk_checker import RiskCheckerAgent
 from agents.strategist import StrategistAgent
@@ -213,7 +215,7 @@ def test_blk07_confirmed_buy_gets_fixed_confidence_only_when_enabled(monkeypatch
 # BLK-08：④ 釋出 3% 依比例分（手算）：A 6%、B 3% → A +2%、B +1%
 # 關閉時照舊由配置最高的先拿：A +3% → 9%、B 不變
 def test_blk08_freed_cash_split_pro_rata_only_when_enabled(monkeypatch):
-    from agents.allocator import apply_freed_cash_to_buy_signals
+    from agents.allocator.rules import apply_freed_cash_to_buy_signals
 
     pre_signal = {"S": 0.03, "A": 0.06, "B": 0.03}
     post_signal = {"S": 0.0, "A": 0.06, "B": 0.03}
