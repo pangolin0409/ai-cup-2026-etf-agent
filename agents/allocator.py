@@ -194,12 +194,7 @@ def _fill_pool_into_codes(allocation: dict, codes: list[str], pool_amount: float
     for code in ranking:
         if remaining <= 0:
             break
-        limit = (
-            settings.TSMC_ALLOCATION_LIMIT
-            if code == settings.TSMC_STOCK_CODE
-            else settings.OTHER_STOCK_ALLOCATION_LIMIT
-        )
-        room = max(limit - adjusted.get(code, 0.0), 0.0)
+        room = max(limit_for(code) - adjusted.get(code, 0.0), 0.0)
         add = min(room, remaining)
         adjusted[code] = adjusted.get(code, 0.0) + add
         remaining -= add
@@ -328,11 +323,7 @@ def cap_hold_signals_at_current(
 def _buy_signal_room(code: str, allocation: dict, snapshot: PortfolioSnapshot) -> float:
     """BUY 股票還能加碼多少%：同時受單股上限、單日變動上限（MAX_DAILY_ALLOCATION_SHIFT_PCT）限制。"""
 
-    single_stock_limit = (
-        settings.TSMC_ALLOCATION_LIMIT if code == settings.TSMC_STOCK_CODE else settings.OTHER_STOCK_ALLOCATION_LIMIT
-    )
-    yesterday_pct = snapshot.current_weight(code)
-    ceiling = min(single_stock_limit, yesterday_pct + MAX_DAILY_ALLOCATION_SHIFT_PCT)
+    ceiling = min(limit_for(code), snapshot.current_weight(code) + MAX_DAILY_ALLOCATION_SHIFT_PCT)
     return max(ceiling - allocation.get(code, 0.0), 0.0)
 
 
@@ -492,11 +483,7 @@ def apply_semiconductor_risk_off_adjustment(allocation: dict, sector_by_code: di
 def enforce_allocation_caps(allocation: dict) -> dict:
     """檢查上限（步驟 3）：2330 <= 25%，其他 <= 10%。"""
 
-    capped = {}
-    for code, value in allocation.items():
-        limit = settings.TSMC_ALLOCATION_LIMIT if code == settings.TSMC_STOCK_CODE else settings.OTHER_STOCK_ALLOCATION_LIMIT
-        capped[code] = min(value, limit)
-    return capped
+    return {code: min(value, limit_for(code)) for code, value in allocation.items()}
 
 
 def apply_risk_feedback(allocation: dict, suggested_adjustments: dict) -> dict:
@@ -615,30 +602,17 @@ def apply_cash_feedback(allocation: dict, cash_adjustment: dict) -> dict:
     if gap == 0:
         return adjusted
 
-    ranking = sorted(adjusted, key=lambda c: adjusted[c], reverse=True)
-    remaining = abs(gap)
+    if gap > 0:
+        adjusted, _ = _fill_pool_into_codes(adjusted, list(adjusted), gap)
+        return adjusted
 
-    if gap < 0:
-        for code in ranking:
-            if remaining <= 0:
-                break
-            trim = min(adjusted[code], remaining)
-            adjusted[code] -= trim
-            remaining -= trim
-    else:
-        for code in ranking:
-            if remaining <= 0:
-                break
-            limit = (
-                settings.TSMC_ALLOCATION_LIMIT
-                if code == settings.TSMC_STOCK_CODE
-                else settings.OTHER_STOCK_ALLOCATION_LIMIT
-            )
-            room = max(limit - adjusted[code], 0.0)
-            add = min(room, remaining)
-            adjusted[code] += add
-            remaining -= add
-
+    remaining = -gap
+    for code in sorted(adjusted, key=lambda c: adjusted[c], reverse=True):
+        if remaining <= 0:
+            break
+        trim = min(adjusted[code], remaining)
+        adjusted[code] -= trim
+        remaining -= trim
     return adjusted
 
 
@@ -674,12 +648,7 @@ def apply_single_stock_overage_feedback(allocation: dict, overage_adjustment: di
     for code in overage_adjustment.get("violating_codes", []):
         if code not in adjusted:
             continue
-        limit = (
-            settings.TSMC_ALLOCATION_LIMIT
-            if code == settings.TSMC_STOCK_CODE
-            else settings.OTHER_STOCK_ALLOCATION_LIMIT
-        )
-        adjusted[code] = min(adjusted[code], limit * settings.SINGLE_STOCK_OVERAGE_TARGET_RATIO)
+        adjusted[code] = min(adjusted[code], limit_for(code) * settings.SINGLE_STOCK_OVERAGE_TARGET_RATIO)
     return adjusted
 
 
@@ -884,6 +853,45 @@ def calculate_transaction_fee(trade_action: str, trade_value: float) -> float:
     return 0.0
 
 
+def _price_order(code: str, target_shares: int, snapshot: PortfolioSnapshot) -> dict:
+    """一檔股票的委託：股數差、方向，以及用當日成交均價算的成交金額與交易成本（未四捨五入）。"""
+
+    current_shares = snapshot.shares_of(code)
+    shares_to_trade = target_shares - current_shares
+    trade_action = BUY if shares_to_trade > 0 else SELL if shares_to_trade < 0 else HOLD
+    trade_value = abs(shares_to_trade) * snapshot.market_data[code]["average_price"]
+    return {
+        "current_shares": current_shares,
+        "shares_to_trade": shares_to_trade,
+        "trade_action": trade_action,
+        "trade_value": trade_value,
+        "transaction_fee": calculate_transaction_fee(trade_action, trade_value),
+    }
+
+
+def _summarize_plan(
+    allocation_plan: dict, orders: list[dict], current_cash: float, account_value: float, held_codes: dict[str, list[str]]
+) -> dict:
+    """彙總委託：買賣金額、交易成本、交易後現金。金額用未四捨五入的委託加總，最後才四捨五入。"""
+
+    total_buy_cost = sum(order["trade_value"] for order in orders if order["trade_action"] == BUY)
+    total_sell_proceeds = sum(order["trade_value"] for order in orders if order["trade_action"] == SELL)
+    total_transaction_fees = sum(order["transaction_fee"] for order in orders)
+    total_final_allocation = sum(item["final_allocation"] for item in allocation_plan.values())
+    final_cash = current_cash - total_buy_cost + total_sell_proceeds - total_transaction_fees
+    return {
+        "total_stocks": len([p for p in allocation_plan.values() if p["target_shares"] > 0]),
+        "total_final_allocation": round(total_final_allocation, 4),
+        "total_buy_cost": round(total_buy_cost, 2),
+        "total_sell_proceeds": round(total_sell_proceeds, 2),
+        "total_transaction_fees": round(total_transaction_fees, 2),
+        "final_cash": round(final_cash, 2),
+        "cash_ratio": round(final_cash / account_value, 4) if account_value else 0.0,
+        "no_trade_band_codes": sorted(held_codes["no_trade_band"]),
+        "deferred_codes": sorted(held_codes["deferred"]),
+    }
+
+
 def build_allocation_plan(
     final_allocation: dict,
     snapshot: PortfolioSnapshot,
@@ -897,249 +905,207 @@ def build_allocation_plan(
     （cap_daily_changes）。被維持原股數的股票，final_allocation 改記實際持股權重
     （前日收盤價計），合規檢查與 D-Plan 看到的才是真的持股，不是沒執行的目標。
 
-    這裡刻意分兩種價格用，時間點不同、不能混用：
-    - order_sizing_price（前一日收盤價）：算 target_shares，即 D-Plan 要送出去
-      的委託股數，對應官方下單公式的「前日收盤價」。
-    - settlement_price（當日成交均價）：算 trade_cost/transaction_fee 跟現金
-      流水帳——這是官方規定的「當日交易的成交價格」，收盤後才會知道，只能用在
-      事後結算，不能用在算要下多少股。
-    現金流水帳用 current_cash（交易前的現金）當起點做正規記帳，不是用
-    account_value 反推。
+    兩種價格時間點不同、不能混用：
+    - 前一日收盤價（order_sizing_close）：算 target_shares，對應官方下單公式。
+    - 當日成交均價（average_price）：算成交金額、交易成本與現金流水帳，收盤後才知道。
+    現金流水帳從 current_cash（交易前的現金）起算，不用 account_value 反推。
     """
 
-    allocation_plan = {}
-    total_buy_cost = 0.0
-    total_sell_proceeds = 0.0
-    total_transaction_fees = 0.0
-
-    market_data, account_value = snapshot.market_data, snapshot.account_value
-    target_shares_by_code = allocate_shares_with_shared_pool(final_allocation, market_data, account_value)
+    target_shares_by_code = allocate_shares_with_shared_pool(final_allocation, snapshot.market_data, snapshot.account_value)
     target_shares_by_code, band_held_codes = apply_no_trade_band(target_shares_by_code, snapshot)
     target_shares_by_code, deferred_codes = cap_daily_changes(target_shares_by_code, snapshot)
     policy_notes = {code: NO_TRADE_BAND_NOTE.format(band=settings.NO_TRADE_BAND_PCT) for code in band_held_codes}
-    policy_notes.update(
-        {code: DEFERRED_CHANGE_NOTE.format(limit=settings.DPLAN_MAX_DAILY_CHANGES) for code in deferred_codes}
-    )
+    policy_notes.update({code: DEFERRED_CHANGE_NOTE.format(limit=settings.DPLAN_MAX_DAILY_CHANGES) for code in deferred_codes})
 
+    allocation_plan, orders = {}, []
     for code, allocation_pct in final_allocation.items():
-        indicators = market_data.get(code)
-        if not indicators:
+        if not snapshot.market_data.get(code):
             continue
-        settlement_price = indicators["average_price"]
-        target_shares = target_shares_by_code.get(code, 0)
-        current_shares = snapshot.shares_of(code)
-        shares_to_trade = target_shares - current_shares
-        trade_action = BUY if shares_to_trade > 0 else SELL if shares_to_trade < 0 else HOLD
-        trade_value = abs(shares_to_trade) * settlement_price
-        transaction_fee = calculate_transaction_fee(trade_action, trade_value)
-        if code in policy_notes and account_value:
+        if code in policy_notes and snapshot.account_value:
             allocation_pct = snapshot.current_weight(code)
-
-        if trade_action == BUY:
-            total_buy_cost += trade_value
-        elif trade_action == SELL:
-            total_sell_proceeds += trade_value
-        total_transaction_fees += transaction_fee
-
+        order = _price_order(code, target_shares_by_code.get(code, 0), snapshot)
+        orders.append(order)
         allocation_plan[code] = {
             "final_allocation": round(allocation_pct, 4),
-            "target_shares": target_shares,
-            "current_holding": current_shares,
-            "shares_to_trade": shares_to_trade,
-            "trade_action": trade_action,
-            "trade_cost": round(trade_value, 2),
-            "transaction_fee": round(transaction_fee, 2),
+            "target_shares": target_shares_by_code.get(code, 0),
+            "current_holding": order["current_shares"],
+            "shares_to_trade": order["shares_to_trade"],
+            "trade_action": order["trade_action"],
+            "trade_cost": round(order["trade_value"], 2),
+            "transaction_fee": round(order["transaction_fee"], 2),
             "reasoning": policy_notes.get(code) or stock_details.get(code, {}).get("reason", "依配置公式計算"),
             "adjustments": (adjustment_trace or {}).get(code, []),
             "policy_note": policy_notes.get(code),
         }
 
-    total_final_allocation = sum(item["final_allocation"] for item in allocation_plan.values())
-    final_cash = current_cash - total_buy_cost + total_sell_proceeds - total_transaction_fees
-    summary = {
-        "total_stocks": len([p for p in allocation_plan.values() if p["target_shares"] > 0]),
-        "total_final_allocation": round(total_final_allocation, 4),
-        "total_buy_cost": round(total_buy_cost, 2),
-        "total_sell_proceeds": round(total_sell_proceeds, 2),
-        "total_transaction_fees": round(total_transaction_fees, 2),
-        "final_cash": round(final_cash, 2),
-        "cash_ratio": round(final_cash / account_value, 4) if account_value else 0.0,
-        "no_trade_band_codes": sorted(band_held_codes),
-        "deferred_codes": sorted(deferred_codes),
-    }
+    held_codes = {"no_trade_band": band_held_codes, "deferred": deferred_codes}
+    summary = _summarize_plan(allocation_plan, orders, current_cash, snapshot.account_value, held_codes)
     return allocation_plan, summary
+
+
+def build_signal_allocation(snapshot: PortfolioSnapshot, layer2_scores: dict, trace: AllocationTrace) -> dict:
+    """信號驅動的目標配置：Layer2 分數 → 信心度 → SELL 減碼 → 釋出資金 → 單日上限 → BUY 鎖。
+
+    單日上限排在 SELL 減碼之後：SELL 是 Strategist 的風控決定，不受防雜訊上限拖慢。
+    """
+
+    selected_stocks = list(snapshot.signal_analysis)
+    confidences = {code: signal["confidence"] for code, signal in snapshot.signal_analysis.items()}
+    score_weights = {code: calculate_layer2_score_weight(code, layer2_scores) for code in selected_stocks}
+    allocation = calculate_base_allocation(score_weights, selected_stocks)
+    trace.record("selection_score", allocation)
+    allocation = apply_confidence_adjustment(allocation, confidences)
+    trace.record("confidence", allocation)
+    pre_signal_allocation = allocation
+    allocation = apply_signal_adjustment(allocation, snapshot)
+    trace.record("signal", allocation)
+    allocation = apply_freed_cash_to_buy_signals(pre_signal_allocation, allocation, snapshot)
+    trace.record("freed_cash", allocation)
+    allocation = apply_daily_allocation_shift_cap(allocation, snapshot)
+    trace.record("shift_cap", allocation)
+    if settings.ALLOCATOR_BUY_LOCK_ENABLED:
+        allocation = apply_buy_signal_floor(allocation, snapshot)
+        trace.record("buy_lock", allocation)
+    return allocation
+
+
+def _apply_stock_count_feedback(
+    allocation: dict, stock_count_adjustment: dict, state: PipelineState, trace: AllocationTrace
+) -> tuple[dict, list[str]]:
+    """Risk、Compliance 要求調整檔數時共用：依規則挑要加減的股票。回傳 (配置, 加進來的股票)。"""
+
+    list_decision = decide_stock_list_by_rules(
+        stock_count_adjustment, allocation, state["candidate_pool"], state["market_data"]
+    )
+    allocation = apply_stock_list_changes(allocation, list_decision["stocks_to_add"], list_decision["stocks_to_remove"])
+    trace.record("stock_count", allocation)
+    return allocation, list_decision["stocks_to_add"]
+
+
+def _apply_risk_round(allocation: dict, state: PipelineState, trace: AllocationTrace) -> tuple[dict, set[str]]:
+    """Risk Checker 的反饋：個股建議權重 → 檔數 → 現金。"""
+
+    suggested_adjustments = state["risk_assessment"].get("suggested_adjustments", {})
+    allocation = apply_risk_feedback(allocation, suggested_adjustments)
+    trace.record("risk_feedback", allocation)
+    added_codes: set[str] = set()
+    stock_count_adjustment = suggested_adjustments.get("stock_count_adjustment")
+    if stock_count_adjustment:
+        allocation, stocks_to_add = _apply_stock_count_feedback(allocation, stock_count_adjustment, state, trace)
+        added_codes.update(stocks_to_add)
+    cash_adjustment = suggested_adjustments.get("cash")
+    if cash_adjustment:
+        # Risk 的現金建議放在 "suggested"，apply_cash_feedback 讀的是 "target"
+        allocation = apply_cash_feedback(allocation, {"target": cash_adjustment["suggested"]})
+        trace.record("cash", allocation)
+    return allocation, added_codes
+
+
+def _apply_compliance_round(allocation: dict, state: PipelineState, trace: AllocationTrace) -> tuple[dict, set[str]]:
+    """Compliance 的反饋，順序有意義：
+    1. 先移除候選池外的股票，檔數才用移除後的真實數字。
+    2. Active Share、單股超限的降權排在現金之前，釋出的錢同一輪就由現金反饋分掉。
+    """
+
+    feedback = state["compliance_check"].get("feedback_to_allocator", {})
+    added_codes: set[str] = set()
+    if feedback.get("stock_range_adjustment"):
+        allocation = apply_stock_list_changes(allocation, [], feedback["stock_range_adjustment"]["out_of_range_codes"])
+        trace.record("stock_range", allocation)
+    if feedback.get("stock_count_adjustment"):
+        allocation, stocks_to_add = _apply_stock_count_feedback(allocation, feedback["stock_count_adjustment"], state, trace)
+        added_codes.update(stocks_to_add)
+    if feedback.get("active_share_adjustment"):
+        allocation = apply_active_share_feedback(allocation, feedback["active_share_adjustment"])
+        trace.record("active_share", allocation)
+    if feedback.get("single_stock_overage_adjustment"):
+        allocation = apply_single_stock_overage_feedback(allocation, feedback["single_stock_overage_adjustment"])
+        trace.record("single_stock_overage", allocation)
+    if feedback.get("cash_adjustment"):
+        allocation = apply_cash_feedback(allocation, feedback["cash_adjustment"])
+        trace.record("cash", allocation)
+    return allocation, added_codes
+
+
+def apply_pending_feedback(allocation: dict, state: PipelineState, trace: AllocationTrace) -> tuple[dict, set[str]]:
+    """依 pending_feedback_source 套用 Risk 或 Compliance 的反饋。
+
+    Returns:
+        (調整後的配置, 補檔數加進來的股票——HOLD 閘門不砍，否則檔數又補不回來)
+    """
+
+    feedback_source = state.get("pending_feedback_source")
+    if feedback_source == "risk":
+        return _apply_risk_round(allocation, state, trace)
+    if feedback_source == "compliance":
+        return _apply_compliance_round(allocation, state, trace)
+    return allocation, set()
+
+
+def build_adjustment_history(state: PipelineState, risk_off_active: bool) -> dict:
+    """這一輪配置套用了哪些反饋、是第幾次重試，給下游與日誌看。"""
+
+    feedback_source = state.get("pending_feedback_source")
+    attempt_key = {"risk": "risk_attempt", "compliance": "compliance_attempt"}.get(feedback_source)
+    return {
+        "initial_allocation": True,
+        "risk_adjusted": feedback_source == "risk",
+        "compliance_adjusted": feedback_source == "compliance",
+        "semiconductor_risk_off_applied": risk_off_active,
+        "retry_count": state.get(attempt_key, 0) if attempt_key else 0,
+    }
+
+
+def build_basic_check(summary: dict) -> dict:
+    return {
+        "calculation_valid": True,
+        "cash_not_negative": summary["final_cash"] >= 0,
+        "extreme_values": summary["total_final_allocation"] > 2.5,
+        "ready_for_risk_check": True,
+    }
 
 
 class AllocatorAgent(BaseAgent):
     name = "allocator"
 
     def __init__(self, layer2_scores_loader=load_layer2_scores) -> None:
-        """layer2_scores_loader 預設走正式的 load_layer2_scores()（讀真實的
-        stock_selection/output/layer2_candidates.csv）；測試注入假分數用。
-        （2026-09-29 為軌道二乾淨雙軌加入，雙軌已於 2026-10-12 退役。）
-        """
+        """layer2_scores_loader 預設讀正式的 Layer2 分數檔；測試注入假分數用。"""
 
         self._layer2_scores_loader = layer2_scores_loader
 
     def run(self, state: PipelineState) -> dict:
-        signal_analysis = state["signal_analysis"]
-        confidences = {code: s["confidence"] for code, s in signal_analysis.items()}
-        selected_stocks = list(signal_analysis.keys())
-
-        layer2_scores = self._layer2_scores_loader()
-        return_weights = {code: calculate_layer2_score_weight(code, layer2_scores) for code in selected_stocks}
-        trace = AllocationTrace()  # 記下每一步調整讓哪幾檔權重變了多少，D-Plan 推論據此說明交易原因
-        allocation = calculate_base_allocation(return_weights, selected_stocks)
-        trace.record("selection_score", allocation)
-        allocation = apply_confidence_adjustment(allocation, confidences)
-        trace.record("confidence", allocation)
         snapshot = PortfolioSnapshot.from_state(state)
-        pre_signal_allocation = allocation
-        allocation = apply_signal_adjustment(allocation, snapshot)
-        trace.record("signal", allocation)
-        # SELL訊號釋出的資金，第一輪就分給BUY/HOLD訊號的股票，不要每天都靠Compliance
-        # 的現金反饋才補回去（見 apply_freed_cash_to_buy_signals() 的說明）。
-        allocation = apply_freed_cash_to_buy_signals(pre_signal_allocation, allocation, snapshot)
-        trace.record("freed_cash", allocation)
-        # 防止非賣出訊號的股票單日配置跳動過大（見apply_daily_allocation_shift_cap說明），
-        # 要在SELL訊號/風控override都套用完「目標」之後，但在那些機制本身的執行之前，
-        # 所以放在這裡——SELL的股票已經在上面apply_signal_adjustment算完目標，這裡跳過它們。
-        allocation = apply_daily_allocation_shift_cap(allocation, snapshot)
-        trace.record("shift_cap", allocation)
-        if settings.ALLOCATOR_BUY_LOCK_ENABLED:
-            allocation = apply_buy_signal_floor(allocation, snapshot)
-            trace.record("buy_lock", allocation)
+        trace = AllocationTrace()  # 逐步記下權重變動，D-Plan 推論據此說明交易原因
+        allocation = build_signal_allocation(snapshot, self._layer2_scores_loader(), trace)
 
         risk_off_active = state.get("semiconductor_risk_off", {}).get("active", False)
         sector_by_code = {c["code"]: c.get("sector", "未分類") for c in state.get("candidate_pool", [])}
+        semiconductor_codes_during_risk_off = {
+            code for code, sector in sector_by_code.items() if sector == settings.SEMICONDUCTOR_SECTOR_NAME
+        } if risk_off_active else set()
         if risk_off_active:
             allocation = apply_semiconductor_risk_off_adjustment(allocation, sector_by_code)
             trace.record("risk_off", allocation)
 
-        adjustment_history = {
-            "initial_allocation": True,
-            "risk_adjusted": False,
-            "compliance_adjusted": False,
-            "semiconductor_risk_off_applied": risk_off_active,
-            "retry_count": 0,
-        }
-        stock_count_added_codes: set[str] = set()  # 合規補檔數加進來的股票，HOLD 閘門不砍
-        semiconductor_codes_during_risk_off = {
-            code for code, sector in sector_by_code.items() if sector == settings.SEMICONDUCTOR_SECTOR_NAME
-        } if risk_off_active else set()
-
-        # HOLD 閘門跑兩次（#6）：這裡先跑，反饋調整（補檔數、現金）才看得到真實的配置——
-        # 回放 10/16 實測：閘門只在最後跑時，補檔數算成 21 檔不用補，閘門歸零後只剩 17 檔。
-        # 最後再跑一次，攔住現金反饋加回 HOLD 的錢。
+        # HOLD 閘門跑兩次（#6）：反饋前先跑，補檔數與現金反饋才看得到真實配置；反饋後再跑，攔住加回 HOLD 的錢
         allocation = apply_hold_signal_gate(
             allocation, snapshot, exempt_codes=set(), ineligible_buy_codes=semiconductor_codes_during_risk_off
         )
         trace.record("hold_gate", allocation)
-
-        feedback_source = state.get("pending_feedback_source")
-        if feedback_source == "risk":
-            suggested_adjustments = state["risk_assessment"].get("suggested_adjustments", {})
-            allocation = apply_risk_feedback(allocation, suggested_adjustments)
-            trace.record("risk_feedback", allocation)
-
-            # apply_risk_feedback() 故意跳過 "cash"（見它的註解），這裡才是真正處理的地方。
-            # risk_checker.build_suggested_adjustments() 的 cash 建議用的 key 是
-            # "suggested"，apply_cash_feedback() 讀的是 "target"，兩個 key 名字不一樣，
-            # 之前這裡完全沒呼叫 apply_cash_feedback，導致 Risk Checker 的現金不足
-            # 反饋被靜默丟掉，Allocator 收到反饋也不會真的增加現金比例。
-            # 維度3（持股結構）原本完全沒接：風險評分因為檔數不在範圍內或平均持股
-            # 太小而扣分時，Allocator 不知道要加減幾檔，重試2次都是空轉。重用
-            # decide_stock_list_by_rules()，跟 Compliance 那邊處理檔數是同一套邏輯。
-            stock_count_adjustment = suggested_adjustments.get("stock_count_adjustment")
-            if stock_count_adjustment:
-                list_decision = decide_stock_list_by_rules(
-                    stock_count_adjustment, allocation, state["candidate_pool"], state["market_data"]
-                )
-                allocation = apply_stock_list_changes(
-                    allocation, list_decision["stocks_to_add"], list_decision["stocks_to_remove"]
-                )
-                stock_count_added_codes.update(list_decision["stocks_to_add"])
-                trace.record("stock_count", allocation)
-
-            cash_adjustment = suggested_adjustments.get("cash")
-            if cash_adjustment:
-                allocation = apply_cash_feedback(allocation, {"target": cash_adjustment["suggested"]})
-                trace.record("cash", allocation)
-
-            adjustment_history["risk_adjusted"] = True
-            adjustment_history["retry_count"] = state.get("risk_attempt", 0)
-        elif feedback_source == "compliance":
-            feedback_to_allocator = state["compliance_check"].get("feedback_to_allocator", {})
-
-            # 先處理候選池外的股票（直接移除），再處理檔數——這樣 stock_count
-            # 用的「目前檔數」才是移除之後的真實數字，不是移除前的舊快照。
-            stock_range_adjustment = feedback_to_allocator.get("stock_range_adjustment")
-            if stock_range_adjustment:
-                allocation = apply_stock_list_changes(
-                    allocation, [], stock_range_adjustment["out_of_range_codes"]
-                )
-                trace.record("stock_range", allocation)
-
-            stock_count_adjustment = feedback_to_allocator.get("stock_count_adjustment")
-            if stock_count_adjustment:
-                list_decision = decide_stock_list_by_rules(
-                    stock_count_adjustment, allocation, state["candidate_pool"], state["market_data"]
-                )
-                allocation = apply_stock_list_changes(
-                    allocation, list_decision["stocks_to_add"], list_decision["stocks_to_remove"]
-                )
-                stock_count_added_codes.update(list_decision["stocks_to_add"])
-                trace.record("stock_count", allocation)
-
-            # Active Share 調整要在 cash_adjustment 之前：降低重疊股權重會釋出
-            # 資金，讓 apply_cash_feedback 在同一輪就能把釋出的資金依現有邏輯
-            # 重新分配掉，不用等下一次重試。
-            active_share_adjustment = feedback_to_allocator.get("active_share_adjustment")
-            if active_share_adjustment:
-                allocation = apply_active_share_feedback(allocation, active_share_adjustment)
-                trace.record("active_share", allocation)
-
-            # 單股超限調整理由跟Active Share一樣要排在cash_adjustment之前：降低權重會
-            # 釋出資金，讓apply_cash_feedback能在同一輪就把釋出的資金重新分配掉。
-            overage_adjustment = feedback_to_allocator.get("single_stock_overage_adjustment")
-            if overage_adjustment:
-                allocation = apply_single_stock_overage_feedback(allocation, overage_adjustment)
-                trace.record("single_stock_overage", allocation)
-
-            cash_adjustment = feedback_to_allocator.get("cash_adjustment")
-            if cash_adjustment:
-                allocation = apply_cash_feedback(allocation, cash_adjustment)
-                trace.record("cash", allocation)
-
-            adjustment_history["compliance_adjusted"] = True
-            adjustment_history["retry_count"] = state.get("compliance_attempt", 0)
-
-        # 第二次 HOLD 閘門：攔住反饋調整（現金反饋加碼占比最高的股票）加回 HOLD 的錢
+        allocation, stock_count_added_codes = apply_pending_feedback(allocation, state, trace)
         allocation = apply_hold_signal_gate(
-            allocation,
-            snapshot,
-            exempt_codes=stock_count_added_codes,
-            ineligible_buy_codes=semiconductor_codes_during_risk_off,
+            allocation, snapshot, exempt_codes=stock_count_added_codes, ineligible_buy_codes=semiconductor_codes_during_risk_off
         )
         trace.record("hold_gate", allocation)
-
         allocation = enforce_allocation_caps(allocation)
         trace.record("allocation_cap", allocation)
 
         allocation_plan, summary = build_allocation_plan(
             allocation, snapshot, state["current_cash"], state["stock_details"], adjustment_trace=trace.adjustments
         )
-
-        basic_check = {
-            "calculation_valid": True,
-            "cash_not_negative": summary["final_cash"] >= 0,
-            "extreme_values": summary["total_final_allocation"] > 2.5,
-            "ready_for_risk_check": True,
-        }
-
         return {
             "allocation_plan": allocation_plan,
             "allocation_summary": summary,
-            "adjustment_history": adjustment_history,
-            "basic_check": basic_check,
+            "adjustment_history": build_adjustment_history(state, risk_off_active),
+            "basic_check": build_basic_check(summary),
         }
