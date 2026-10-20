@@ -14,7 +14,7 @@ layer1_backtest.py 測的是「Layer1篩完之後，短期報酬贏不贏隨機�
 驗證邏輯：同一期裡，比較「Layer1通過組」vs「Layer1沒通過組」的踩雷比例。
 
 用法：
-    python3 stock_selection/layer1_landmine_test.py
+    python3 research/layer1_landmine_test.py
 """
 
 import csv
@@ -26,8 +26,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from config import settings  # noqa: E402
 from stock_selection.data_sources import fetch_monthly_revenue_for_period, fetch_twse_margin_balance_as_of  # noqa: E402
-from stock_selection.layer1_backtest import evaluate_layer1_as_of  # noqa: E402
-from stock_selection.layer2_backtest import (  # noqa: E402
+from research.layer1_backtest import evaluate_layer1_as_of  # noqa: E402
+from research.layer2_backtest import (  # noqa: E402
     HISTORY_BUFFER_DAYS,
     SELECTION_DATES,
     _available_revenue_month,

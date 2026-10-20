@@ -471,7 +471,7 @@ def apply_semiconductor_risk_off_adjustment(allocation: dict, sector_by_code: di
        三雄（settings.TELECOM_DEFENSIVE_WHITELIST，均分；只處理Selector
        已經換進selected_stocks的那幾檔，不在allocation裡的不處理）。
     3. 剩下的部分按比例灌回其他非半導體、非電信三雄的持股——跟
-       stock_selection/semiconductor_risk_off_rebalance_backtest.py 校準
+       research/semiconductor_risk_off_rebalance_backtest.py 校準
        時用的調整公式一致，數字(0.5、5%)是從那份回測抓出來的保守初始值，
        不是網格搜尋裡表現最好的邊緣值（同一份歷史資料拿來驗證訊號存在、
        又拿來校準參數，magnitude本身就會比實際上線樂觀，保守值是刻意的

@@ -104,7 +104,7 @@ class MarketDataLoader:
         # 布林通道%B（2026-09-28新增）：K值有0-100的天花板，強勢股一旦發動
         # 很容易長期貼著90分位線鈍化，同一部位連續好幾天都被判定超買（見
         # config/settings.py MIN_HOLDING_DAYS_BEFORE_TECHNICAL_SELL 旁的說明、
-        # agents/strategist_turnover_backtest.py 的驗證）。布林通道用「收盤價
+        # commit 13233bc 的 strategist_turnover_backtest.py 驗證）。布林通道用「收盤價
         # 相對N日均價±標準差」的相對位置算超買，沒有K值這種有界指標的鈍化
         # 問題。%B = (收盤價-下軌) / (上軌-下軌)：0=貼下軌，1=貼上軌，>1=已經
         # 站上上軌。

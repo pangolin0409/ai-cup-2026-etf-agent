@@ -11,7 +11,7 @@ Layer2三因子權重網格搜索（2026-09-27）
 前瞻報酬率只抓一次，不同權重組合只是重新正規化+加權，不用重打任何API。
 
 用法：
-    python3 stock_selection/layer2_weight_search.py
+    python3 research/layer2_weight_search.py
 """
 
 import csv
@@ -23,7 +23,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from config import settings  # noqa: E402
-from stock_selection.layer2_backtest import (  # noqa: E402
+from research.layer2_backtest import (  # noqa: E402
     BENCHMARK_TICKER,
     FORWARD_TRADING_DAYS,
     HISTORY_BUFFER_DAYS,

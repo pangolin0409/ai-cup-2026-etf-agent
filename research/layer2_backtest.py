@@ -22,7 +22,7 @@ Layer3的AI總經判斷完全沒辦法回溯（見對話紀錄——總經背景
 只能等真實前瞻資料累積（main.py 每天真實執行）才能驗證。
 
 用法：
-    python3 stock_selection/layer2_backtest.py
+    python3 research/layer2_backtest.py
 """
 
 import csv

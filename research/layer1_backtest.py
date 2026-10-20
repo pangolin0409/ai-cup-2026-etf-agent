@@ -18,7 +18,7 @@ Layer1基本面硬濾網歷史回測（2026-09-27）
   「現在的股數 x 當時收盤價」近似，股數變動慢，近似誤差可接受。
 
 用法：
-    python3 stock_selection/layer1_backtest.py
+    python3 research/layer1_backtest.py
 """
 
 import csv
@@ -37,7 +37,7 @@ from stock_selection.data_sources import (  # noqa: E402
     fetch_twse_margin_balance_as_of,
 )
 from stock_selection.layer1_filter import evaluate_layer1  # noqa: E402
-from stock_selection.layer2_backtest import (  # noqa: E402
+from research.layer2_backtest import (  # noqa: E402
     BENCHMARK_TICKER,
     HISTORY_BUFFER_DAYS,
     SELECTION_DATES,
@@ -51,7 +51,7 @@ from stock_selection.layer2_backtest import (  # noqa: E402
     collect_episode_raw_data,
     equal_weighted_return,
 )
-from stock_selection.layer2_weight_search import rank_and_test, weighted_score  # noqa: E402
+from research.layer2_weight_search import rank_and_test, weighted_score  # noqa: E402
 from utils.official_universe import load_official_stock_universe  # noqa: E402
 from utils.trading_calendar import list_trading_days  # noqa: E402
 

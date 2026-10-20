@@ -280,7 +280,7 @@ def fetch_all_margin_balance() -> dict[str, float]:
 
 def fetch_twse_margin_balance_as_of(as_of_date: str, lookback_days: int = MARGIN_BALANCE_LOOKBACK_DAYS) -> dict[str, float]:
     """回傳 {code: 融資餘額(張)}，往回找 as_of_date（含）以前最近一個有資料的
-    交易日——只有TWSE（上市），供回測用（見 stock_selection/layer1_backtest.py）。
+    交易日——只有TWSE（上市），供回測用（見 research/layer1_backtest.py）。
 
     TPEx（上櫃）的融資餘額API沒有date參數、永遠只給「今天」，回測時上櫃股這項
     只能算資料不足，是資料源本身的限制，跟法人籌碼因子同一種缺口（見
@@ -537,7 +537,7 @@ def fetch_all_institutional_flow_twse(
     每支股票各打一次（150檔共用同一份，跟第一層的月營收/融資餘額同一個模式）。
 
     as_of_date（YYYY-MM-DD，選填）：往前找的錨點日期，預設 today()（每日流程
-    正常用法）。回測（見 stock_selection/layer2_backtest.py）需要「只用歷史
+    正常用法）。回測（見 research/layer2_backtest.py）需要「只用歷史
     某天以前的資料」，不能用 today() 當錨點，所以開放外部指定——T86本身就支援
     指定日期查詢，只是這裡原本寫死錨點是今天，不是資料源限制。
     """

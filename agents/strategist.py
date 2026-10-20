@@ -8,7 +8,7 @@ Strategist Agent - 根據技術面規則生成買賣信號
 schema 驗證時，退回 generate_signal_for_stock() 這個純規則版本。
 
 【2026-09-28 換手率修正】用真實8天log重放驗證過（見
-agents/strategist_turnover_backtest.py，8天內SELL次數從32次降到18次）：
+commit 13233bc 的 strategist_turnover_backtest.py，8天內SELL次數從32次降到18次）：
 - 超買偵測從「K > 90分位線」改用布林通道%B（見evaluate_overbought_sell()），
   K是0-100的有界指標，強勢股一旦發動很容易長期貼著90分位線鈍化，布林通道
   相對均價±標準差算，沒有這個天花板問題。判斷式進一步改成「曾經站上通道、

@@ -26,7 +26,7 @@ from itertools import product
 
 import pandas as pd
 
-from stock_selection.us_market_leading_indicator_backtest import (
+from research.us_market_leading_indicator_backtest import (
     LOOKBACK_YEARS_FOR_LONG_TERM_TEST,
     PROJECT_ROOT,
     align_us_prior_day_to_tw_next_trading_day,
