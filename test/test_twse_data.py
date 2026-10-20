@@ -1,6 +1,9 @@
 """utils/twse_data.py：純離線測試，requests.get一律monkeypatch掉，不連真的網路。"""
 
+import pytest
+
 import utils.twse_data as twse_mod
+from utils.exchange_common import ExchangeFetchError
 
 
 class _FakeResponse:
@@ -69,10 +72,8 @@ def test_load_average_price_falls_back_to_regular_session_only_when_no_after_hou
     assert result == 100.0
 
 
-def test_load_average_price_falls_back_when_after_hours_endpoint_fails(monkeypatch):
-    """BFT41U本身查詢失敗（網路問題、API改版）不該讓均價整個查不到，
-    退回只用一般盤的結果。
-    """
+def test_load_average_price_raises_when_after_hours_endpoint_fails(monkeypatch):
+    """BFT41U連線失敗要丟例外：少了盤後定價的量，算出來的均價就不是官方均價（#32）。"""
 
     def fake_get(url, params, timeout):
         if url == twse_mod.TWSE_STOCK_DAY_URL:
@@ -83,9 +84,34 @@ def test_load_average_price_falls_back_when_after_hours_endpoint_fails(monkeypat
 
     monkeypatch.setattr(twse_mod.requests, "get", fake_get)
 
-    result = twse_mod.load_average_price("2330", "2026-10-07")
+    with pytest.raises(ExchangeFetchError, match="網路逾時"):
+        twse_mod.load_average_price("2330", "2026-10-07")
 
-    assert result == 100.0
+
+def test_load_average_price_raises_when_stock_day_endpoint_fails(monkeypatch):
+    """STOCK_DAY連線失敗不能回 None：None 代表「當天無成交」，結算會記成未成交（#32）。"""
+
+    def fake_get(url, params, timeout):
+        raise twse_mod.requests.ConnectionError("連不上")
+
+    monkeypatch.setattr(twse_mod.requests, "get", fake_get)
+
+    with pytest.raises(ExchangeFetchError, match="連不上"):
+        twse_mod.load_average_price("2330", "2026-10-07", after_hours_data={})
+
+
+def test_load_closing_prices_raises_on_connection_failure_but_not_on_no_data(monkeypatch):
+    """連線失敗丟例外；stat 不是 OK（休市、還沒公布）是「沒資料」，回空 dict。"""
+
+    def fail(url, params, timeout):
+        raise twse_mod.requests.Timeout("逾時")
+
+    monkeypatch.setattr(twse_mod.requests, "get", fail)
+    with pytest.raises(ExchangeFetchError):
+        twse_mod.load_closing_prices("2026-10-07")
+
+    monkeypatch.setattr(twse_mod.requests, "get", lambda url, params, timeout: _FakeResponse({"stat": "很抱歉，沒有符合條件的資料!"}))
+    assert twse_mod.load_closing_prices("2026-10-07") == {}
 
 
 def test_load_average_price_returns_none_when_no_regular_session_data(monkeypatch):

@@ -27,6 +27,8 @@ OpenAPI swagger定義（openapi.twse.com.tw/v1/swagger.json），盤後定價交
 
 import requests
 
+from utils.exchange_common import ROC_YEAR_OFFSET, ExchangeFetchError
+
 TWSE_STOCK_DAY_URL = "https://www.twse.com.tw/exchangeReport/STOCK_DAY"
 TWSE_AFTER_HOURS_FIXED_PRICE_URL = "https://www.twse.com.tw/exchangeReport/BFT41U"
 TWSE_DAILY_CLOSE_ALL_URL = "https://www.twse.com.tw/exchangeReport/MI_INDEX"
@@ -37,17 +39,24 @@ DAILY_CLOSE_PRICE_COLUMN = 8  # fields: 證券代號, 證券名稱, 成交股數
 DAILY_QUOTE_COLUMNS = {"Open": 5, "High": 6, "Low": 7, "Close": 8}
 
 
+def _get_json(url: str, params: dict) -> dict:
+    """GET 一個 TWSE 端點；連線失敗或回傳不是 JSON 丟 ExchangeFetchError。
+
+    payload 的 stat 不是 OK（休市、還沒公布、查無資料）屬於「沒資料」，交給呼叫端判斷。
+    """
+
+    try:
+        response = requests.get(url, params=params, timeout=REQUEST_TIMEOUT_SECONDS)
+        response.raise_for_status()
+        return response.json()
+    except (requests.RequestException, ValueError) as exc:
+        raise ExchangeFetchError(f"TWSE {url} 查詢失敗（{params}）：{exc}") from exc
+
+
 def _fetch_month_data(stock_code: str, date: str) -> list[list[str]]:
     """抓 date 那個月份、該股票每個交易日的原始資料（TWSE 這個端點一次回傳整個月）。"""
 
-    query_date = date.replace("-", "")
-    response = requests.get(
-        TWSE_STOCK_DAY_URL,
-        params={"response": "json", "date": query_date, "stockNo": stock_code},
-        timeout=REQUEST_TIMEOUT_SECONDS,
-    )
-    response.raise_for_status()
-    payload = response.json()
+    payload = _get_json(TWSE_STOCK_DAY_URL, {"response": "json", "date": date.replace("-", ""), "stockNo": stock_code})
     if payload.get("stat") != "OK":
         return []
     return payload.get("data", [])
@@ -57,7 +66,7 @@ def _parse_roc_date(roc_date: str) -> str:
     """把 TWSE 用的民國日期（115/09/18）轉成西元格式（2026-09-18）。"""
 
     year, month, day = roc_date.split("/")
-    return f"{int(year) + 1911}-{month}-{day}"
+    return f"{int(year) + ROC_YEAR_OFFSET}-{month}-{day}"
 
 
 def _fetch_after_hours_fixed_price_data(date: str) -> dict[str, tuple[float, float]]:
@@ -66,21 +75,10 @@ def _fetch_after_hours_fixed_price_data(date: str) -> dict[str, tuple[float, flo
     盤後定價交易成交的股票不會出現在這份資料裡（這是報表本身的行為，不是
     查詢錯誤），呼叫端用 .get(code, (0.0, 0.0)) 處理缺值。
 
-    這個端點查不到資料就回傳空字典，不拋例外——盤後定價交易查不到時，均價
-    退回只用STOCK_DAY正常盤的結果，不應該讓整個均價查詢失敗。
+    連線失敗丟 ExchangeFetchError：少了盤後定價的量，算出來的均價就不是官方均價。
     """
 
-    query_date = date.replace("-", "")
-    try:
-        response = requests.get(
-            TWSE_AFTER_HOURS_FIXED_PRICE_URL,
-            params={"response": "json", "date": query_date},
-            timeout=REQUEST_TIMEOUT_SECONDS,
-        )
-        response.raise_for_status()
-        payload = response.json()
-    except (requests.RequestException, ValueError):
-        return {}
+    payload = _get_json(TWSE_AFTER_HOURS_FIXED_PRICE_URL, {"response": "json", "date": date.replace("-", "")})
     if payload.get("stat") != "OK":
         return {}
 
@@ -106,9 +104,9 @@ def load_average_price(
     官方規則明確要求均價要包含盤後定價交易（見模組說明的2026-10-08修正），
     零股、鉅額交易本來就不在STOCK_DAY跟BFT41U任何一份報表裡，不用額外處理。
 
-    查不到一般盤資料（當天沒交易、股票代碼錯誤、API 失敗）回傳 None，呼叫端要
-    自己決定 fallback（見 market_data.py 用收盤價當備援）。盤後定價交易那塊
-    查不到就當作0處理（退回只用一般盤的均價），不會讓整筆查詢失敗。
+    查不到一般盤資料（當天沒交易、股票代碼錯誤）回傳 None，呼叫端要自己決定
+    fallback（見 market_data.py 用收盤價當備援）。任一端點連線失敗丟
+    ExchangeFetchError。
 
     after_hours_data 是選填的 {代號: (股數, 金額)} 查詢表——批次呼叫
     load_average_prices() 時，當天的盤後定價交易只會對整個市場打一次
@@ -116,10 +114,7 @@ def load_average_price(
     呼叫這個函式時沒有傳就自己再查一次。
     """
 
-    try:
-        rows = _fetch_month_data(stock_code, date)
-    except (requests.RequestException, ValueError, KeyError):
-        return None
+    rows = _fetch_month_data(stock_code, date)
 
     regular_shares = regular_amount = None
     for row in rows:
@@ -166,19 +161,10 @@ def load_daily_quotes(date: str) -> dict[str, dict[str, float]]:
 
     給 utils/market_data.py 補 yfinance 缺的K棒用（2026-10-13 實測：yfinance 整個漏掉
     10/12，系統把 10/8 當成「前日」，委託股數用到舊價格）。當天無成交（「--」）的
-    股票不放進結果；查詢失敗或該日沒有資料回傳空字典。
+    股票不放進結果；該日沒有資料回傳空字典，連線失敗丟 ExchangeFetchError。
     """
 
-    try:
-        response = requests.get(
-            TWSE_DAILY_CLOSE_ALL_URL,
-            params={"response": "json", "date": date.replace("-", ""), "type": "ALLBUT0999"},
-            timeout=REQUEST_TIMEOUT_SECONDS,
-        )
-        response.raise_for_status()
-        payload = response.json()
-    except (requests.RequestException, ValueError):
-        return {}
+    payload = _get_json(TWSE_DAILY_CLOSE_ALL_URL, {"response": "json", "date": date.replace("-", ""), "type": "ALLBUT0999"})
     if payload.get("stat") != "OK":
         return {}
 
@@ -213,8 +199,8 @@ def load_closing_prices(date: str) -> dict[str, float]:
     6669 緯穎分割前一天差 5,185 元），即使 auto_adjust=False 也一樣。
 
     用 MI_INDEX（每日收盤行情）一次查全市場，不是 STOCK_DAY 逐檔逐月查。
-    當天沒有成交的股票收盤價欄位是「--」，不放進結果；查詢失敗或該日沒有
-    資料（休市、還沒公布）回傳空字典，呼叫端自行決定 fallback。
+    當天沒有成交的股票收盤價欄位是「--」，不放進結果；該日沒有資料（休市、
+    還沒公布）回傳空字典，連線失敗丟 ExchangeFetchError，呼叫端自行決定 fallback。
     """
 
     return {code: quote["Close"] for code, quote in load_daily_quotes(date).items()}

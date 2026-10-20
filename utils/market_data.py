@@ -18,6 +18,7 @@ import yfinance as yf
 
 from config import settings
 from utils import tpex_data, twse_data
+from utils.exchange_common import ExchangeFetchError
 from utils.official_universe import load_official_stock_universe
 from utils.trading_calendar import previous_trading_day
 
@@ -30,6 +31,16 @@ class MarketDataError(Exception):
 ORDER_SIZING_SOURCE_TWSE = "twse"
 ORDER_SIZING_SOURCE_TPEX = "tpex"
 ORDER_SIZING_SOURCE_YFINANCE = "yfinance"
+
+
+def _exchange_or_empty(errors: list[str], fetch, *args, **kwargs) -> dict:
+    """交易所連線失敗時回空 dict，原因記進 errors；呼叫端照「查不到」的路徑降級。"""
+
+    try:
+        return fetch(*args, **kwargs)
+    except ExchangeFetchError as exc:
+        errors.append(str(exc))
+        return {}
 
 
 class MarketDataLoader:
@@ -234,12 +245,12 @@ class MarketDataLoader:
             is_otc = official_universe.get(code, {}).get("market_type") == "上櫃"
             if is_otc:
                 if sizing_date not in tpex_closes_by_date:
-                    tpex_closes_by_date[sizing_date] = tpex_data.load_closing_prices(sizing_date)
+                    tpex_closes_by_date[sizing_date] = _exchange_or_empty(errors, tpex_data.load_closing_prices, sizing_date)
                 exchange_close = tpex_closes_by_date[sizing_date].get(code)
                 source = ORDER_SIZING_SOURCE_TPEX
             else:
                 if sizing_date not in twse_closes_by_date:
-                    twse_closes_by_date[sizing_date] = twse_data.load_closing_prices(sizing_date)
+                    twse_closes_by_date[sizing_date] = _exchange_or_empty(errors, twse_data.load_closing_prices, sizing_date)
                 exchange_close = twse_closes_by_date[sizing_date].get(code)
                 source = ORDER_SIZING_SOURCE_TWSE
 
@@ -283,7 +294,7 @@ class MarketDataLoader:
             market = "上櫃" if official_universe.get(code, {}).get("market_type") == "上櫃" else "上市"
             if market not in exchange_quotes_by_market:
                 loader = tpex_data.load_daily_quotes if market == "上櫃" else twse_data.load_daily_quotes
-                exchange_quotes_by_market[market] = loader(basis_date)
+                exchange_quotes_by_market[market] = _exchange_or_empty(errors, loader, basis_date)
             return exchange_quotes_by_market[market].get(code)
 
         for code in stock_codes:
@@ -326,13 +337,13 @@ class MarketDataLoader:
         # 初賽官方規則：當日交易的成交價格用「當日成交均價」，不是收盤價
         # （收盤價只用在算 NAV，見 agents/allocator/、utils/portfolio_writer.py）。
         # 上市股查 TWSE、上櫃股查 TPEx——兩個交易所各自的API，不能混用同一份
-        # 端點。查不到均價（API失敗、當天沒交易）就退回收盤價當備援並記錄下來，
+        # 端點。查不到均價（連線失敗、當天沒交易）就退回收盤價當備援並記錄下來，
         # 不能讓整個 pipeline 因為這個次要資料源掛掉。
         fetched_codes = list(market_data.keys())
         twse_codes = [c for c in fetched_codes if official_universe.get(c, {}).get("market_type") != "上櫃"]
         tpex_codes = [c for c in fetched_codes if official_universe.get(c, {}).get("market_type") == "上櫃"]
-        average_prices = twse_data.load_average_prices(twse_codes, date)
-        average_prices.update(tpex_data.load_average_prices(tpex_codes))
+        average_prices = _exchange_or_empty(errors, twse_data.load_average_prices, twse_codes, date)
+        average_prices.update(_exchange_or_empty(errors, tpex_data.load_average_prices, tpex_codes))
         for code, indicators in market_data.items():
             if code in average_prices:
                 indicators["average_price"] = average_prices[code]

@@ -108,11 +108,11 @@ def simulate_settlement(
 
     try:
         settlement_prices, warnings = fetch_settlement_prices(date, codes, record["reference_closes"])
-    except SettlementError:
+    except SettlementError as exc:
         if fallback_closes is None:
             raise
         settlement_prices = {code: {"average_price": fallback_closes.get(code), "close": fallback_closes.get(code)} for code in codes}
-        warnings = ["交易所 T 日均價抓不到，成本價暫用資料包收盤價估算（股數、現金、淨值仍以資料包為準）"]
+        warnings = [f"交易所 T 日均價抓不到，成本價暫用資料包收盤價估算（股數、現金、淨值仍以資料包為準）：{exc}"]
 
     holdings, cash, nav, unfilled_codes = settle_positions(
         old_holdings, record["current_cash"], target_plan, SUBMITTED_ORDERS, record["signal_analysis"], settlement_prices

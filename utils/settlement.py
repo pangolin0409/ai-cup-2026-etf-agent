@@ -13,6 +13,7 @@ import json
 
 from config import settings
 from utils import tpex_data, twse_data
+from utils.exchange_common import ExchangeFetchError
 from utils.official_universe import load_official_stock_universe
 from utils.trading_calendar import previous_trading_day
 
@@ -80,19 +81,12 @@ def build_target_plan_from_orders(current_holdings: dict, orders: list[dict]) ->
     return target_plan
 
 
-def fetch_settlement_prices(date: str, codes: list[str], reference_closes: dict[str, float]) -> tuple[dict, list[str]]:
-    """抓 T 日官方成交均價與收盤價，回傳 ({代號: {average_price, close}}, 警告訊息)。
+def _fetch_exchange_prices(date: str, listed_codes: list[str], otc_codes: list[str]) -> tuple[dict, dict]:
+    """回傳 (收盤價, 成交均價)；收盤行情整份查不到就拒絕結算。
 
-    上市：均價用 STOCK_DAY + 盤後定價（twse_data.load_average_prices），收盤價用
-    MI_INDEX。上櫃：TPEx 只給最新一天，指定 expected_date 核對日期。
-
-    兩個交易所的收盤行情都查不到 T 日資料時直接拒絕結算——多半是還沒收盤或
-    還沒公布，這時候結算會把所有委託都當成未成交，帳本就壞了。
+    均價查不到的股票不在結果裡，代表當天無成交（停牌），結算當成未成交。
+    連線失敗不能這樣處理：成交了卻記成未成交，成本價會算錯，所以丟 ExchangeFetchError。
     """
-
-    official_universe = load_official_stock_universe()
-    otc_codes = [c for c in codes if official_universe.get(c, {}).get("market_type") == "上櫃"]
-    listed_codes = [c for c in codes if c not in otc_codes]
 
     listed_closes = twse_data.load_closing_prices(date) if listed_codes else {}
     otc_closes = tpex_data.load_closing_prices(date) if otc_codes else {}
@@ -103,7 +97,27 @@ def fetch_settlement_prices(date: str, codes: list[str], reference_closes: dict[
 
     average_prices = twse_data.load_average_prices(listed_codes, date) if listed_codes else {}
     average_prices.update(tpex_data.load_average_prices(otc_codes, expected_date=date) if otc_codes else {})
-    closing_prices = {**listed_closes, **otc_closes}
+    return {**listed_closes, **otc_closes}, average_prices
+
+
+def fetch_settlement_prices(date: str, codes: list[str], reference_closes: dict[str, float]) -> tuple[dict, list[str]]:
+    """抓 T 日官方成交均價與收盤價，回傳 ({代號: {average_price, close}}, 警告訊息)。
+
+    上市：均價用 STOCK_DAY + 盤後定價（twse_data.load_average_prices），收盤價用
+    MI_INDEX。上櫃：TPEx 只給最新一天，指定 expected_date 核對日期。
+
+    兩個交易所的收盤行情都查不到 T 日資料時直接拒絕結算——多半是還沒收盤或
+    還沒公布，這時候結算會把所有委託都當成未成交，帳本就壞了。交易所連線失敗
+    也一樣拒絕。
+    """
+
+    official_universe = load_official_stock_universe()
+    otc_codes = [c for c in codes if official_universe.get(c, {}).get("market_type") == "上櫃"]
+    listed_codes = [c for c in codes if c not in otc_codes]
+    try:
+        closing_prices, average_prices = _fetch_exchange_prices(date, listed_codes, otc_codes)
+    except ExchangeFetchError as exc:
+        raise SettlementError(f"交易所連線失敗，先不要結算（稍後重跑）：{exc}") from exc
 
     warnings: list[str] = []
     settlement_prices: dict = {}

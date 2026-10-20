@@ -11,6 +11,7 @@ import settle as settle_module
 from config import settings
 from utils import market_data as market_data_module
 from utils import settlement, tpex_data, twse_data
+from utils.exchange_common import ExchangeFetchError
 from utils.market_data import MarketDataLoader
 from utils.settlement import (
     SettlementError,
@@ -343,3 +344,56 @@ def test_setl17_unknown_outcome_filled_uses_simulated_cost(tmp_path, monkeypatch
 
     assert holding["shares"] == 6000
     assert holding["avg_cost"] > 40.0  # 5000 股 40 元＋1000 股 44 元加權
+
+
+def _stub_exchange(monkeypatch, closes=None, average_prices=None, fail=None):
+    """交易所端點：fail 給 "close"／"average" 時那一支丟連線失敗，其餘回傳給定值。"""
+
+    def respond(kind, value):
+        def fetch(*args, **kwargs):
+            if fail == kind:
+                raise ExchangeFetchError("TWSE 連線逾時")
+            return dict(value or {})
+        return fetch
+
+    monkeypatch.setattr(settlement, "load_official_stock_universe", lambda: {})  # 全部當上市
+    monkeypatch.setattr(twse_data, "load_closing_prices", respond("close", closes))
+    monkeypatch.setattr(twse_data, "load_average_prices", respond("average", average_prices))
+
+
+# SETL-18: ★ 結算時均價連線失敗要拒絕結算，不能把有成交的委託記成未成交（成本價會錯，#32）
+@pytest.mark.parametrize("fail", ["close", "average"])
+def test_setl18_exchange_connection_failure_refuses_settlement(monkeypatch, fail):
+    _stub_exchange(monkeypatch, closes={"2890": 44.05}, average_prices={"2890": 44.0}, fail=fail)
+
+    with pytest.raises(SettlementError, match="連線失敗.*TWSE 連線逾時"):
+        settlement.fetch_settlement_prices("2026-10-08", ["2890"], {"2890": 44.65})
+
+
+# SETL-19: 均價查不到但連線正常＝當天無成交（停牌），照常結算，均價留 None 給 settle_positions 當未成交
+def test_setl19_no_trade_day_is_not_a_connection_failure(monkeypatch):
+    _stub_exchange(monkeypatch, closes={"2890": 44.05, "6669": 2600.0}, average_prices={"2890": 44.0})
+
+    prices, warnings = settlement.fetch_settlement_prices("2026-10-08", ["2890", "6669"], {})
+
+    assert prices == {
+        "2890": {"average_price": 44.0, "close": 44.05},
+        "6669": {"average_price": None, "close": 2600.0},
+    }
+    assert warnings == []
+
+
+# SETL-20: ★ 正式模式均價連線失敗：成本價退用資料包收盤價加權（不是沿用盤前成本），警告要留原因
+def test_setl20_official_connection_failure_estimates_cost_with_close(tmp_path, monkeypatch):
+    orders = [{"ticker": "2890", "side": "BUY", "shares": 1000, "decision_ref": "D1"}]
+    _write_plan_and_portfolio(tmp_path, monkeypatch, orders)
+    _stub_exchange(monkeypatch, closes={"2890": 44.05}, fail="average")
+    pack = _official_pack(
+        holdings=[{"code": "2890", "shares": 6000, "receivable_shares": 0, "close_price": 44.05, "tradable_weight": 0.2}],
+    )
+
+    result = settle_module.settle_official(_write_pack(tmp_path, pack))
+
+    # (5000 股 × 40 + 1000 股 × 44.05) ÷ 6000 = 40.675
+    assert result["snapshot"]["holdings"]["2890"]["avg_cost"] == pytest.approx(40.675, abs=0.01)
+    assert any("TWSE 連線逾時" in w for w in result["warnings"])

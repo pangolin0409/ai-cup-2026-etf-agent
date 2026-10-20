@@ -17,6 +17,7 @@ import pandas as pd
 
 from config import settings
 from utils import tpex_data, twse_data
+from utils.exchange_common import ExchangeFetchError
 from utils.trading_calendar import (
     is_on_or_after_competition_start,
     is_trading_day,
@@ -166,20 +167,24 @@ def _fetch_yfinance_closes(date: str, codes: list[str], universe: dict) -> dict[
 
 def fetch_closing_prices(date: str, codes: list[str], universe: dict) -> dict[str, tuple[float, str]]:
     """指定日期的收盤價與出處：{代號: (收盤價, 出處)}。上市 TWSE、上櫃 TPEx（只有最新一天），
-    其餘退回 yfinance。"""
+    其餘退回 yfinance。交易所連線失敗也退回 yfinance，出處欄會顯示 yfinance。"""
 
     listed = [c for c in codes if universe.get(c, {}).get("market_type") != "上櫃"]
     otc = [c for c in codes if c not in listed]
 
     prices: dict[str, tuple[float, str]] = {}
-    if listed:
-        for code, close in twse_data.load_closing_prices(date).items():
-            if code in listed:
-                prices[code] = (close, PRICE_SOURCE_TWSE)
-    if otc:
-        for code, close in tpex_data.load_closing_prices(date).items():
-            if code in otc:
-                prices[code] = (close, PRICE_SOURCE_TPEX)
+    exchanges = (
+        (listed, twse_data.load_closing_prices, PRICE_SOURCE_TWSE),
+        (otc, tpex_data.load_closing_prices, PRICE_SOURCE_TPEX),
+    )
+    for market_codes, loader, source in exchanges:
+        if not market_codes:
+            continue
+        try:
+            exchange_closes = loader(date)
+        except ExchangeFetchError:
+            continue  # 降級結果以出處欄呈現，儀表板沒有事件檔可寫
+        prices.update({code: (close, source) for code, close in exchange_closes.items() if code in market_codes})
 
     missing = [c for c in codes if c not in prices]
     for code, close in _fetch_yfinance_closes(date, missing, universe).items():

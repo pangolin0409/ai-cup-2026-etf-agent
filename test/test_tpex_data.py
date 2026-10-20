@@ -1,6 +1,9 @@
 """utils/tpex_data.py：純離線測試，requests.get一律monkeypatch掉，不連真的網路。"""
 
+import pytest
+
 import utils.tpex_data as tpex_mod
+from utils.exchange_common import ExchangeFetchError
 
 
 class _FakeResponse:
@@ -59,7 +62,9 @@ def test_load_average_prices_falls_back_to_regular_session_only_when_no_after_ho
     assert result["6446"] == 100.0
 
 
-def test_load_average_prices_falls_back_when_after_hours_endpoint_fails(monkeypatch):
+def test_load_average_prices_raises_when_after_hours_endpoint_fails(monkeypatch):
+    """盤後定價連線失敗要丟例外：少了盤後的量，均價就不是官方均價（#32）。"""
+
     def fake_get(url, timeout):
         if url == tpex_mod.TPEX_DAILY_CLOSE_QUOTES_URL:
             return _FakeResponse([_mainboard_row("6446", "1000", "100000")])
@@ -69,9 +74,23 @@ def test_load_average_prices_falls_back_when_after_hours_endpoint_fails(monkeypa
 
     monkeypatch.setattr(tpex_mod.requests, "get", fake_get)
 
-    result = tpex_mod.load_average_prices(["6446"])
+    with pytest.raises(ExchangeFetchError, match="網路逾時"):
+        tpex_mod.load_average_prices(["6446"])
 
-    assert result["6446"] == 100.0
+
+def test_load_closing_prices_raises_on_connection_failure_but_not_on_wrong_date(monkeypatch):
+    """連線失敗丟例外；最新一天不是要的日期屬於「沒資料」，回空 dict。"""
+
+    def fail(url, timeout):
+        raise tpex_mod.requests.ConnectionError("連不上")
+
+    monkeypatch.setattr(tpex_mod.requests, "get", fail)
+    with pytest.raises(ExchangeFetchError):
+        tpex_mod.load_closing_prices("2026-10-08")
+
+    stale_row = {"SecuritiesCompanyCode": "6446", "Date": "1151007", "Close": "100"}
+    monkeypatch.setattr(tpex_mod.requests, "get", lambda url, timeout: _FakeResponse([stale_row]))
+    assert tpex_mod.load_closing_prices("2026-10-08") == {}
 
 
 def test_load_average_prices_only_returns_wanted_codes(monkeypatch):

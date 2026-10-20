@@ -14,6 +14,8 @@
 
 import pandas as pd
 
+from utils import market_data as market_data_module
+from utils.exchange_common import ExchangeFetchError
 from utils.market_data import MarketDataLoader
 
 
@@ -145,3 +147,17 @@ def test_indicator_history_takes_days_before_latest_and_skips_nan():
         {"MA20": 3.0, "MA60": 30.0, "K": 30.0, "D": 25.0, "bb_pct_b": 0.3},
         {"MA20": 4.0, "MA60": 40.0, "K": 40.0, "D": 35.0, "bb_pct_b": 0.4},
     ]
+
+
+def test_exchange_connection_failure_degrades_and_records_reason():
+    """交易所連線失敗：照「查不到」的路徑降級（回空 dict），原因寫進 errors，不能默默吞掉（#32）。"""
+
+    def fail(date):
+        raise ExchangeFetchError("TPEx 連線逾時")
+
+    errors: list[str] = []
+
+    assert market_data_module._exchange_or_empty(errors, fail, "2026-10-08") == {}
+    assert errors == ["TPEx 連線逾時"]
+    assert market_data_module._exchange_or_empty(errors, lambda date: {"6446": 100.0}, "2026-10-08") == {"6446": 100.0}
+    assert len(errors) == 1

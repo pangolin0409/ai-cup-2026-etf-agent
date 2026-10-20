@@ -27,10 +27,22 @@ tpex_mainboard_daily_close_quotes的「成交股數」單位是「股」——�
 
 import requests
 
+from utils.exchange_common import ROC_YEAR_OFFSET, ExchangeFetchError
+
 TPEX_DAILY_CLOSE_QUOTES_URL = "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes"
 TPEX_AFTER_HOURS_FIXED_PRICE_URL = "https://www.tpex.org.tw/openapi/v1/tpex_off_market"
 REQUEST_TIMEOUT_SECONDS = 10
-ROC_YEAR_OFFSET = 1911
+
+
+def _get_rows(url: str) -> list[dict]:
+    """GET 一個 TPEx OpenAPI 端點；連線失敗或回傳不是 JSON 丟 ExchangeFetchError。"""
+
+    try:
+        response = requests.get(url, timeout=REQUEST_TIMEOUT_SECONDS)
+        response.raise_for_status()
+        return response.json()
+    except (requests.RequestException, ValueError) as exc:
+        raise ExchangeFetchError(f"TPEx {url} 查詢失敗：{exc}") from exc
 
 
 def to_roc_compact_date(date: str) -> str:
@@ -52,16 +64,10 @@ def _fetch_after_hours_fixed_price_data(expected_date: str | None = None) -> dic
     （已經把張換算成股）；當天沒有盤後定價交易成交的股票不會出現在這份資料裡。
 
     跟 tpex_mainboard_daily_close_quotes 一樣沒有歷史日期參數，只能查「今天」。
-    查不到資料就回傳空字典，不拋例外——盤後定價交易查不到時，均價退回只用
-    一般盤的結果，不應該讓整個均價查詢失敗。
+    連線失敗丟 ExchangeFetchError：少了盤後定價的量，算出來的均價就不是官方均價。
     """
 
-    try:
-        response = requests.get(TPEX_AFTER_HOURS_FIXED_PRICE_URL, timeout=REQUEST_TIMEOUT_SECONDS)
-        response.raise_for_status()
-        rows = response.json()
-    except (requests.RequestException, ValueError):
-        return {}
+    rows = _get_rows(TPEX_AFTER_HOURS_FIXED_PRICE_URL)
 
     result: dict[str, tuple[float, float]] = {}
     for row in rows:
@@ -86,17 +92,13 @@ def load_average_prices(stock_codes: list[str], expected_date: str | None = None
     端點沒有日期參數，只能拿最新一天（見模組說明的資料源限制）。給
     expected_date 時只採用該日的資料，最新一天不是 expected_date 就回傳空字典——
     結算（settle.py）一定要給，避免收盤資料還沒公布時拿前一天的均價當成交價。
+    任一端點連線失敗丟 ExchangeFetchError。
     """
 
     if not stock_codes:
         return {}
 
-    try:
-        response = requests.get(TPEX_DAILY_CLOSE_QUOTES_URL, timeout=REQUEST_TIMEOUT_SECONDS)
-        response.raise_for_status()
-        rows = response.json()
-    except (requests.RequestException, ValueError):
-        return {}
+    rows = _get_rows(TPEX_DAILY_CLOSE_QUOTES_URL)
 
     after_hours_data = _fetch_after_hours_fixed_price_data(expected_date)
 
@@ -128,14 +130,10 @@ def load_daily_quotes(expected_date: str) -> dict[str, dict[str, float]]:
 
     端點只給最新一天：最新一天不是 expected_date 就回傳空字典（回放過去日期一定會
     這樣，正式在 T-1 晚上執行時最新一天正好是 T-1）。當天無成交的股票不放進結果。
+    連線失敗丟 ExchangeFetchError。
     """
 
-    try:
-        response = requests.get(TPEX_DAILY_CLOSE_QUOTES_URL, timeout=REQUEST_TIMEOUT_SECONDS)
-        response.raise_for_status()
-        rows = response.json()
-    except (requests.RequestException, ValueError):
-        return {}
+    rows = _get_rows(TPEX_DAILY_CLOSE_QUOTES_URL)
 
     quotes: dict[str, dict[str, float]] = {}
     for row in rows:
@@ -157,15 +155,10 @@ def load_closing_prices(expected_date: str) -> dict[str, float]:
     交易所公布的前日收盤價），但 TPEx 端點只給最新一天：最新一天不是
     expected_date 時回傳空字典，呼叫端退回 yfinance 並記錄警告——回放過去
     日期時一定會走到這條路，正式比賽 T-1 晚上執行時最新一天正好是 T-1。
-    當天無成交的股票（Close 不是數字）不放進結果。
+    當天無成交的股票（Close 不是數字）不放進結果；連線失敗丟 ExchangeFetchError。
     """
 
-    try:
-        response = requests.get(TPEX_DAILY_CLOSE_QUOTES_URL, timeout=REQUEST_TIMEOUT_SECONDS)
-        response.raise_for_status()
-        rows = response.json()
-    except (requests.RequestException, ValueError):
-        return {}
+    rows = _get_rows(TPEX_DAILY_CLOSE_QUOTES_URL)
 
     closing_prices: dict[str, float] = {}
     for row in rows:
