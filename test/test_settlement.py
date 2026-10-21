@@ -240,7 +240,7 @@ def test_setl10_official_import_uses_datapack_numbers_and_reports_differences(tm
     assert snapshot["holdings"]["2890"]["shares"] == 3000
     assert snapshot["holdings"]["2890"]["avg_cost"] == 40.0  # 賣出不改成本，來自自己的紀錄
     assert any("現金" in line for line in result["differences"])  # 自己模擬的現金不是 1,087,500
-    assert (settings.DATAPACKS_DIR / "datapack_2026-10-12.json").exists()
+    assert (settings.REPORTS_DIR / "2026-10-08" / "datapack_2026-10-12.json").exists()  # 作業日資料夾
 
 
 # SETL-11: ★ 資料包說委託整批作廢：持股不變，自己模擬也要當成沒有委託（不能以為賣掉了）

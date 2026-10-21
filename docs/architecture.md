@@ -51,7 +51,7 @@ flowchart TB
         MEM[("跨天記憶庫（ADR-0012）<br/>data/memory_store.json<br/>data/memory_history/<br/>倉位標籤、冷卻期、超限寬限期、<br/>risk-off、Active Share 連續天數")]
         PLAN[("data/plan_records/<br/>plan_&lt;date&gt;.json<br/>（盤前持倉、委託、記憶提案）")]
         WARN[("data/warning_log.json<br/>警告紀錄")]
-        DPK[("data/datapacks/<br/>匯入過的資料包")]
+        DPK[("reports/作業日/<br/>匯入過的資料包（與 D-Plan、報告書同資料夾）")]
         ETF[("data/active_etf_holdings.json")]
     end
 

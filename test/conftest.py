@@ -32,6 +32,15 @@ def isolate_memory_store(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "MEMORY_HISTORY_DIR", tmp_path / "memory" / "memory_history")
 
 
+@pytest.fixture(autouse=True)
+def isolate_reports_dir(tmp_path, monkeypatch):
+    """D-Plan、報告書、資料包存檔都寫 reports/{作業日}/，測試一律導到 tmp_path，不碰真實的 reports/。"""
+
+    from config import settings
+
+    monkeypatch.setattr(settings, "REPORTS_DIR", tmp_path / "reports")
+
+
 class StubGeminiClient:
     """假的 GeminiClient，call_with_guardrail 永遠直接用 fallback_fn，逼系統走規則版路徑。
 

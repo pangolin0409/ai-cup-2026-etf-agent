@@ -10,6 +10,9 @@ holdings[].shares——股數、現金、淨值一律以資料包為準，不再
 
 資料包不提供成本價、持有天數、倉位標籤（Strategist 判斷停損／超買減碼要用），這三樣
 沿用自己依實際成交算出來的紀錄（merge_into_portfolio）。
+
+存放：跟 D-Plan、報告書放同一個作業日資料夾 reports/{作業日}/（utils/runtime/report_paths.py）；
+主辦方下載的檔案放進去就算存檔，內容相同不再另寫一份。10/21 前的存檔在 settings.DATAPACKS_DIR，只讀。
 """
 
 import json
@@ -17,6 +20,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from config import settings
+from utils.runtime.report_paths import reports_dir_for_plan
 from utils.runtime.trading_calendar import previous_trading_day
 
 DATAPACK_DOC_TYPE = "DataPack"
@@ -33,8 +37,33 @@ class DataPackError(Exception):
     """資料包不能用（格式不對、隊伍不符、前一日結算尚未產生）。"""
 
 
+def datapack_dir(trade_date: str) -> Path:
+    """trade_date 的資料包所在的作業日資料夾；作業日＝資料包的結算日（前一交易日）。"""
+
+    return reports_dir_for_plan(settings.REPORTS_DIR, trade_date)
+
+
 def datapack_path(trade_date: str) -> Path:
-    return settings.DATAPACKS_DIR / f"datapack_{trade_date}.json"
+    return datapack_dir(trade_date) / f"datapack_{trade_date}.json"
+
+
+def _datapack_files_in_folder(trade_date: str) -> list[Path]:
+    """作業日資料夾裡 trade_date 的資料包：檔名含 datapack（不分大小寫）和交易日，含主辦方原檔名。"""
+
+    folder = datapack_dir(trade_date)
+    if not folder.exists():
+        return []
+    return sorted(path for path in folder.glob("*.json") if "datapack" in path.name.lower() and trade_date in path.name)
+
+
+def find_archived_datapack(trade_date: str) -> Path | None:
+    """先找作業日資料夾，再找 10/21 前的舊存檔位置（settings.DATAPACKS_DIR）。"""
+
+    in_folder = _datapack_files_in_folder(trade_date)
+    if in_folder:
+        return in_folder[-1]
+    legacy = settings.DATAPACKS_DIR / f"datapack_{trade_date}.json"
+    return legacy if legacy.exists() else None
 
 
 def load_datapack(path: Path) -> dict:
@@ -45,13 +74,18 @@ def load_datapack(path: Path) -> dict:
 
 
 def load_archived_datapack(trade_date: str) -> dict | None:
-    path = datapack_path(trade_date)
-    return load_datapack(path) if path.exists() else None
+    path = find_archived_datapack(trade_date)
+    return load_datapack(path) if path else None
 
 
 def archive_datapack(pack: dict) -> Path:
-    settings.DATAPACKS_DIR.mkdir(parents=True, exist_ok=True)
+    """存進作業日資料夾；資料夾裡已有內容相同的資料包（例：使用者放進來的主辦方原檔）就不再寫。"""
+
+    for existing in _datapack_files_in_folder(pack["trade_date"]):
+        if load_datapack(existing) == pack:
+            return existing
     path = datapack_path(pack["trade_date"])
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(pack, ensure_ascii=False, indent=2), encoding="utf-8")
     return path
 

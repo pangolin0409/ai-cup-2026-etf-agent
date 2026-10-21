@@ -21,3 +21,38 @@ def test_find_dplan_files_prefers_dated_folder_then_legacy(tmp_path):
     dated.write_text("{}", encoding="utf-8")
     assert find_dplan_files(tmp_path, "2026-10-28", "T1") == [dated]
     assert find_dplan_files(tmp_path, "2026-10-29") == []
+
+
+# RPT-03：★ 主辦方原檔（DataPack_16_<交易日>.json）已放在作業日資料夾 → 匯入存檔不再寫第二份
+def test_archive_datapack_reuses_organizer_file_in_dated_folder():
+    import json
+
+    from config import settings
+    from utils.data.datapack import archive_datapack, load_archived_datapack
+
+    pack = {"doc_type": "DataPack", "trade_date": "2026-10-22", "as_of_date": "2026-10-21", "holdings": []}
+    folder = settings.REPORTS_DIR / "2026-10-21"
+    folder.mkdir(parents=True)
+    organizer_file = folder / "DataPack_16_2026-10-22.json"
+    organizer_file.write_text(json.dumps(pack), encoding="utf-8")
+
+    assert archive_datapack(pack) == organizer_file
+    assert [path.name for path in folder.iterdir()] == ["DataPack_16_2026-10-22.json"]
+    assert load_archived_datapack("2026-10-22") == pack
+
+
+# RPT-04：10/21 前存在 settings.DATAPACKS_DIR 的舊資料包，對帳仍讀得到
+def test_load_archived_datapack_falls_back_to_legacy_dir(tmp_path, monkeypatch):
+    import json
+
+    from config import settings
+    from utils.data.datapack import archive_datapack, load_archived_datapack
+
+    monkeypatch.setattr(settings, "DATAPACKS_DIR", tmp_path / "legacy")
+    settings.DATAPACKS_DIR.mkdir()
+    old_pack = {"trade_date": "2026-10-14", "as_of_date": "2026-10-13"}
+    (settings.DATAPACKS_DIR / "datapack_2026-10-14.json").write_text(json.dumps(old_pack), encoding="utf-8")
+    assert load_archived_datapack("2026-10-14") == old_pack
+
+    new_pack = {"trade_date": "2026-10-28", "as_of_date": "2026-10-27"}
+    assert archive_datapack(new_pack) == settings.REPORTS_DIR / "2026-10-27" / "datapack_2026-10-28.json"
