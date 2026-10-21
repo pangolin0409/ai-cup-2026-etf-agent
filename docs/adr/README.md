@@ -18,3 +18,4 @@ ADR 只記錄**重要的架構改變**（系統結構、資料流、主要元件
 | [0010](0010-dplan-narration-blackboard.md) | D-Plan 文字改為事實黑板＋LLM 寫手＋雙層檢查 | Accepted（子決定 b 為 Proposed） | 2026-10-14 | 程式定事實與動作，LLM 依黑板撰寫，經規則檢查與 LLM 審查員把關，不過帶原因重寫、仍不過退回模板 |
 | [0011](0011-nightly-run-event-log.md) | 每晚作業的異常統一寫進事件檔，程式寫、skill 讀 | Accepted | 2026-10-15 | settle.py 與 main.py 把要人注意的事當下追加到 `logs/events/{作業日}.jsonl`（RUN_START／END、四級嚴重度），/daily-run 只讀這個檔 |
 | [0012](0012-unified-cross-day-memory-store.md) | 跨天記憶集中成單一記憶庫 | Accepted | 2026-10-18 | 6 處記憶搬進 `memory_store.json` 分個股／投組／市場三層，每欄位單一寫入者，main 存提案、settle 依成交落定 |
+| [0013](0013-trade-limits-ledger.md) | 當天限制集中成一本限制帳 | Accepted | 2026-10-21 | 限制分 0–4 級寫進黑板 `trade_limits`、只增不改，Allocator 依區間一次分配，違反官方規則才照順序讓步 |
