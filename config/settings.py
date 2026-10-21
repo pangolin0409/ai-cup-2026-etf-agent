@@ -297,6 +297,9 @@ TSMC_STOCK_CODE = "2330"
 TSMC_ALLOCATION_LIMIT = 0.25  # 2330 單支配置上限
 OTHER_STOCK_ALLOCATION_LIMIT = 0.10  # 其他單支配置上限
 SELL_HALF_POSITION_RATIO = 0.5  # 「賣 50%」的比例
+# 非 SELL 股票單日配置變動上限（限制帳第 3 級）：Allocator 每天從分數重算，不限制的話信號翻轉
+# 會讓一檔單日跳十幾個百分點（台積電曾 15%→3.8%，手續費 50 萬）
+MAX_DAILY_ALLOCATION_SHIFT_PCT = 0.05
 # BUY 鎖（#27）：BUY 信號的持股目標不低於目前持股，只有單股上限、現金水位、合規反饋能減碼。
 # 9/22–10/16 回放：33 筆 Allocator 調配置的賣出，20 筆信號是 BUY。預設關閉＝現況，回放確認後才打開。
 ALLOCATOR_BUY_LOCK_ENABLED = False
@@ -331,6 +334,9 @@ MAX_RISK_CHECK_RETRIES = 2  # Risk Checker 反饋 Allocator 的最大次數
 # 合規檢查（compliance_checker.txt）
 # ---------------------------------------------------------------------------
 CASH_RATIO_MAX = 0.25  # 官方硬規則：現金部位必須 < 投組淨值 25%，沒有官方下限
+# 限制帳讓步的觸發線（ADR-0013）：規劃現金超過這條就開始讓步。比 25% 低一個緩衝，
+# 因為整股捨入只會讓實際現金比規劃高
+CASH_RELAX_TRIGGER_RATIO = CASH_RATIO_MAX - CASH_SAFETY_BUFFER
 ROUNDING_TOLERANCE = 0.001  # 舍入誤差容許值（< 0.1%）
 
 # Active Share（主動投資比率）：投組前 ACTIVE_ETF_HOLDINGS_TOP_N 大持股，

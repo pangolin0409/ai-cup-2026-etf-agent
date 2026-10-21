@@ -51,6 +51,7 @@ from agents.base_agent import BaseAgent
 from utils.llm.gemini_client import GeminiClient
 from utils.llm.prompt_loader import load_prompt_text
 from utils.rules.reentry_cooldown import is_in_reentry_cooldown, update_reentry_cooldown_tracker
+from utils.rules.trade_limit_writers import current_weights_of, strategist_limits
 from utils.runtime.state_manager import PipelineState
 from utils.llm.validator import validate_strategist_llm_output
 
@@ -541,6 +542,17 @@ def _build_market_summary(signal_analysis: dict, is_large_decline_day: bool, ind
     }
 
 
+def half_hold_codes_blocked_from_adding(current_holdings: dict) -> set[str]:
+    """已減碼過（Half_Hold）且 HALF_HOLD_ADD_ON_POLICY 禁止加碼的持股，寫進限制帳。"""
+
+    if settings.HALF_HOLD_ADD_ON_POLICY != settings.HALF_HOLD_ADD_ON_BLOCK:
+        return set()
+    return {
+        code for code, holding in current_holdings.items()
+        if holding.get("shares", 0) > 0 and holding.get("position_tag") == POSITION_TAG_HALF_HOLD
+    }
+
+
 class StrategistAgent(BaseAgent):
     name = "strategist"
 
@@ -627,6 +639,11 @@ class StrategistAgent(BaseAgent):
         )
 
         return {
+            "trade_limits": strategist_limits(
+                signal_analysis,
+                current_weights_of(current_holdings, market_data, state.get("account_value", 0.0)),
+                half_hold_codes_blocked_from_adding(current_holdings),
+            ),
             "signal_analysis": signal_analysis,
             "market_summary": market_summary,
             "decision_sources": decision_sources,

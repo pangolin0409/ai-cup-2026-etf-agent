@@ -8,7 +8,9 @@ State 管理
 """
 
 from datetime import datetime
-from typing import Literal, Optional, TypedDict
+from typing import Annotated, Literal, Optional, TypedDict
+
+from utils.rules.trade_limits import append_limits
 
 
 class HoldingInfo(TypedDict):
@@ -75,6 +77,9 @@ class PipelineState(TypedDict, total=False):
     # 交易成本、現金估算一律用前日收盤價。main.py 一律傳 True；False 只剩
     # strategy_replay.py 回放 10/12 拆分前的舊日誌（當時當場用 T 日均價結算）
     plan_only: bool
+
+    # 當天限制帳（ADR-0013）：各節點只回傳自己新增的筆，append_limits 依序併入、只增不改
+    trade_limits: Annotated[list, append_limits]
 
     # Agent 輸出
     selected_stocks: list
@@ -149,6 +154,7 @@ def create_initial_state(
         reentry_cooldown_tracker=reentry_cooldown_tracker or {},
         semiconductor_risk_off=semiconductor_risk_off or {"active": False, "sox_cumulative_return_pct": None, "raw_triggered": False},
         plan_only=plan_only,
+        trade_limits=[],
         selected_stocks=[],
         bench_stocks=[],
         stock_details={},

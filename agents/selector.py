@@ -44,6 +44,7 @@ import json
 
 from config import settings
 from agents.base_agent import BaseAgent
+from utils.rules.trade_limit_writers import current_weights_of, selector_limits
 from utils.runtime.state_manager import PipelineState
 
 # ---------------------------------------------------------------------------
@@ -370,7 +371,19 @@ class SelectorAgent(BaseAgent):
         if bench:
             selection_summary += f"；候補 {len(bench)} 檔：{bench}"
 
+        holdings = state.get("current_holdings", {})
+        telecom_floor_codes = (
+            [code for code in selected if code in settings.TELECOM_DEFENSIVE_WHITELIST] if risk_off_active else []
+        )
+        trade_limits = selector_limits(
+            list(daily_excluded),
+            [code for code in bench if code not in holdings],
+            telecom_floor_codes,
+            current_weights_of(holdings, market_data, state.get("account_value", 0.0)),
+        )
+
         return {
+            "trade_limits": trade_limits,
             "selected_stocks": selected,
             "bench_stocks": bench,
             "stock_details": stock_details,

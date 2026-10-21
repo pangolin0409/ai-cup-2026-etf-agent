@@ -29,6 +29,8 @@ from agents.risk_checker import RiskCheckerAgent
 from agents.selector import SelectorAgent
 from agents.strategist import StrategistAgent
 from utils.data.market_data import MarketDataLoader
+from utils.rules.reentry_cooldown import is_in_reentry_cooldown
+from utils.rules.trade_limit_writers import current_weights_of, opening_limits
 from utils.runtime.state_manager import PipelineState
 
 # ---------------------------------------------------------------------------
@@ -58,6 +60,28 @@ def load_market_data_node(state: PipelineState) -> dict:
         errors.extend(market_data.pop("_errors"))
 
     return {"market_data": market_data, "market_condition": market_condition, "errors": errors}
+
+
+def open_trade_limits_node(state: PipelineState) -> dict:
+    """限制帳寫入點 ①（ADR-0013）：開工寫單股上限、單日變動上限，以及記憶庫抄回的冷卻期、半導體防禦。
+
+    排在抓行情之後：單日變動上限、防禦不加碼都要用前一日收盤價算目前權重。
+    """
+
+    holdings, market_data = state["current_holdings"], state["market_data"]
+    weights = current_weights_of(holdings, market_data, state["account_value"])
+    universe = sorted({c["code"] for c in state["candidate_pool"]} | set(holdings) | set(settings.TELECOM_DEFENSIVE_WHITELIST))
+    tracker = state.get("reentry_cooldown_tracker", {})
+    cooldown_codes = {
+        code for code in tracker
+        if weights.get(code, 0.0) == 0 and is_in_reentry_cooldown(code, tracker, state["date"])
+    }
+    risk_off_semiconductor_codes = set()
+    if state.get("semiconductor_risk_off", {}).get("active", False):
+        risk_off_semiconductor_codes = {
+            c["code"] for c in state["candidate_pool"] if c.get("sector") == settings.SEMICONDUCTOR_SECTOR_NAME
+        }
+    return {"trade_limits": opening_limits(universe, weights, cooldown_codes, risk_off_semiconductor_codes)}
 
 
 def prepare_reselection_node(state: PipelineState) -> dict:
@@ -115,6 +139,7 @@ def build_orchestrator():
     graph = StateGraph(PipelineState)
 
     graph.add_node("load_market_data", load_market_data_node)
+    graph.add_node("open_trade_limits", open_trade_limits_node)
     graph.add_node("selector", SelectorAgent())
     graph.add_node("strategist", StrategistAgent())
     graph.add_node("allocator", AllocatorAgent())
@@ -124,7 +149,8 @@ def build_orchestrator():
     graph.add_node("prepare_reselection", prepare_reselection_node)
 
     graph.add_edge(START, "load_market_data")
-    graph.add_edge("load_market_data", "selector")
+    graph.add_edge("load_market_data", "open_trade_limits")
+    graph.add_edge("open_trade_limits", "selector")
     graph.add_edge("selector", "strategist")
     graph.add_edge("strategist", "allocator")
     graph.add_edge("allocator", "risk_checker")
