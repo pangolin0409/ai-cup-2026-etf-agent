@@ -64,7 +64,7 @@ TODAY_VERB_PATTERN = re.compile(
     r"今日(?:採取|決定|選擇|進行|仍|則|先|僅)?(" + "|".join(BULLISH_VERBS + BEARISH_VERBS + HOLD_VERBS) + ")"
 )
 
-FORBIDDEN_TERMS = ("黑板", "Allocator", "Strategist", "Layer", "旗標", "系統規則", "依規則", "KEEP")
+FORBIDDEN_TERMS = ("黑板", "Allocator", "Strategist", "Layer", "旗標", "系統規則", "依規則", "KEEP", "信心度")
 
 NARRATIVE_FIELDS = ("stock_background", "technical_view", "risk_counter")
 BACKGROUND_MAX_LENGTH = 200
@@ -107,9 +107,7 @@ def _strategist_view(signal: dict | None) -> dict | None:
     advice = SIGNAL_LABELS[signal["action"]]
     if signal["action"] == "SELL" and signal.get("sell_type") in SELL_TYPE_LABELS:
         advice += f"（{SELL_TYPE_LABELS[signal['sell_type']]}）"
-    view = {"技術訊號建議": advice}
-    if signal.get("confidence") is not None:
-        view["訊號信心度"] = f"{signal['confidence']:.2f}"
+    view = {"技術訊號建議": advice}  # 信心度是內部分數，讀者看不懂 0.65 代表什麼，不給寫手
     if signal.get("pnl_pct") is not None:
         view["目前持股損益"] = _format_pct(signal["pnl_pct"], signed=True)
     return view

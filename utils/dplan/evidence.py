@@ -14,7 +14,7 @@ from pathlib import Path
 from config import settings
 from utils.data import tpex_data, twse_data
 from utils.data.active_etf import calculate_crowdedness
-from utils.dplan.common import TAIPEI_TZ, DPlanInputs, _iso_at_taipei, _to_iso, _truncate, now_taipei_iso
+from utils.dplan.common import TAIPEI_TZ, DPlanInputs, describe_sox_defense_state, _iso_at_taipei, _to_iso, _truncate, now_taipei_iso
 from utils.data.market_data import ORDER_SIZING_SOURCE_TPEX, ORDER_SIZING_SOURCE_TWSE
 
 
@@ -118,7 +118,7 @@ def build_sources(date: str, price_basis_date: str, sox_as_of_date: str | None) 
     price_close_as_of = _iso_at_taipei(price_basis_date)
     etf_as_of = _iso_at_taipei(_read_active_etf_as_of_date() or date, "00:00:00")
     layer2_name = (
-        "內部 Layer2 多因子評分（自產資料：以 TWSE/TPEx 月營收、三大法人買賣超與 yfinance 價量，"
+        "內部多因子評分（自產資料：以 TWSE/TPEx 月營收、三大法人買賣超與 yfinance 價量，"
         f"依 {LAYER2_CODE_PATH} 計算動能／法人籌碼／營收加速度，輸出 stock_selection/output/layer2_candidates.csv）"
     )
     sources = [
@@ -186,7 +186,7 @@ def _build_sox_observation(obs_id: str, semiconductor_risk_off: dict) -> dict | 
     if cumulative_return_pct is None:
         return None
     threshold_pct = settings.SOX_CUMULATIVE_DECLINE_THRESHOLD_PCT
-    defense_state = "啟動中" if semiconductor_risk_off.get("active") else "未啟動"
+    defense_state = describe_sox_defense_state(semiconductor_risk_off)
     statement = (
         f"費城半導體指數（^SOX）截至美股 {semiconductor_risk_off.get('sox_as_of_date')} 近 "
         f"{settings.SOX_LOOKBACK_WINDOW_DAYS} 個交易日累積報酬 {cumulative_return_pct:+.2f}%"
@@ -249,7 +249,7 @@ def _build_stock_observation(obs_id: str, code: str, indicators: dict, has_scori
         statement = (
             f"{code}：MA20/MA60={facts['ma20_ma60_ratio']}，"
             f"K={facts['k_value']}，D={facts['d_value']}，"
-            f"Layer2多因子評分{facts['layer2_score_pct']:.1f}%"
+            f"多因子評分{facts['layer2_score_pct']:.1f}%"
             f"（動能/法人籌碼/營收加速度綜合得分比例），"
             f"主動型ETF擁擠度{crowdedness['etf_ratio']:.0%}"
         )

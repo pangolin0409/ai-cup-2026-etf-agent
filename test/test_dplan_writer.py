@@ -463,7 +463,7 @@ def test_dplan24_previous_close_cites_exchange_source():
     assert source_by_id["S1"]["content_as_of"].startswith("2026-09-17")
 
 
-# DPLAN-25: 來源整理（2026-10-12）：S3 Fundmeow 是彙整網站→vendor；S4 改成 Layer2 多因子評分
+# DPLAN-25: 來源整理（2026-10-12）：S3 Fundmeow 是彙整網站→vendor；S4 改成多因子評分
 # （observation 主要佐證數字的出處）；舊方案A 的 historical_return 不再出現在 D-Plan
 def test_dplan25_sources_reorganized():
     state = _final_state()
@@ -472,7 +472,7 @@ def test_dplan25_sources_reorganized():
 
     assert source_by_id["S3"]["authority"] == "vendor"
     assert source_by_id["S4"]["authority"] == "other"
-    assert "Layer2" in source_by_id["S4"]["name"]
+    assert "多因子評分" in source_by_id["S4"]["name"]
     assert source_by_id["S4"]["url"].endswith("stock_selection/layer2_filter.py")
     assert "historical_return" not in json.dumps(dplan, ensure_ascii=False)
 
@@ -730,12 +730,88 @@ def test_dplan40_every_allocator_adjustment_reason_has_label():
     import re
     from pathlib import Path
 
-    from utils.dplan.reasoning import ADJUSTMENT_REASON_LABELS, SCORE_TARGET_REASONS
+    from utils.dplan.reasoning import ADJUSTMENT_REASON_LABELS, BRAKE_LABELS, SCORE_TARGET_REASONS
 
     allocator_dir = Path(__file__).resolve().parent.parent / "agents" / "allocator"
     allocator_source = "\n".join(path.read_text(encoding="utf-8") for path in sorted(allocator_dir.glob("*.py")))
     recorded_reasons = set(re.findall(r'trace\.record\("([a-z_]+)"', allocator_source))
-    explained = set(ADJUSTMENT_REASON_LABELS) | set(SCORE_TARGET_REASONS) | {"signal"}  # signal 另外依訊號類型寫
+    explained = set(ADJUSTMENT_REASON_LABELS) | set(BRAKE_LABELS) | set(SCORE_TARGET_REASONS) | {"signal"}  # signal 另外依訊號類型寫
 
     assert recorded_reasons, "找不到 Allocator 的調整紀錄，檢查 AllocationTrace 的呼叫方式是否改了"
     assert recorded_reasons - explained == set(), f"這些調整步驟沒有中文標籤：{recorded_reasons - explained}"
+
+
+# DPLAN-41: ★ 10/21 實例：不動的持股，no_trade_decisions.reason 不能搬 Selector 的選股理由原文
+# （原文是寫給內部看的，曾漏出「查無法說會資料，無法驗證候選旗標」）
+def test_dplan41_no_trade_reason_not_copied_from_selector():
+    state = _final_state()
+    state["allocation_plan"]["1102"]["reasoning"] = "【候補，補足檔數時才配置】查無法說會資料，無法驗證候選旗標。"
+    dplan = build_dplan(state, "TEAM_TEST", "2026-09-18T08:00:00+08:00")
+
+    no_trade = next(n for n in dplan["no_trade_decisions"] if n["ticker"] == "1102")
+    assert no_trade["reason"] == "目標股數與目前持股相同"
+    assert no_trade["reason"] in _inference_for(dplan, "1102")["conclusion"]  # 跟推論標題句講同一件事
+
+
+# DPLAN-42: 寫檔前最後防線：任何敘述欄位出現內部用語就擋下
+def test_dplan42_validation_catches_internal_terms():
+    from utils.dplan.validation import check_internal_terms
+
+    state = _final_state()
+    dplan = build_dplan(state, "TEAM_TEST", "2026-09-18T08:00:00+08:00")
+    assert check_internal_terms(dplan) == []
+
+    dplan["no_trade_decisions"][0]["reason"] = "查無法說會資料，無法驗證候選旗標"
+    dplan["observations"][0]["statement"] += "，Layer2多因子評分 85%"
+    problems = check_internal_terms(dplan)
+    assert len(problems) == 2
+    assert "旗標" in problems[1] and "Layer" in problems[0]
+
+
+# DPLAN-43: ★ 10/21 2376 實例：配置偏好 5.7%，其他股票受限後多分到的錢把它推到單日上限 8.0%。
+# 單日上限是煞車不是原因：差額寫成「資金重新分配」，句尾交代停在上限
+def test_dplan43_shift_cap_on_add_is_redistribution_plus_brake():
+    from utils.dplan.reasoning import describe_brake, explain_decision_drivers
+
+    item = {"adjustments": [
+        {"reason": "selection_score", "delta": 0.033654},
+        {"reason": "confidence", "delta": 0.019989},
+        {"reason": "risk_off", "delta": 0.003597},
+        {"reason": "shift_cap", "delta": 0.022872},
+    ]}
+    drivers, reasons = explain_decision_drivers(item, {"action": "HOLD"}, current_weight=0.030, target_weight=0.0801)
+
+    assert not any("單日" in d for d in drivers)
+    assert "redistribution" in reasons and any("重新分配" in d and "+2.3%" in d for d in drivers)
+    assert describe_brake(item, 0.030, 0.0801) == "單日配置變動不超過 5%，加到 8.0% 為止"
+
+
+# DPLAN-44: ★ 10/21 2603 實例：選股目標 0%，被單日上限擋在 4.9%；標題句要交代為什麼沒賣完
+def test_dplan44_shift_cap_on_trim_explains_where_it_stops():
+    from utils.dplan.reasoning import describe_brake, explain_decision_drivers
+
+    item = {"adjustments": [{"reason": "shift_cap", "delta": 0.04913}]}
+    drivers, _ = explain_decision_drivers(item, {"action": "BUY"}, current_weight=0.099, target_weight=0.0491)
+
+    assert any("目標權重 0.0%" in d and "低於" in d for d in drivers)
+    assert describe_brake(item, 0.099, 0.0491) == "單日配置變動不超過 5%，今天先減到 4.9%"
+    assert describe_brake({"adjustments": [{"reason": "risk_off", "delta": 0.01}]}, 0.03, 0.04) is None
+
+
+# DPLAN-45: ★ 10/21 實例：SOX 沒跌破門檻但防禦模式仍在最短維持期內，要交代為什麼還啟動
+def test_dplan45_sox_defense_state_explains_min_hold():
+    from utils.dplan.common import describe_sox_defense_state
+
+    held = describe_sox_defense_state({"active": True, "raw_triggered": False})
+    assert "未跌破門檻" in held and f"{settings.SOX_RISK_OFF_MIN_HOLD_DAYS} 個交易日" in held
+    assert describe_sox_defense_state({"active": True, "raw_triggered": True}) == "啟動中"
+    assert describe_sox_defense_state({"active": False, "raw_triggered": False}) == "未啟動"
+
+
+# DPLAN-46: 技術訊號的信心度是內部分數，不放進給寫手的黑板（10/21 曾寫出「訊號信心度 0.65」）
+def test_dplan46_blackboard_has_no_signal_confidence():
+    from utils.dplan.inference_narrator import FORBIDDEN_TERMS, _strategist_view
+
+    view = _strategist_view({"action": "HOLD", "confidence": 0.65})
+    assert "0.65" not in json.dumps(view, ensure_ascii=False)
+    assert "信心度" in FORBIDDEN_TERMS

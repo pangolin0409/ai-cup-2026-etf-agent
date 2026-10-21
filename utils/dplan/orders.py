@@ -67,11 +67,20 @@ def declare_target_weight(code: str, target_shares: int, nav: float, close: floa
     raise ValueError(f"{code}: 找不到能用官方公式還原 {target_shares} 股的權重（淨值 {nav}、收盤價 {close}）")
 
 
+def no_trade_reason(item: dict) -> str:
+    """不動的理由，推論標題句與 no_trade_decisions 共用。
+
+    不用 item["reasoning"]：沒有 policy_note 時那是 Selector 的選股理由原文，
+    寫給內部看、滿是內部用語，不能進 D-Plan。"""
+
+    return item.get("policy_note") or "目標股數與目前持股相同"
+
+
 def _no_trade_entry(code: str, item: dict, inf_id: str) -> dict:
     return {
         "ticker": code,
         "reason_refs": [inf_id],
-        "reason": _truncate(item.get("reasoning", "配置比例與目前持股一致，維持不動"), SHORT_TEXT_MAX_LENGTH),
+        "reason": _truncate(no_trade_reason(item), SHORT_TEXT_MAX_LENGTH),
     }
 
 

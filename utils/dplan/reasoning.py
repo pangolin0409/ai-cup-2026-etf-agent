@@ -15,7 +15,7 @@ from utils.dplan.common import (
     ADD, BUY, COUNTER_EVIDENCE_MAX_LENGTH, DPlanInputs, INFERENCE_LOGIC_MAX_LENGTH, SELL_ALL, SHORT_TEXT_MAX_LENGTH, TRIM, _truncate,
 )
 from utils.dplan.evidence import ObservationIndex
-from utils.dplan.orders import classify_decision_action
+from utils.dplan.orders import classify_decision_action, no_trade_reason
 from utils.dplan.inference_narrator import ACTION_LABELS, KEEP, SELL_TYPE_LABELS, build_blackboard, compose_logic
 from utils.dplan.market_view_narrator import build_market_blackboard, fallback_market_text
 from utils.data.official_universe import load_official_stock_universe
@@ -153,7 +153,6 @@ def _fallback_logic(code: str, headline: str | None, background: str | None, sto
 # 推論只寫「觸發了什麼＋關鍵數字」，不寫內部參數與系統代號（2026-10-14 跟使用者確認的揭露原則）
 ADJUSTMENT_REASON_LABELS = {
     "freed_cash": "賣出持股釋出的資金再分配",
-    "shift_cap": "單日調整幅度限制",
     "risk_off": "半導體防禦輪動（費城半導體指數走弱，資金由半導體轉往非半導體持股）",
     "risk_feedback": "風險檢查要求調整",
     "stock_count": "合規要求：持股檔數維持 20–30 檔",
@@ -161,13 +160,21 @@ ADJUSTMENT_REASON_LABELS = {
     "stock_range": "合規要求：只持有官方 150 檔",
     "active_share": "合規要求：與主動型 ETF 持股保持差異（Active Share）",
     "single_stock_overage": "合規要求：單一個股權重上限",
-    "allocation_cap": "單一個股權重上限",
     "hold_gate": "技術面觀望的持股不加碼，資金轉給買進訊號的股票",
     "buy_lock": "技術面買進訊號的持股不減碼，維持原部位",
     "redistribution": "其他股票受限，資金依選股評分比例重新分配",
     "selector_exclusion": "今日安全閥（超買或連續重挫），不加碼",
     "reentry_cooldown": "全賣後冷卻期內，不買回",
 }
+
+# 上限類限制是「煞車」不是「油門」：Allocator 記錄的是最後貼著的那道限制，
+# 往同方向的差額其實是其他股票受限後分到的錢；往反方向的差額是被擋住沒走完。
+# 所以不列為原因，改在標題句尾說明「停在哪」。
+BRAKE_LABELS = {
+    "shift_cap": f"單日配置變動不超過 {settings.MAX_DAILY_ALLOCATION_SHIFT_PCT:.0%}",
+    "allocation_cap": "單一個股權重上限",
+}
+BRAKE_PUSH_REASON = "redistribution"
 
 SCORE_TARGET_REASONS = ("selection_score", "confidence")
 ACTION_VERBS = {action: ACTION_LABELS[action] for action in (BUY, ADD, TRIM, SELL_ALL)}  # 動作名稱只維護一份
@@ -210,6 +217,8 @@ def explain_decision_drivers(
 
     for adjustment in adjustments:
         reason, delta = adjustment["reason"], adjustment["delta"]
+        if reason in BRAKE_LABELS:
+            reason = BRAKE_PUSH_REASON
         if reason in SCORE_TARGET_REASONS or delta * direction <= 0:
             continue
         if reason == "signal":
@@ -222,6 +231,21 @@ def explain_decision_drivers(
     drivers.sort(key=lambda driver: driver[0], reverse=True)
     top = drivers[:MAX_DRIVERS]
     return [text for _, text, _ in top], {reason for _, _, reason in top}
+
+
+def describe_brake(item: dict, current_weight: float, target_weight: float) -> str | None:
+    """權重停在上限類限制時，說明停在哪；沒貼著就回 None。見 BRAKE_LABELS。"""
+
+    brake = next(
+        (a for a in item.get("adjustments", []) if a["reason"] in BRAKE_LABELS and abs(a["delta"]) >= MIN_DRIVER_WEIGHT_GAP),
+        None,
+    )
+    if brake is None:
+        return None
+    label = BRAKE_LABELS[brake["reason"]]
+    if target_weight > current_weight:
+        return f"{label}，加到 {target_weight:.1%} 為止"
+    return f"{label}，今天先減到 {target_weight:.1%}"
 
 
 def _position_weights(code: str, item: dict, market_data: dict, account_value: float) -> tuple[float, float]:
@@ -277,13 +301,16 @@ def _describe_action(
 
     action = classify_decision_action(item["current_holding"], item["target_shares"])
     if action is None:
-        reason = item.get("policy_note") or "目標股數與目前持股相同"
+        reason = no_trade_reason(item)
         headline = f"今日維持 {code} {name} 原持股（權重 {current_weight:.1%}）：{reason}。"
         return None, headline, [reason], set()
 
     lots = abs(item["target_shares"] - item["current_holding"]) // settings.SHARES_PER_LOT
     drivers, driver_reasons = explain_decision_drivers(item, signal, current_weight, target_weight)
     reasons_text = "；".join(drivers) if drivers else "依今日配置結果調整至目標權重"
+    brake = describe_brake(item, current_weight, target_weight)
+    if brake:
+        reasons_text += f"；{brake}"
     headline = (
         f"今日{ACTION_VERBS[action]} {code} {name} {lots:,} 張，"
         f"權重 {current_weight:.1%} → {target_weight:.1%}。主要原因：{reasons_text}。"

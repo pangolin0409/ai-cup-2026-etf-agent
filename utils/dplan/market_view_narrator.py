@@ -12,6 +12,7 @@ import re
 from pathlib import Path
 
 from config import settings
+from utils.dplan.common import describe_sox_defense_state
 from utils.dplan.narration_review import (
     blackboard_for_prompt,
     find_internal_terms,
@@ -74,14 +75,13 @@ def _sox_facts(semiconductor_risk_off: dict) -> dict | str:
     cumulative_return_pct = semiconductor_risk_off.get("sox_cumulative_return_pct")
     if cumulative_return_pct is None:
         return "資料未取得，今日不判斷半導體防禦"
-    defense = (
-        "啟動中：調降半導體持股權重，釋出資金轉往非半導體持股"
-        if semiconductor_risk_off.get("active")
-        else "未啟動"
-    )
+    defense = describe_sox_defense_state(semiconductor_risk_off)
+    if semiconductor_risk_off.get("active"):
+        defense += "：調降半導體持股權重，釋出資金轉往非半導體持股"
     return {
         "資料日期（美股）": semiconductor_risk_off.get("sox_as_of_date"),
         f"近 {settings.SOX_LOOKBACK_WINDOW_DAYS} 個交易日累積報酬": f"{cumulative_return_pct:+.2f}%",
+        "防禦門檻": f"{settings.SOX_CUMULATIVE_DECLINE_THRESHOLD_PCT:+.1f}%",
         "半導體防禦模式": defense,
     }
 

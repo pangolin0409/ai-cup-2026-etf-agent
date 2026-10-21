@@ -16,7 +16,7 @@ from utils.rules.compliance_rules import check_cash_ratio, check_single_stock_li
 from utils.dplan.common import ORDER_BUY, ORDER_SELL, DPlanValidationError
 from utils.dplan.orders import official_target_shares
 from utils.data.holdings_reconciliation import fetch_official_holdings
-from utils.dplan.inference_narrator import KEEP, find_action_contradictions
+from utils.dplan.inference_narrator import FORBIDDEN_TERMS, KEEP, find_action_contradictions
 
 
 @lru_cache(maxsize=1)
@@ -84,6 +84,29 @@ def check_inference_conclusions_match_actions(dplan: dict) -> list[str]:
             for contradiction in find_action_contradictions(inference["conclusion"], action)
         )
     return problems
+
+
+def _public_texts(dplan: dict) -> list[tuple[str, str]]:
+    """主辦方讀者會看到的敘述欄位：(位置, 文字)。"""
+
+    market_view = dplan["market_view"]
+    texts = [("market_view.logic", market_view.get("logic")), ("market_view.counter_evidence", market_view.get("counter_evidence"))]
+    texts += [(f"observation {o['obs_id']}", o.get("statement")) for o in dplan["observations"]]
+    for inference in dplan["inferences"]:
+        texts += [(f"inference {inference['inf_id']}.{field}", inference.get(field)) for field in ("logic", "conclusion", "counter_evidence")]
+    texts += [(f"no_trade_decision {n['ticker']}", n.get("reason")) for n in dplan["no_trade_decisions"]]
+    return [(where, text) for where, text in texts if text]
+
+
+def check_internal_terms(dplan: dict) -> list[str]:
+    """敘述欄位不能有內部用語。LLM 寫的文字已在寫手端檢查過；這裡防的是程式直接搬進來、
+    沒經過寫手的文字（例：Selector 選股理由原文曾漏進 no_trade_decisions.reason）。"""
+
+    return [
+        f"{where} 含內部用語 {terms}"
+        for where, text in _public_texts(dplan)
+        if (terms := [term for term in FORBIDDEN_TERMS if term in text])
+    ]
 
 
 def check_official_hard_rules(dplan: dict, allocation_plan: dict, allocation_summary: dict) -> list[str]:
@@ -204,6 +227,7 @@ def validate_dplan(
     problems += check_reference_chain(dplan)
     problems += check_holdings_coverage(dplan, current_holdings)
     problems += check_inference_conclusions_match_actions(dplan)
+    problems += check_internal_terms(dplan)
     if market_data is not None and account_value:
         problems += check_orders_match_official_formula(dplan, current_holdings, market_data, account_value)
     problems += check_oversell(dplan, current_holdings)

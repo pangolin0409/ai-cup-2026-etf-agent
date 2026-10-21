@@ -7,6 +7,8 @@ D-Plan 各模組共用的常數、輸入、時間格式、截斷與錯誤型別�
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
+from config import settings
+
 TAIPEI_TZ = timezone(timedelta(hours=8))
 
 BUY, ADD, TRIM, SELL_ALL = "BUY", "ADD", "TRIM", "SELL_ALL"
@@ -17,6 +19,20 @@ INFERENCE_LOGIC_MIN_LENGTH = 20
 INFERENCE_LOGIC_MAX_LENGTH = 1000
 COUNTER_EVIDENCE_MAX_LENGTH = 500
 SHORT_TEXT_MAX_LENGTH = 300  # no_trade_decision.reason、decision.risk_check、order.derivation_detail
+
+
+def describe_sox_defense_state(semiconductor_risk_off: dict) -> str:
+    """半導體防禦模式狀態；今天沒跌破門檻但仍啟動時，交代是最短維持期
+    （utils/data/macro_risk_signals.py），不然讀者會以為門檻沒破卻啟動是錯的。"""
+
+    if not semiconductor_risk_off.get("active"):
+        return "未啟動"
+    if semiconductor_risk_off.get("raw_triggered", True):
+        return "啟動中"
+    return (
+        f"啟動中（今日未跌破門檻，但前幾日已觸發，"
+        f"觸發後至少維持 {settings.SOX_RISK_OFF_MIN_HOLD_DAYS} 個交易日）"
+    )
 
 
 class DPlanValidationError(Exception):
