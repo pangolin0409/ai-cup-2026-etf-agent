@@ -521,3 +521,20 @@ def test_str38_strategist_keeps_llm_hold_with_overbought_candidate():
 
     signal = StrategistAgent(gemini_client=_LlmSaysHoldClient()).run(state)["signal_analysis"]["2882"]
     assert signal["action"] == HOLD
+
+
+# STR-39: 候補股也要有信號：Allocator 補檔數時依信號挑，不能買沒分析過的股票
+def test_str39_bench_stocks_get_signals():
+    indicators = make_indicators(close=100, ma20=100, ma60=100, k=50, d=50)
+    state = {
+        "market_data": {"2881": indicators, "2882": indicators},
+        "current_holdings": {},
+        "market_condition": {"is_large_decline": False, "index_change_pct": 0.0},
+        "selected_stocks": ["2881"],
+        "bench_stocks": ["2882"],
+        "decision_sources": {},
+    }
+
+    signals = StrategistAgent(gemini_client=StubGeminiClient()).run(state)["signal_analysis"]
+
+    assert set(signals) == {"2881", "2882"}

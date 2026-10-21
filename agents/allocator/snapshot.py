@@ -29,7 +29,12 @@ class PortfolioSnapshot:
 
     @classmethod
     def from_state(cls, state: PipelineState) -> "PortfolioSnapshot":
-        return cls(state["signal_analysis"], state["current_holdings"], state["market_data"], state["account_value"])
+        """沒持有的候補股不放進 signal_analysis：一般配置不給錢，只有補檔數時才由 feedback 另外讀。"""
+
+        holdings = state["current_holdings"]
+        unheld_bench = set(state.get("bench_stocks", [])) - set(holdings)
+        signals = {code: signal for code, signal in state["signal_analysis"].items() if code not in unheld_bench}
+        return cls(signals, holdings, state["market_data"], state["account_value"])
 
     def action_of(self, code: str) -> str | None:
         return self.signal_analysis.get(code, {}).get("action")

@@ -7,7 +7,6 @@ Allocator Agent：把 Strategist 信號換算成每檔目標配置與委託股�
 下游：allocation_plan、allocation_summary、adjustment_history。
 """
 
-from config import settings
 from agents.allocator.feedback import apply_pending_feedback
 from agents.allocator.orders import build_allocation_plan
 from agents.allocator.rules import (
@@ -15,6 +14,7 @@ from agents.allocator.rules import (
     apply_semiconductor_risk_off_adjustment,
     build_signal_allocation,
     enforce_allocation_caps,
+    semiconductor_codes_ineligible_for_buy,
 )
 from agents.allocator.snapshot import PortfolioSnapshot
 from agents.allocator.trace import AllocationTrace
@@ -64,9 +64,7 @@ class AllocatorAgent(BaseAgent):
 
         risk_off_active = state.get("semiconductor_risk_off", {}).get("active", False)
         sector_by_code = {c["code"]: c.get("sector", "未分類") for c in state.get("candidate_pool", [])}
-        semiconductor_codes_during_risk_off = {
-            code for code, sector in sector_by_code.items() if sector == settings.SEMICONDUCTOR_SECTOR_NAME
-        } if risk_off_active else set()
+        semiconductor_codes_during_risk_off = semiconductor_codes_ineligible_for_buy(state)
         if risk_off_active:
             allocation = apply_semiconductor_risk_off_adjustment(allocation, sector_by_code)
             trace.record("risk_off", allocation)

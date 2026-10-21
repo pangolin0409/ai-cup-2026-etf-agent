@@ -865,3 +865,56 @@ def test_alo27_stock_count_ignores_zero_weight(monkeypatch):
     decision = decide_stock_list_by_rules({}, {"A": 0.1, "B": 0.1, "C": 0.0}, candidate_pool, market_data)
     assert len(decision["stocks_to_add"]) == 1
     assert decision["stocks_to_add"][0] in ("C", "D")
+
+
+# ALO-28: ★ 沒持有的候補股，一般配置看不到（不給錢）；已持有的候補股照常有信號
+def test_alo28_snapshot_hides_unheld_bench_stocks():
+    state = {
+        "signal_analysis": {code: {"action": BUY, "confidence": 0.8} for code in ("A", "B", "C")},
+        "current_holdings": {"C": {"shares": 1000, "avg_cost": 100.0, "holding_days": 3}},
+        "market_data": {},
+        "account_value": 1_000_000.0,
+        "bench_stocks": ["B", "C"],
+    }
+
+    snapshot = PortfolioSnapshot.from_state(state)
+
+    assert set(snapshot.signal_analysis) == {"A", "C"}
+
+
+# ALO-29: ★ 補檔數順序：BUY 先於 HOLD（候補 BUY 排在主名單 HOLD 前面）→ 信心度 → 主名單先於候補；SELL 不補
+def test_alo29_rank_reviewed_fill_codes():
+    from agents.allocator.feedback import rank_reviewed_fill_codes
+
+    state = {
+        "selected_stocks": ["M1", "M2", "M3", "M4"],
+        "bench_stocks": ["B1", "B2"],
+        "signal_analysis": {
+            "M1": {"action": HOLD, "confidence": 0.6},
+            "M2": {"action": HOLD, "confidence": 0.4},
+            "M3": {"action": SELL, "confidence": 0.9},
+            "M4": {"action": HOLD, "confidence": 0.5},
+            "B1": {"action": BUY, "confidence": 0.5},
+            "B2": {"action": HOLD, "confidence": 0.5},
+        },
+    }
+
+    assert rank_reviewed_fill_codes(state) == ["B1", "M1", "M4", "B2", "M2"]
+
+
+# ALO-30: ★ 補檔數先補上游審過的；不夠才回候選池，候選池那輪要過安全閥、不碰審過的（含 SELL）與防禦期半導體
+def test_alo30_stock_count_prefers_reviewed_then_safe_pool(monkeypatch):
+    from agents.allocator.feedback import decide_stock_list_by_rules
+
+    monkeypatch.setattr(settings, "SELECTOR_TARGET_MIN", 4)
+    strong = make_indicators(close=100, ma20=120, ma60=100, k=80, d=50)
+    overbought = make_indicators(close=100, ma20=130, ma60=100, k=95, d=50, k_90_percentile=90)
+    market_data = {"A": strong, "R1": strong, "SEMI": strong, "SOLD": strong, "P_OK": strong, "P_HOT": overbought}
+    candidate_pool = [{"code": code, "sector": "產業"} for code in market_data]
+
+    decision = decide_stock_list_by_rules(
+        {}, {"A": 0.1}, candidate_pool, market_data,
+        reviewed_codes=["SEMI", "R1"], ineligible_codes={"SEMI"}, already_reviewed={"R1", "SEMI", "SOLD"},
+    )
+
+    assert decision["stocks_to_add"] == ["R1", "P_OK"]  # SEMI 防禦期不補、SOLD 是 SELL 不能從候選池繞回、P_HOT 超買

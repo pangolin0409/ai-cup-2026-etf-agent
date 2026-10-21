@@ -560,7 +560,10 @@ class StrategistAgent(BaseAgent):
 
         # 不能只處理今天 Selector 選中的股票：現在持有、但今天沒被選中的股票
         # （例如技術面轉差被刷掉）一樣需要出場判斷，否則會變成永遠賣不掉的孤兒部位。
-        codes_needing_signal = set(state["selected_stocks"]) | set(current_holdings.keys())
+        # 候補股也要有信號：Allocator 補檔數時依信號挑，不能買沒分析過的股票。
+        codes_needing_signal = (
+            set(state["selected_stocks"]) | set(state.get("bench_stocks", [])) | set(current_holdings.keys())
+        )
 
         for code in codes_needing_signal:
             indicators = market_data.get(code)

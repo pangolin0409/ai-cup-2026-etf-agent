@@ -78,6 +78,8 @@ class PipelineState(TypedDict, total=False):
 
     # Agent 輸出
     selected_stocks: list
+    # 候補名單：Strategist 會分析，但一般配置不給錢；只在檔數不足 20 檔時給 Allocator 補股用
+    bench_stocks: list
     stock_details: dict
     selection_summary: str
     risk_notes: str
@@ -148,6 +150,7 @@ def create_initial_state(
         semiconductor_risk_off=semiconductor_risk_off or {"active": False, "sox_cumulative_return_pct": None, "raw_triggered": False},
         plan_only=plan_only,
         selected_stocks=[],
+        bench_stocks=[],
         stock_details={},
         selection_summary="",
         risk_notes="",

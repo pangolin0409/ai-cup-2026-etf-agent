@@ -206,6 +206,28 @@ def backfill_from_stage2_ranking(
     return {"selected": selected, "backfilled": backfilled}
 
 
+def build_bench_from_stage2_ranking(
+    stage2_ranked_codes: list[str], layer3_codes: set[str], selected: list[str], market_data: dict, size: int
+) -> list[str]:
+    """候補名單：Stage2 排序裡、最終名單以外的下幾名，一樣要過當日安全閥。
+
+    Layer3 名單裡被當日安全閥或半導體防禦拿掉的股票不能當候補，否則 Allocator
+    補檔數時又會把上游排除的股票買回來。
+    """
+
+    bench: list[str] = []
+    for code in stage2_ranked_codes:
+        if len(bench) >= size:
+            break
+        if code in layer3_codes or code in selected:
+            continue
+        indicators = market_data.get(code)
+        if not indicators or is_excluded_by_avoidance_rules(indicators)[0]:
+            continue
+        bench.append(code)
+    return bench
+
+
 def _build_stock_reason(
     code: str, stage1_rationale: dict, backfilled_codes: set[str], telecom_swapped_in_codes: set[str]
 ) -> str:
@@ -303,7 +325,7 @@ class SelectorAgent(BaseAgent):
         backfill_result = {"selected": avoidance_result["passed"], "backfilled": []}
         needs_stage2_ranking = len(avoidance_result["passed"]) < settings.SELECTOR_TARGET_MIN
         risk_off_active = state.get("semiconductor_risk_off", {}).get("active", False)
-        stage2_ranked_codes = load_layer3_stage2_ranking() if (needs_stage2_ranking or risk_off_active) else []
+        stage2_ranked_codes = load_layer3_stage2_ranking()
 
         if needs_stage2_ranking:
             backfill_result = backfill_from_stage2_ranking(
@@ -322,12 +344,19 @@ class SelectorAgent(BaseAgent):
             )
             selected = telecom_swap_result["selected"]
 
+        bench = build_bench_from_stage2_ranking(
+            stage2_ranked_codes, set(final_selection["selected_codes"]), selected, market_data,
+            settings.SELECTOR_BENCH_SIZE,
+        )
+
         backfilled_set = set(backfill_result["backfilled"])
         telecom_swapped_in_set = set(telecom_swap_result["swapped_in"])
         stock_details = {
             code: {"reason": _build_stock_reason(code, stage1_rationale, backfilled_set, telecom_swapped_in_set)}
             for code in selected
         }
+        for code in bench:
+            stock_details[code] = {"reason": f"【候補，補足檔數時才配置】{_build_stock_reason(code, stage1_rationale, set(), set())}"}
 
         decision_sources = dict(state.get("decision_sources", {}))
         decision_sources["selector"] = "deterministic_layer3"
@@ -338,9 +367,12 @@ class SelectorAgent(BaseAgent):
                 f"；半導體risk-off防禦換股：換出{telecom_swap_result['swapped_out']}，"
                 f"換入{telecom_swap_result['swapped_in']}"
             )
+        if bench:
+            selection_summary += f"；候補 {len(bench)} 檔：{bench}"
 
         return {
             "selected_stocks": selected,
+            "bench_stocks": bench,
             "stock_details": stock_details,
             "selection_summary": selection_summary,
             "risk_notes": _build_risk_notes(daily_excluded, settings.SELECTOR_TARGET_MIN, len(selected)),

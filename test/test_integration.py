@@ -379,3 +379,53 @@ def test_intg14_holding_without_market_data_flows_through_to_dplan():
     assert len(missing_events) == 1
     assert missing_events[0]["severity"] == ERROR
     assert missing_events[0]["detail"]["codes"] == [missing_code]
+
+
+# INTG-15：★ 空手第一天（#32 10/21 測試流程發現）：BUY 不足 20 檔 → Compliance 要求補檔數 →
+# Allocator 只補上游審過的股票。不變量：候選池裡技術面最強、但沒被 Selector 選進來的不會被買；
+# 防禦期半導體不補；候補 BUY 排在低信心的主名單 HOLD 前面；補完至少 20 檔有股數
+def test_intg15_day_one_stock_count_fill_only_buys_reviewed_stocks():
+    from agents.allocator import AllocatorAgent
+
+    account_value = 1_000_000_000.0
+    main_buy = [f"{1101 + i}" for i in range(3)]
+    main_hold = [f"{1201 + i}" for i in range(23)]
+    bench_buy, bench_hold = ["1301", "1302"], ["1303"]
+    semi_hold, pool_only = "1299", ["1401", "1402", "1403"]
+    selected = main_buy + main_hold + [semi_hold]
+    neutral = make_indicators(close=100, ma20=100, ma60=100, k=50, d=50)
+    strongest = make_indicators(close=100, ma20=130, ma60=100, k=80, d=40)
+    market_data = {code: neutral for code in selected + bench_buy + bench_hold}
+    market_data.update({code: strongest for code in pool_only})
+    signals = {code: {"action": "BUY", "confidence": 0.8} for code in main_buy + bench_buy}
+    signals.update({code: {"action": "HOLD", "confidence": 0.70 - i * 0.01} for i, code in enumerate(main_hold)})
+    signals[semi_hold] = {"action": "HOLD", "confidence": 0.99}
+    signals[bench_hold[0]] = {"action": "HOLD", "confidence": 0.1}
+    sectors = {semi_hold: settings.SEMICONDUCTOR_SECTOR_NAME}
+    state = {
+        "market_data": market_data,
+        "current_holdings": {},
+        "signal_analysis": signals,
+        "selected_stocks": selected,
+        "bench_stocks": bench_buy + bench_hold,
+        "account_value": account_value,
+        "current_cash": account_value,
+        "stock_details": {},
+        "candidate_pool": [{"code": c, "sector": sectors.get(c, f"產業{i % 8}")} for i, c in enumerate(market_data)],
+        "semiconductor_risk_off": {"active": True},
+    }
+    allocator = AllocatorAgent(layer2_scores_loader=lambda: {code: 50.0 for code in market_data})
+
+    first = allocator.run(state)["allocation_plan"]
+    assert {c for c, p in first.items() if p["target_shares"] > 0} == set(main_buy)  # HOLD 空手＝不買
+
+    state["pending_feedback_source"] = "compliance"
+    state["compliance_check"] = {"feedback_to_allocator": {"stock_count_adjustment": {"target": "20 或更多"}}}
+    held = {c for c, p in allocator.run(state)["allocation_plan"].items() if p["target_shares"] > 0}
+
+    assert len(held) >= settings.SELECTOR_TARGET_MIN
+    assert held.isdisjoint(pool_only)  # 沒被 Selector 選進來的，技術面再強也不補
+    assert semi_hold not in held  # 防禦期半導體不補，信心度再高也不行
+    assert set(bench_buy) <= held  # 候補 BUY 優先於主名單 HOLD
+    assert main_hold[-1] not in held and bench_hold[0] not in held  # 信心度最低的排在後面，沒輪到
+

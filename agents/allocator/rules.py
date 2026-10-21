@@ -226,6 +226,17 @@ def apply_buy_signal_floor(allocation: dict, snapshot: PortfolioSnapshot) -> dic
     return adjusted
 
 
+def semiconductor_codes_ineligible_for_buy(state: dict) -> set[str]:
+    """半導體防禦期間不准加錢的半導體股；防禦沒開就是空集合。HOLD 閘門與補檔數共用。"""
+
+    if not state.get("semiconductor_risk_off", {}).get("active", False):
+        return set()
+    return {
+        c["code"] for c in state.get("candidate_pool", [])
+        if c.get("sector", "未分類") == settings.SEMICONDUCTOR_SECTOR_NAME
+    }
+
+
 def apply_semiconductor_risk_off_adjustment(allocation: dict, sector_by_code: dict) -> dict:
     """半導體防禦模式的配置調整（訊號見 utils/data/macro_risk_signals.py）：
 

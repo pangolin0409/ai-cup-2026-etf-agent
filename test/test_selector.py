@@ -366,3 +366,24 @@ def test_selector_agent_skips_risk_off_swap_when_inactive(tmp_path, monkeypatch)
 
     assert "2330" in result["selected_stocks"]
     assert result["selected_stocks"] == primary_codes
+
+
+# SEL-15: ★ 候補名單：Stage2 排在最終名單後面的下幾名；Layer3 名單裡被安全閥擋掉的不能當候補，
+# 候補自己也要過安全閥，檔數照 SELECTOR_BENCH_SIZE
+def test_sel15_bench_skips_layer3_excluded_and_applies_avoidance(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "SELECTOR_BENCH_SIZE", 2)
+    primary_codes = [f"C{i}" for i in range(settings.SELECTOR_TARGET_MIN + 1)]
+    _write_layer3_fixture(
+        tmp_path, monkeypatch, selected_codes=primary_codes, stage2_codes=primary_codes + ["B0", "B1", "B2", "B3"]
+    )
+    normal = make_indicators(close=100, ma20=100, ma60=100, k=50, d=50)
+    overbought = make_indicators(close=100, ma20=100, ma60=100, k=95, d=80, k_90_percentile=90)
+    market_data = {code: normal for code in primary_codes + ["B0", "B2", "B3"]}
+    market_data["C0"] = overbought  # 主名單被安全閥擋掉
+    market_data["B1"] = overbought  # 候補也要過安全閥
+
+    result = SelectorAgent().run({"market_data": market_data, "decision_sources": {}})
+
+    assert "C0" not in result["selected_stocks"]
+    assert result["bench_stocks"] == ["B0", "B2"]  # C0 不回來當候補、B1 超買跳過、只取 2 檔
+    assert "候補" in result["stock_details"]["B0"]["reason"]
