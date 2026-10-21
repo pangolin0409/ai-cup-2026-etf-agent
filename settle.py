@@ -13,7 +13,7 @@ T 日收盤後結算 - 每日執行（main.py 之後、隔天 main.py 之前）
 
 用法：
     TEST_MODE=true python settle.py --date 2026-10-13
-    python settle.py --datapack ~/Downloads/datapack.json
+    python settle.py --datapack reports/<資料包檔名>.json   （下載後放 reports/，跟 D-Plan 一起）
 """
 
 import argparse

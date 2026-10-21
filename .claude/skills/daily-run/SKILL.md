@@ -1,6 +1,6 @@
 ---
 name: daily-run
-description: 每晚交 D-Plan 與結算的作業程序：先 settle.py 結算今天，再 main.py 寫下一交易日的 D-Plan，讀每晚異常事件檔判斷能不能上傳。用法：/daily-run <結算日>（練習）、/daily-run（正式，抓 ~/Datapacks 最新資料包）、/daily-run --datapack <檔案>、/daily-run --first-day。
+description: 每晚交 D-Plan 與結算的作業程序：先 settle.py 結算今天，再 main.py 寫下一交易日的 D-Plan，讀每晚異常事件檔判斷能不能上傳。用法：/daily-run <結算日>（練習）、/daily-run（正式，抓 reports/ 裡最新的資料包）、/daily-run --datapack <檔案>、/daily-run --first-day。
 argument-hint: "[YYYY-MM-DD | --datapack <檔案> | --first-day]"
 disable-model-invocation: true
 ---
@@ -23,7 +23,7 @@ Python 一律用 `/Users/gordonfang/opt/anaconda3/envs/profolio/bin/python3`，�
 | `--first-day` | 正式首日 | `TEST_MODE=false` | 先做第 6 節 |
 
 - 每個指令都**明確帶上** `TEST_MODE=true` 或 `TEST_MODE=false`，不要依賴 `.env`。
-- 正式模式、參數空白時：找 `~/Datapacks/` 裡修改時間最新的 `*.json`。
+- 正式模式、參數空白時：找 `reports/`（跟 D-Plan、報告書放一起）裡檔名含 `datapack`（不分大小寫）、修改時間最新的 `.json`。
   - 資料夾不存在或是空的：停下來問使用者檔案在哪裡。
   - 找到後：列出檔名、修改時間、`trade_date`、`as_of_date` 請使用者確認。**如果修改時間不是今天，要特別提醒**，可能還沒下載今晚的。
 
