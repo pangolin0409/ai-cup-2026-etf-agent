@@ -429,3 +429,35 @@ def test_intg15_day_one_stock_count_fill_only_buys_reviewed_stocks():
     assert set(bench_buy) <= held  # 候補 BUY 優先於主名單 HOLD
     assert main_hold[-1] not in held and bench_hold[0] not in held  # 信心度最低的排在後面，沒輪到
 
+
+# INTG-16：★ 電信防禦白名單不在候選池也要抓行情（#32 10/21 發現 2412、4904 換進來卻沒信號、配 0%）：
+# 價格資料 → Selector 換進來的電信股 → Strategist 有信號
+def test_intg16_telecom_whitelist_gets_market_data_and_signal(monkeypatch):
+    import orchestrator
+
+    requested: list[str] = []
+
+    class FakeLoader:
+        def load_market_data(self, codes, date, include_trade_date_prices=True):
+            requested.extend(codes)
+            return {code: make_indicators(close=100, ma20=100, ma60=100, k=50, d=50) for code in codes}
+
+        def load_market_condition(self, date):
+            return {"is_large_decline": False, "index_change_pct": 0.0, "volatility_level": "NORMAL"}
+
+    monkeypatch.setattr(orchestrator, "MarketDataLoader", FakeLoader)
+    state = {
+        "date": "2026-10-21",
+        "candidate_pool": [{"code": "3045", "sector": "通信網路業"}, {"code": "2881", "sector": "金融保險"}],
+        "current_holdings": {},
+    }
+    state.update(orchestrator.load_market_data_node(state))
+
+    assert set(settings.TELECOM_DEFENSIVE_WHITELIST) <= set(requested)
+
+    state.update({
+        "selected_stocks": ["2881", *settings.TELECOM_DEFENSIVE_WHITELIST],
+        "decision_sources": {},
+    })
+    signals = StrategistAgent(gemini_client=StubGeminiClient()).run(state)["signal_analysis"]
+    assert set(settings.TELECOM_DEFENSIVE_WHITELIST) <= set(signals)

@@ -21,6 +21,7 @@ allocator_from_risk / allocator_from_compliance 兩個節點。
 
 from langgraph.graph import END, START, StateGraph
 
+from config import settings
 from agents.allocator import AllocatorAgent
 from agents.compliance_checker import ComplianceCheckerAgent
 from agents.meta_agent import MetaAgent
@@ -36,12 +37,16 @@ from utils.runtime.state_manager import PipelineState
 
 
 def load_market_data_node(state: PipelineState) -> dict:
-    """對應架構圖的 Load Market Data：抓候選池 + 目前持股的技術面數據。"""
+    """對應架構圖的 Load Market Data：抓候選池 + 目前持股 + 電信防禦白名單的技術面數據。
+
+    電信白名單不一定在候選池裡，但半導體防禦時 Selector 會換進來；沒行情 Strategist
+    就不給信號，換進來也配不到錢。
+    """
 
     loader = MarketDataLoader()
     candidate_codes = [c["code"] for c in state["candidate_pool"]]
     held_codes = list(state["current_holdings"].keys())
-    all_codes = sorted(set(candidate_codes) | set(held_codes))
+    all_codes = sorted(set(candidate_codes) | set(held_codes) | set(settings.TELECOM_DEFENSIVE_WHITELIST))
 
     market_data = loader.load_market_data(
         all_codes, state["date"], include_trade_date_prices=not state.get("plan_only", False)
