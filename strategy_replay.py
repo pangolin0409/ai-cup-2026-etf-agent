@@ -256,6 +256,7 @@ def summarize_replay(replay_result: dict) -> dict:
         "max_cash_ratio": max((record.get("cash_ratio", 0.0) for record in daily_records), default=0.0),
         "min_cash_ratio": min((record.get("cash_ratio", 0.0) for record in daily_records), default=0.0),
         "max_tsmc_weight": max((record.get("tsmc_weight", 0.0) for record in daily_records), default=0.0),
+        "relaxation_days": sum(1 for record in daily_records if record.get("relaxations")),
     }
 
 
@@ -308,6 +309,7 @@ COMPARISON_ROWS = [
     ("max_cash_ratio", "現金比例最高", "{:.1%}"),
     ("min_cash_ratio", "現金比例最低", "{:.1%}"),
     ("max_tsmc_weight", "2330 最大權重", "{:.1%}"),
+    ("relaxation_days", "限制帳觸發讓步的天數", "{:,.0f}"),
 ]
 
 
@@ -523,6 +525,34 @@ def build_start_portfolio(start_snapshot: dict, memory: dict | None, competition
     }
 
 
+def build_empty_start_portfolio(start_snapshot: dict) -> dict:
+    """空手起點（--start-empty）：同一天的淨值全部是現金，沒有持股與跨天記憶。
+
+    只用來驗「空手起跑連跑 N 天現金都守得住」這類不變量（ADR-0013 L5）；
+    比較改前改後仍用真實持股起點，空手測不到停損、超買等賣出訊號。
+    """
+
+    return {
+        "holdings": {},
+        "cash": start_snapshot["account_value"],
+        "account_value": start_snapshot["account_value"],
+        "overage_tracker": {},
+        "reentry_cooldown_tracker": {},
+    }
+
+
+def summarize_ledger(final_state: dict) -> dict:
+    """當天限制帳的讓步與守不住的規則（ADR-0013）；限制帳上線前的程式沒有這些欄位，回傳空的。"""
+
+    return {
+        "relaxations": [
+            {"code": limit["code"], "for_rule": limit["for_rule"]}
+            for limit in final_state.get("trade_limits", []) if limit.get("kind") == "relax"
+        ],
+        "unresolved_rules": final_state.get("adjustment_history", {}).get("unresolved_rules", []),
+    }
+
+
 def _replay_one_day(project: dict, graph, daily_input_holder: dict, portfolio: dict, day: str, day_input: dict,
                     next_day_input: dict, static_inputs: dict) -> tuple[dict, dict]:
     """跑一天：決策（正式流程）→ 結算（正式的 settle_positions），回傳 (新持股, 當天紀錄)。"""
@@ -579,6 +609,7 @@ def _replay_one_day(project: dict, graph, daily_input_holder: dict, portfolio: d
             trade["code"] for trade in trades
             if trade["action"] == BUY and signal_analysis.get(trade["code"], {}).get("action") == HOLD
         ],
+        **summarize_ledger(final_state),
     }
     return new_portfolio, record
 
@@ -611,7 +642,9 @@ def _apply_setting_overrides(settings, overrides: list[str]) -> dict[str, str]:
     return applied
 
 
-def run_replay(code_root: Path, requested_days: int | None, setting_overrides: list[str] | None = None) -> dict:
+def run_replay(
+    code_root: Path, requested_days: int | None, setting_overrides: list[str] | None = None, start_empty: bool = False
+) -> dict:
     project = _import_project(code_root)
     applied_overrides = _apply_setting_overrides(project["settings"], setting_overrides or [])
     sandbox_dir = Path(tempfile.mkdtemp(prefix="strategy_replay_"))
@@ -627,7 +660,7 @@ def run_replay(code_root: Path, requested_days: int | None, setting_overrides: l
 
     start_date = log_dates[log_dates.index(replay_days[0]) - 1]
     start_snapshot = snapshots[start_date]
-    portfolio = build_start_portfolio(
+    portfolio = build_empty_start_portfolio(start_snapshot) if start_empty else build_start_portfolio(
         start_snapshot, load_memory_snapshot(PRACTICE_MEMORY_HISTORY_DIR, start_date), project["settings"].COMPETITION_START
     )
 
@@ -652,7 +685,7 @@ def run_replay(code_root: Path, requested_days: int | None, setting_overrides: l
         "code_root": str(code_root),
         "setting_overrides": applied_overrides,
         "warning": warning,
-        "start": {"date": start_date, "account_value": start_snapshot["account_value"]},
+        "start": {"date": start_date, "account_value": start_snapshot["account_value"], "empty": start_empty},
         "daily": daily_records,
     }
 
@@ -672,6 +705,9 @@ def parse_args() -> argparse.Namespace:
     run_parser.add_argument("--output", required=True, help="結果 JSON 路徑")
     run_parser.add_argument(
         "--setting", action="append", default=[], help="覆寫 settings 值，例如 NO_TRADE_BAND_PCT=0.01（可重複）"
+    )
+    run_parser.add_argument(
+        "--start-empty", action="store_true", help="空手起跑（驗不變量用，例：ADR-0013 L5）；比較改前改後不要用"
     )
 
     compare_parser = subparsers.add_parser("compare", help="比對兩次回放，印出改前改後表格")
@@ -699,7 +735,7 @@ def main() -> int:
     _ensure_fixed_hash_seed()
     args = parse_args()
     if args.command == "run":
-        result = run_replay(Path(args.code_root).resolve(), args.days, args.setting)
+        result = run_replay(Path(args.code_root).resolve(), args.days, args.setting, args.start_empty)
         Path(args.output).write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
         if result["warning"]:
             print(f"⚠️ {result['warning']}")

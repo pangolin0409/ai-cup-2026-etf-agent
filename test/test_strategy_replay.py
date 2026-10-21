@@ -165,6 +165,7 @@ def test_summarize_replay_hand_calculated():
         "max_cash_ratio": 0.0,
         "min_cash_ratio": 0.0,
         "max_tsmc_weight": 0.0,
+        "relaxation_days": 0,
     }
 
 
@@ -206,7 +207,7 @@ def test_comparison_table_shows_signed_difference():
     before = {"trade_count": 10, "buy_count": 4, "sell_count": 6, "round_trip_count": 2,
               "transaction_cost": 1000.0, "compliance_fail_days": 0, "final_account_value": 5000.0,
               "buy_hold_flip_count": 0, "hold_signal_buy_count": 0, "max_cash_ratio": 0.12,
-              "min_cash_ratio": 0.05, "max_tsmc_weight": 0.2}
+              "min_cash_ratio": 0.05, "max_tsmc_weight": 0.2, "relaxation_days": 0}
     after = {**before, "trade_count": 7, "final_account_value": 5200.0}
     table = replay.render_comparison_table(before, after)
     assert "| 交易筆數 | 10 | 7 | −3 |" in table
@@ -301,3 +302,31 @@ def test_holding_weight_hand_calculated():
     assert replay._holding_weight("2330", holdings, prices, 4_000_000.0) == 0.25
     assert replay._holding_weight("2317", holdings, prices, 4_000_000.0) == 0.0
     assert replay._holding_weight("2330", holdings, {}, 4_000_000.0) == 0.0
+
+
+def test_summarize_ledger_and_relaxation_days():
+    """RPL-26：當天限制帳有 relax 筆就算一天觸發讓步；限制帳上線前的程式沒有欄位，回傳空的。"""
+
+    final_state = {
+        "trade_limits": [
+            {"code": "A", "kind": "hold_no_add"},
+            {"code": "A", "kind": "relax", "for_rule": "cash_max"},
+        ],
+        "adjustment_history": {"unresolved_rules": []},
+    }
+    assert replay.summarize_ledger(final_state) == {"relaxations": [{"code": "A", "for_rule": "cash_max"}], "unresolved_rules": []}
+    assert replay.summarize_ledger({}) == {"relaxations": [], "unresolved_rules": []}
+
+    result = {
+        "start": {"date": "d0", "account_value": 100.0},
+        "daily": [{**_record("d1", []), "relaxations": [{"code": "A", "for_rule": "cash_max"}]}, _record("d2", [])],
+    }
+    assert replay.summarize_replay(result)["relaxation_days"] == 1
+
+
+def test_empty_start_portfolio_is_all_cash():
+    """RPL-27：--start-empty 起點＝同一天淨值全部現金，沒有持股、沒有跨天記憶。"""
+
+    portfolio = replay.build_empty_start_portfolio({"account_value": 1_000.0, "cash": 200.0, "holdings": {"A": {"shares": 1}}})
+    assert portfolio["holdings"] == {} and portfolio["cash"] == portfolio["account_value"] == 1_000.0
+    assert portfolio["overage_tracker"] == {} and portfolio["reentry_cooldown_tracker"] == {}
