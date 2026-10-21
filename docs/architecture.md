@@ -178,7 +178,7 @@ sequenceDiagram
     M->>D: build_dplan(final_state)
     M->>D: validate_dplan（官方 schema → 引用鏈、覆蓋、超賣、硬規則）
     alt 驗證通過
-        D-->>M: 寫 reports/D-Plan_{team}_{date}.json
+        D-->>M: 寫 reports/{作業日}/D-Plan_{team}_{date}.json
     else 驗證失敗
         D-->>M: DPlanValidationError（只記錄，不寫檔）
     end
@@ -349,7 +349,7 @@ flowchart TB
 
     VALID{"validate_dplan<br/>schema v4.3、引用鏈、持股覆蓋、<br/>官方公式、超賣（資料包庫存）、合規"}
     DPLAN --> VALID
-    FILE[("reports/D-Plan_團隊_日期.json")]
+    FILE[("reports/作業日/D-Plan_團隊_日期.json")]
     VALID -->|通過才寫檔| FILE
 
     subgraph USE["④ 誰會讀 D-Plan"]

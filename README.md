@@ -39,7 +39,7 @@ TEST_MODE=true $PY main.py --date 2026-10-28
 /Users/gordonfang/opt/anaconda3/envs/profolio/bin/streamlit run dashboard/app.py
 ```
 
-主要產出：`reports/D-Plan_{team_id}_{date}.json`（每日繳交物，通過官方 schema v4.3 才寫出）、`reports/decision_report_{date}.txt`、`logs/daily_log_{date}.json`、`data/plan_records/plan_{date}.json`（給 `settle.py` 結算用）。
+主要產出（`reports/{作業日}/`，作業日＝D-Plan 交易日的前一交易日，資料包也放這）：`D-Plan_{team_id}_{date}.json`（每日繳交物，通過官方 schema v4.3 才寫出）、`decision_report_{date}.txt`、`logs/daily_log_{date}.json`、`data/plan_records/plan_{date}.json`（給 `settle.py` 結算用）。
 
 ## 測試
 

@@ -43,7 +43,8 @@ from utils.settle.memory_store import (
 )
 from utils.runtime.state_manager import apply_node_update, create_initial_state
 from utils.rules.submission_tracker import check_submission_progress
-from utils.runtime.trading_calendar import is_market_holiday, is_weekend, previous_trading_day
+from utils.runtime.report_paths import reports_dir_for_plan, work_date_for_plan
+from utils.runtime.trading_calendar import is_market_holiday, is_weekend
 from utils.rules.warning_tracker import (
     check_warning_progress,
     evaluate_daily_warning,
@@ -148,8 +149,9 @@ def run_pipeline(date: str, event_log: RunEventLog | None = None) -> tuple[dict,
         "status", "UNKNOWN"
     )
 
-    settings.REPORTS_DIR.mkdir(parents=True, exist_ok=True)
-    report_path = settings.REPORTS_DIR / f"decision_report_{date}.txt"
+    reports_dir = reports_dir_for_plan(settings.REPORTS_DIR, date)
+    reports_dir.mkdir(parents=True, exist_ok=True)
+    report_path = reports_dir / f"decision_report_{date}.txt"
     report_path.write_text(final_state.get("final_report", ""), encoding="utf-8")
 
     # 主辦方每個交易日要收一份 D-Plan JSON（見 official_doc/D-Plan_撰寫指南_v4.3.md）。
@@ -196,15 +198,6 @@ def run_pipeline(date: str, event_log: RunEventLog | None = None) -> tuple[dict,
     log_path = logger.save_daily_log(date)
 
     return final_state, log_path, str(report_path), dplan_path
-
-
-def work_date_for_plan(plan_date: str) -> str:
-    """寫 T 日 D-Plan 是在 T-1 晚上，跟結算 T-1 同一晚，事件寫進 T-1 的事件檔。"""
-
-    try:
-        return previous_trading_day(plan_date)
-    except ValueError:  # 日期格式錯誤時後面的流程自己會報錯，事件檔先用原字串
-        return plan_date
 
 
 def main() -> int:

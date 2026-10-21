@@ -18,6 +18,7 @@ import pandas as pd
 from config import settings
 from utils.data import tpex_data, twse_data
 from utils.data.exchange_common import ExchangeFetchError
+from utils.runtime.report_paths import find_dplan_files
 from utils.runtime.trading_calendar import (
     is_on_or_after_competition_start,
     is_trading_day,
@@ -266,9 +267,9 @@ def sector_weights(holdings_table: pd.DataFrame, cash: float, account_value: flo
 
 
 def load_dplan(paths: ModePaths, date: str) -> dict | None:
-    """date 當天繳交的 D-Plan（D-Plan_<team>_<date>.json，team_id 不限）。"""
+    """date 當天繳交的 D-Plan（reports/{作業日}/D-Plan_<team>_<date>.json，team_id 不限）。"""
 
-    matches = sorted(paths.reports_dir.glob(f"D-Plan_*_{date}.json"))
+    matches = find_dplan_files(paths.reports_dir, date)
     return _read_json(matches[-1]) if matches else None
 
 

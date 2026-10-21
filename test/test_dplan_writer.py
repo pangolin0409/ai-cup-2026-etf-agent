@@ -296,6 +296,7 @@ def test_dplan09_write_dplan_uses_official_filename_convention(tmp_path, monkeyp
 
     path = write_dplan(dplan)
     assert path.name == "D-Plan_TEAM_TEST_2026-09-18.json"
+    assert path.parent == tmp_path / "2026-09-17"  # 資料夾是作業日（前一交易日），跟資料包、報告書放一起
     assert path.exists()
     written = json.loads(path.read_text(encoding="utf-8"))
     assert written["team_id"] == "TEAM_TEST"

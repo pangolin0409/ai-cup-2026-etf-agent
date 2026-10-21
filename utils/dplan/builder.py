@@ -2,7 +2,7 @@
 D-Plan 組裝：從 pipeline 的 final_state 依序組出各段，加上 agent_metadata，寫檔。
 
 不做什麼：不驗證（validation.py）；呼叫端要先驗證再呼叫 write_dplan()。
-上游：main.py。下游：reports/D-Plan_<team_id>_<trade_date>.json、logs/inference_narration_<date>.json。
+上游：main.py。下游：reports/{作業日}/D-Plan_<team_id>_<trade_date>.json、logs/inference_narration_<date>.json。
 """
 
 import hashlib
@@ -17,6 +17,7 @@ from utils.dplan.orders import build_decisions_and_no_trade, build_orders
 from utils.dplan.reasoning import build_inferences, build_market_view
 from utils.llm.gemini_client import GeminiClient
 from utils.dplan.inference_narrator import narrate_inferences
+from utils.runtime.report_paths import reports_dir_for_plan
 from utils.dplan.market_view_narrator import narrate_market_view
 from utils.data.selection_outputs import load_layer2_scores, load_plain_summaries
 
@@ -205,12 +206,13 @@ def build_dplan(
 
 
 def write_dplan(dplan: dict) -> Path:
-    """寫到 reports/D-Plan_<team_id>_<trade_date>.json（指南規定的檔名規約）。"""
+    """寫到 reports/{作業日}/D-Plan_<team_id>_<trade_date>.json（檔名照指南規約，資料夾見 report_paths.py）。"""
 
     if not dplan["team_id"]:
         raise DPlanValidationError("team_id 是空的，請在 .env 設定 TEAM_ID 後再產生 D-Plan")
 
-    settings.REPORTS_DIR.mkdir(parents=True, exist_ok=True)
-    path = settings.REPORTS_DIR / f"D-Plan_{dplan['team_id']}_{dplan['trade_date']}.json"
+    reports_dir = reports_dir_for_plan(settings.REPORTS_DIR, dplan["trade_date"])
+    reports_dir.mkdir(parents=True, exist_ok=True)
+    path = reports_dir / f"D-Plan_{dplan['team_id']}_{dplan['trade_date']}.json"
     path.write_text(json.dumps(dplan, ensure_ascii=False, indent=2), encoding="utf-8")
     return path

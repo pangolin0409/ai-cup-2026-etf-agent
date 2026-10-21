@@ -2,7 +2,7 @@
 繳交進度追蹤：比賽辦法第四節第(三)點——初賽24個交易日中，至少22日(含)成功繳交
 「當日Agent決策報告及交易書」才會被列入排名。少交超過2天，即使還持續交易，也不會被排名。
 
-純唯讀統計，不影響任何交易/配置邏輯：只是掃 reports/ 底下實際寫出來的 D-Plan 檔案，
+純唯讀統計，不影響任何交易/配置邏輯：只是掃 reports/{作業日}/ 底下實際寫出來的 D-Plan 檔案，
 跟 trading_calendar 算出的官方交易日曆比對，算出「還剩多少容錯額度」。main.py 每次跑完
 呼叫一次，印出警示，不會因為這個檢查而中斷 pipeline 本身。
 
@@ -11,6 +11,7 @@
 """
 
 from config import settings
+from utils.runtime.report_paths import find_dplan_files
 from utils.runtime.trading_calendar import list_trading_days
 
 REAL_REPORTS_DIR = settings.PROJECT_ROOT / "reports"
@@ -19,8 +20,7 @@ REAL_REPORTS_DIR = settings.PROJECT_ROOT / "reports"
 def _dplan_submitted(date_str: str, team_id: str) -> bool:
     """那天是否真的有成功寫出D-Plan檔案（= 通過驗證、真的繳交過的證據）。"""
 
-    path = REAL_REPORTS_DIR / f"D-Plan_{team_id}_{date_str}.json"
-    return path.exists()
+    return bool(find_dplan_files(REAL_REPORTS_DIR, date_str, team_id))
 
 
 def check_submission_progress(as_of_date: str, team_id: str | None = None) -> dict:
