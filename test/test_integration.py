@@ -9,10 +9,10 @@ import sys
 
 import pytest
 
-from conftest import make_indicators, StubGeminiClient
+from conftest import make_indicators, StubGeminiClient, with_trade_limits
 
 from config import settings
-from agents.allocator.feedback import apply_cash_feedback, apply_risk_feedback
+from agents.allocator import AllocatorAgent
 from agents.allocator.orders import build_allocation_plan
 from agents.allocator.rules import calculate_base_allocation
 from agents.allocator.snapshot import PortfolioSnapshot
@@ -29,6 +29,25 @@ def _market_data(codes, price=100.0):
 
 def _candidate_pool(codes, sector="測試"):
     return [{"code": c, "sector": sector} for c in codes]
+
+
+def _allocator_state(codes, market_data, signals=None, holdings=None, account_value=1_000_000.0, **extra):
+    """手組 Allocator 的輸入，補上限制帳；預設全部 BUY、空手、一半產業分散。"""
+
+    holdings = holdings or {}
+    invested = sum(h["shares"] * market_data[c]["order_sizing_close"] for c, h in holdings.items())
+    state = {
+        "signal_analysis": signals or {c: {"action": "BUY", "confidence": 0.8, "position_action": {}} for c in codes},
+        "current_holdings": holdings,
+        "market_data": market_data,
+        "account_value": account_value,
+        "current_cash": account_value - invested,
+        "stock_details": {},
+        "candidate_pool": [{"code": c, "sector": f"產業{i % 8}"} for i, c in enumerate(codes)],
+        "semiconductor_risk_off": {"active": False},
+        **extra,
+    }
+    return with_trade_limits(state)
 
 
 # INTG-01: 風險太高 -> 退回重新配置 -> 再檢查一次通過
@@ -49,8 +68,16 @@ def test_intg01_risk_feedback_loop_resolves():
     first_check = RiskCheckerAgent().run(state)
     assert decide_after_risk_check({"risk_assessment": first_check["risk_assessment"]}) == "FEEDBACK_TO_ALLOCATOR"
 
-    fixed_allocation = apply_risk_feedback(allocation, first_check["risk_assessment"]["suggested_adjustments"])
-    allocation_plan2, summary2 = build_allocation_plan(fixed_allocation, PortfolioSnapshot({}, {}, market_data, 1_000_000.0), 1_000_000.0, {})
+    suggested = first_check["risk_assessment"]["suggested_adjustments"]
+    allocator_state = _allocator_state(
+        codes, market_data, pending_feedback_source="risk", risk_assessment=first_check["risk_assessment"],
+        allocation_plan=allocation_plan,
+    )
+    reallocated = AllocatorAgent(layer2_scores_loader=lambda: {c: 50.0 for c in codes}).run(allocator_state)
+    risk_limits = [limit for limit in reallocated["trade_limits"] if limit["kind"] == "risk_feedback"]
+    assert {limit["code"] for limit in risk_limits} == set(suggested) - {"cash", "stock_count_adjustment"}
+    assert all(limit["by"] == "allocator" for limit in risk_limits)
+    allocation_plan2, summary2 = reallocated["allocation_plan"], reallocated["allocation_summary"]
     state["allocation_plan"] = allocation_plan2
     state["allocation_summary"] = summary2
     state["risk_attempt"] = first_check["risk_attempt"]
@@ -83,34 +110,34 @@ def test_intg02_risk_checker_low_cash_feedback_resolves():
     assert cash_adjustment is not None
 
     market_data = _market_data(codes, price=1.0)
-    fixed_allocation = apply_cash_feedback(allocation, {"target": cash_adjustment["suggested"]})
-    _, summary2 = build_allocation_plan(fixed_allocation, PortfolioSnapshot({}, {}, market_data, 1_000_000.0), 1_000_000.0, {})
-    assert summary2["cash_ratio"] > cash_ratio
+    allocator_state = _allocator_state(
+        codes, market_data, pending_feedback_source="risk", risk_assessment=check["risk_assessment"],
+        allocation_plan=allocation_plan,
+    )
+    summary2 = AllocatorAgent(layer2_scores_loader=lambda: {c: 50.0 for c in codes}).run(allocator_state)["allocation_summary"]
+    assert summary2["cash_ratio"] >= cash_adjustment["suggested"] - settings.ROUNDING_TOLERANCE
 
 
-# INTG-03: ★ 合規檢查抓到「現金太多」-> 正確修正
-def test_intg03_compliance_excess_cash_feedback_resolves():
+# INTG-03: ★ 持股全是 HOLD、只占 50%（舊流程現金 50%、要 Compliance 退件）→ 限制帳第一輪就讓 HOLD 加碼，
+# 現金直接 < 25%，Compliance 一次 PASS（ADR-0013 不變量 L3）
+def test_intg03_held_hold_relaxed_so_cash_passes_compliance_first_time():
     codes = [f"c{i}" for i in range(25)]
-    market_data = _market_data(codes, price=10.0)  # 低股價，確保每檔配置額度都買得起至少一張
-    allocation = {c: 0.02 for c in codes}  # 投資 50%，現金 50%（超過25%上限）
-    allocation_plan, summary = build_allocation_plan(allocation, PortfolioSnapshot({}, {}, market_data, 1_000_000.0), 1_000_000.0, {})
-    assert summary["cash_ratio"] > settings.CASH_RATIO_MAX
+    market_data = _market_data(codes, price=10.0)
+    holdings = {c: {"shares": 2000, "avg_cost": 10.0, "holding_days": 5} for c in codes}  # 每檔 2%
+    signals = {c: {"action": "HOLD", "confidence": 0.7, "position_action": {}} for c in codes}
+    state = _allocator_state(codes, market_data, signals=signals, holdings=holdings)
 
-    state = {
-        "allocation_plan": allocation_plan,
-        "candidate_pool": _candidate_pool(codes),
+    result = AllocatorAgent(layer2_scores_loader=lambda: {c: 50.0 for c in codes}).run(state)
+
+    assert result["allocation_summary"]["cash_ratio"] < settings.CASH_RATIO_MAX
+    assert any(limit["kind"] == "relax" and limit["for_rule"] == "cash_max" for limit in result["trade_limits"])
+    compliance = ComplianceCheckerAgent().run({
+        "allocation_plan": result["allocation_plan"],
+        "allocation_summary": result["allocation_summary"],
         "active_etf_holdings": {},
-        "allocation_summary": summary,
         "compliance_attempt": 0,
-    }
-    first_check = ComplianceCheckerAgent().run(state)
-    assert first_check["compliance_check"]["compliance_status"] == "FAIL_WITH_FEEDBACK"
-
-    cash_adjustment = first_check["compliance_check"]["feedback_to_allocator"]["cash_adjustment"]
-    fixed_allocation = apply_cash_feedback(allocation, cash_adjustment)
-    allocation_plan2, summary2 = build_allocation_plan(fixed_allocation, PortfolioSnapshot({}, {}, market_data, 1_000_000.0), 1_000_000.0, {})
-    assert summary2["cash_ratio"] < summary["cash_ratio"]
-    assert summary2["cash_ratio"] <= settings.CASH_RATIO_MAX
+    })
+    assert compliance["compliance_check"]["checks"]["cash_ratio"]["status"] == "PASS"
 
 
 # INTG-04: 現金變成負數 -> 觸發重新選股，不是只退回微調
@@ -184,12 +211,11 @@ def test_intg07_two_consecutive_trading_days():
     assert strategist_result["signal_analysis"]["A"]["action"] == "SELL"
     assert "position_action" in strategist_result["signal_analysis"]["A"]  # 不會缺欄位當機
 
-    confidences = {c: s["confidence"] for c, s in strategist_result["signal_analysis"].items()}
-    base_allocation = calculate_base_allocation({"A": 50.0, "B": 50.0}, ["A", "B"])
-    from agents.allocator.rules import apply_signal_adjustment
-
-    adjusted = apply_signal_adjustment(base_allocation, PortfolioSnapshot(strategist_result["signal_analysis"], holdings_after_day1, market_data_day2, 1_000_000.0))
-    allocation_plan_day2, _ = build_allocation_plan(adjusted, PortfolioSnapshot({}, holdings_after_day1, market_data_day2, 1_000_000.0), 500_000.0, {})
+    allocator_state = _allocator_state(
+        codes, market_data_day2, signals=strategist_result["signal_analysis"], holdings=holdings_after_day1
+    )
+    allocation_plan_day2 = AllocatorAgent(layer2_scores_loader=lambda: {"A": 50.0, "B": 50.0}).run(allocator_state)["allocation_plan"]
+    assert allocation_plan_day2["A"]["target_shares"] < holdings_after_day1["A"]["shares"]
     holdings_after_day2 = compute_next_holdings(holdings_after_day1, allocation_plan_day2, market_data_day2, "ACCEPT")
     # A 被減碼賣出後，如果還有剩，持有天數要正確遞增成 1
     if "A" in holdings_after_day2:
@@ -333,7 +359,6 @@ def test_intg13_market_holiday_and_trading_day_helpers():
 # INTG-14：★ 持股缺行情（#29，使用者 2026-10-19 選人工處理）：Strategist 給 HOLD、Allocator 不下單，
 # D-Plan 覆蓋檢查不過（不用估計價格硬補），事件檔報 ERROR 通知人工處理
 def test_intg14_holding_without_market_data_flows_through_to_dplan():
-    from agents.allocator import AllocatorAgent
     from utils.dplan.builder import build_dplan
     from utils.dplan.common import DPlanValidationError
     from utils.dplan.validation import validate_dplan
@@ -365,6 +390,7 @@ def test_intg14_holding_without_market_data_flows_through_to_dplan():
     assert missing_signal["action"] == "HOLD"
     assert missing_signal["market_data_missing"] is True
 
+    state = with_trade_limits(state)
     state.update(AllocatorAgent(layer2_scores_loader=lambda: {code: 50.0 for code in priced_codes}).run(state))
     assert state["allocation_plan"].get(missing_code, {}).get("shares_to_trade", 0) == 0  # 不下單
 
@@ -381,12 +407,10 @@ def test_intg14_holding_without_market_data_flows_through_to_dplan():
     assert missing_events[0]["detail"]["codes"] == [missing_code]
 
 
-# INTG-15：★ 空手第一天（#32 10/21 測試流程發現）：BUY 不足 20 檔 → Compliance 要求補檔數 →
-# Allocator 只補上游審過的股票。不變量：候選池裡技術面最強、但沒被 Selector 選進來的不會被買；
+# INTG-15：★ 空手第一天（#32 10/21 測試流程發現）：BUY 不足 20 檔 → 限制帳第一輪就為檔數讓步（ADR-0013），
+# 只補上游審過的股票。不變量：候選池裡技術面最強、但沒被 Selector 選進來的不會被買；
 # 防禦期半導體不補；候補 BUY 排在低信心的主名單 HOLD 前面；補完至少 20 檔有股數
 def test_intg15_day_one_stock_count_fill_only_buys_reviewed_stocks():
-    from agents.allocator import AllocatorAgent
-
     account_value = 1_000_000_000.0
     main_buy = [f"{1101 + i}" for i in range(3)]
     main_hold = [f"{1201 + i}" for i in range(23)]
@@ -416,18 +440,16 @@ def test_intg15_day_one_stock_count_fill_only_buys_reviewed_stocks():
     }
     allocator = AllocatorAgent(layer2_scores_loader=lambda: {code: 50.0 for code in market_data})
 
-    first = allocator.run(state)["allocation_plan"]
-    assert {c for c, p in first.items() if p["target_shares"] > 0} == set(main_buy)  # HOLD 空手＝不買
-
-    state["pending_feedback_source"] = "compliance"
-    state["compliance_check"] = {"feedback_to_allocator": {"stock_count_adjustment": {"target": "20 或更多"}}}
-    held = {c for c, p in allocator.run(state)["allocation_plan"].items() if p["target_shares"] > 0}
+    result = allocator.run(with_trade_limits(state))
+    held = {c for c, p in result["allocation_plan"].items() if p["target_shares"] > 0}
+    relaxed = {limit["code"] for limit in result["trade_limits"] if limit["kind"] == "relax"}
 
     assert len(held) >= settings.SELECTOR_TARGET_MIN
     assert held.isdisjoint(pool_only)  # 沒被 Selector 選進來的，技術面再強也不補
     assert semi_hold not in held  # 防禦期半導體不補，信心度再高也不行
     assert set(bench_buy) <= held  # 候補 BUY 優先於主名單 HOLD
     assert main_hold[-1] not in held and bench_hold[0] not in held  # 信心度最低的排在後面，沒輪到
+    assert semi_hold not in relaxed  # 讓了也配不到錢的不讓，帳本不留沒作用的讓步
 
 
 # INTG-16：★ 電信防禦白名單不在候選池也要抓行情（#32 10/21 發現 2412、4904 換進來卻沒信號、配 0%）：

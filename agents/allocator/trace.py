@@ -26,3 +26,17 @@ class AllocationTrace:
             if abs(delta) >= MIN_TRACED_ALLOCATION_CHANGE:
                 self.adjustments.setdefault(code, []).append({"reason": reason, "delta": round(delta, 6)})
         self._previous = dict(allocation)
+
+    def latest(self) -> dict[str, float]:
+        """最近一次記錄的配置；下一步的變動以它為基準。"""
+
+        return dict(self._previous)
+
+    def record_by_code(self, allocation: dict[str, float], reason_by_code: dict[str, str]) -> None:
+        """一步裡各檔原因不同時用（限制帳求解：有的頂到上限、有的被讓步、有的分到別人的錢）。"""
+
+        for code in set(self._previous) | set(allocation):
+            delta = allocation.get(code, 0.0) - self._previous.get(code, 0.0)
+            if abs(delta) >= MIN_TRACED_ALLOCATION_CHANGE:
+                self.adjustments.setdefault(code, []).append({"reason": reason_by_code[code], "delta": round(delta, 6)})
+        self._previous = dict(allocation)

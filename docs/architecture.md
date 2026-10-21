@@ -106,9 +106,10 @@ flowchart TB
 ```mermaid
 flowchart TD
     START((START)) --> LMD["load_market_data<br/>候選池 + 持股的技術指標、大盤狀態"]
-    LMD --> SEL["Selector<br/>讀 Layer3 名單，套當日安全閥<br/>（超買、近 3 日重挫），不足就遞補"]
+    LMD --> OTL["open_trade_limits<br/>限制帳開工：單股上限、單日變動、冷卻期（ADR-0013）"]
+    OTL --> SEL["Selector<br/>讀 Layer3 名單，套當日安全閥<br/>（超買、近 3 日重挫），不足就遞補"]
     SEL --> STR["Strategist 🤖<br/>BUY / HOLD / SELL 訊號<br/>硬停損由程式直接下，不經 LLM"]
-    STR --> ALC["Allocator<br/>Layer2 分數加權配置、整張股數、手續費／證交稅"]
+    STR --> ALC["Allocator<br/>讀限制帳，區間內依偏好求解、讓步；整張股數、手續費／證交稅"]
     ALC --> RSK["Risk Checker<br/>5 個風險維度評分"]
 
     RSK -- "FEEDBACK_TO_ALLOCATOR<br/>（最多 2 次）" --> ALC
@@ -237,7 +238,7 @@ D-Plan 驗證失敗時仍會留下計畫紀錄（委託為空），結算後持�
 | Layer3 | `stock_selection/layer3_stage1.py`、`layer3_stage2.py` | 是 | 總經旗標、法說會判斷、跨股排序 |
 | Selector | `agents/selector.py` | 否 | 當日安全閥 + 遞補 |
 | Strategist | `agents/strategist.py` | 是（硬停損除外） | 布林 %B、死叉、倉位標籤狀態機 |
-| Allocator | `agents/allocator/` | 否 | 權重 → 整張股數、交易成本、反饋調整 |
+| Allocator | `agents/allocator/` | 否 | 讀限制帳（`utils/rules/trade_limits.py`）求解與讓步 → 整張股數、交易成本 |
 | 結算 | `settle.py`、`utils/settle/settlement.py`、`utils/settle/portfolio_writer.py` | 否 | 照繳交的委託以 T 日均價成交，回寫持倉 |
 | Risk Checker | `agents/risk_checker.py` | 否 | 5 個風險維度 |
 | Compliance Checker | `agents/compliance_checker.py` | 否 | 7 項競賽規則 |

@@ -1,4 +1,4 @@
-"""#27 BUY 鎖：BUY 信號的股票不准減碼（BLK-01 ~ BLK-08；BLK-07 是 ③、BLK-08 是 ④）。
+"""#27 BUY 鎖：BUY 信號的股票不准減碼（BLK-01 ~ BLK-07；BLK-07 是 ③）。限制帳版本（ADR-0013）：鎖是 Strategist 寫的第 3 級下限。
 
 先寫測試、再寫鎖（使用者 2026-10-18 選定）。開關 settings.ALLOCATOR_BUY_LOCK_ENABLED
 預設關閉＝現況，這裡一律打開來測。
@@ -10,12 +10,11 @@
 
 import pytest
 
-from conftest import make_indicators, StubGeminiClient
+from conftest import make_indicators, StubGeminiClient, with_trade_limits
 
 from config import settings
 from agents.allocator import AllocatorAgent
-from agents.allocator.rules import apply_buy_signal_floor
-from agents.allocator.snapshot import BUY, SELL, PortfolioSnapshot
+from agents.allocator.snapshot import BUY, SELL
 from agents.compliance_checker import ComplianceCheckerAgent
 from agents.risk_checker import RiskCheckerAgent
 from agents.strategist import StrategistAgent
@@ -61,7 +60,7 @@ def _run_allocator(signal_analysis: dict, holdings: dict, market_data: dict, lay
         "candidate_pool": [{"code": code, "sector": "測試"} for code in market_data],
         "semiconductor_risk_off": {"active": False},
     }
-    return AllocatorAgent(layer2_scores_loader=lambda: layer2_scores).run(state)
+    return AllocatorAgent(layer2_scores_loader=lambda: layer2_scores).run(with_trade_limits(state))
 
 
 # BLK-01：★ A 連 5 天都是 BUY，信心度 0.9↔0.65 每天跳 → 5 天內一股都不賣
@@ -163,40 +162,6 @@ def test_blk04_lock_released_on_the_day_signal_turns_sell():
     assert result["allocation_plan"]["A"]["target_shares"] < holdings["A"]["shares"]
 
 
-def _holdings_by_weight(weight_by_code: dict) -> dict:
-    return {
-        code: {"shares": int(weight * ACCOUNT_VALUE / STOCK_PRICE), "avg_cost": STOCK_PRICE, "holding_days": 5}
-        for code, weight in weight_by_code.items()
-    }
-
-
-# BLK-05：底線墊高的錢從沒被鎖的配置扣（手算）
-# A 是 BUY、持股 7%、目標 5% → 底線 7%；B 是 HOLD、目標 82.5%
-# 預算 = max(5% + 82.5%, 87.5%) = 87.5%；B 縮到 87.5% − 7% = 80.5%
-def test_blk05_floor_is_funded_by_unlocked_allocation():
-    market_data = {code: make_indicators(close=STOCK_PRICE, ma20=STOCK_PRICE, ma60=STOCK_PRICE, k=50, d=50) for code in "AB"}
-    signal_analysis = {"A": _buy_signal(HIGH_CONFIDENCE), "B": {"action": "HOLD", "confidence": 0.5, "position_action": {}}}
-
-    adjusted = apply_buy_signal_floor({"A": 0.05, "B": 0.825}, PortfolioSnapshot(signal_analysis, _holdings_by_weight({"A": 0.07}), market_data, ACCOUNT_VALUE))
-
-    assert adjusted["A"] == pytest.approx(0.07)
-    assert adjusted["B"] == pytest.approx(0.805)
-
-
-# BLK-06：底線合計超過預算 → 等比例壓低（手算）
-# 10 檔 BUY 各持股 9.5%（合計 95%）、目標各 8.75%（合計 87.5%）
-# 預算 87.5% < 底線 95% → 每檔 9.5% × 87.5 / 95 = 8.75%
-def test_blk06_floors_scaled_down_when_they_exceed_investment_budget():
-    codes = [f"S{i:02d}" for i in range(10)]
-    market_data = {code: make_indicators(close=STOCK_PRICE, ma20=STOCK_PRICE, ma60=STOCK_PRICE, k=50, d=50) for code in codes}
-    signal_analysis = {code: _buy_signal(HIGH_CONFIDENCE) for code in codes}
-
-    adjusted = apply_buy_signal_floor({code: 0.0875 for code in codes}, PortfolioSnapshot(signal_analysis, _holdings_by_weight({code: 0.095 for code in codes}), market_data, ACCOUNT_VALUE))
-
-    assert all(weight == pytest.approx(0.0875) for weight in adjusted.values())
-    assert sum(adjusted.values()) == pytest.approx(settings.TARGET_INVESTMENT_RATIO)
-
-
 # BLK-07：③ 開關打開，確認是 BUY 但當天只滿足 2 項條件 → 信心度 0.65 改成 0.90；關閉時維持 0.65
 def test_blk07_confirmed_buy_gets_fixed_confidence_only_when_enabled(monkeypatch):
     from agents.strategist import _ensure_confirmed_buy_confidence
@@ -210,27 +175,3 @@ def test_blk07_confirmed_buy_gets_fixed_confidence_only_when_enabled(monkeypatch
 
     monkeypatch.setattr(settings, "CONFIRMED_BUY_CONFIDENCE_ENABLED", False)
     assert _ensure_confirmed_buy_confidence(signal, features)["confidence"] == 0.65
-
-
-# BLK-08：④ 釋出 3% 依比例分（手算）：A 6%、B 3% → A +2%、B +1%
-# 關閉時照舊由配置最高的先拿：A +3% → 9%、B 不變
-def test_blk08_freed_cash_split_pro_rata_only_when_enabled(monkeypatch):
-    from agents.allocator.rules import apply_freed_cash_to_buy_signals
-
-    pre_signal = {"S": 0.03, "A": 0.06, "B": 0.03}
-    post_signal = {"S": 0.0, "A": 0.06, "B": 0.03}
-    signal_analysis = {
-        "S": {"action": SELL},
-        "A": _buy_signal(HIGH_CONFIDENCE),
-        "B": _buy_signal(HIGH_CONFIDENCE),
-    }
-
-    monkeypatch.setattr(settings, "FREED_CASH_PRO_RATA_ENABLED", True)
-    pro_rata = apply_freed_cash_to_buy_signals(pre_signal, post_signal, PortfolioSnapshot(signal_analysis, {}, {}, 0.0))
-    assert pro_rata["A"] == pytest.approx(0.08)
-    assert pro_rata["B"] == pytest.approx(0.04)
-
-    monkeypatch.setattr(settings, "FREED_CASH_PRO_RATA_ENABLED", False)
-    largest_first = apply_freed_cash_to_buy_signals(pre_signal, post_signal, PortfolioSnapshot(signal_analysis, {}, {}, 0.0))
-    assert largest_first["A"] == pytest.approx(0.09)
-    assert largest_first["B"] == pytest.approx(0.03)

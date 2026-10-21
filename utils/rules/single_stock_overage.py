@@ -9,9 +9,9 @@
 這裡算的是「目前實際持有部位，按最新收盤價換算的市值占淨值比例」（current_holdings ×
 order_sizing_close ÷ account_value），跟 agents/compliance_checker.py 既有的
 check_single_stock_limit() 不是同一件事——那個檢查的是「即將送出的目標權重」，因為
-Allocator 的 enforce_allocation_caps() 一定會把目標權重卡在上限以內，那個檢查在正常
+Allocator 的 限制帳的單股上限 一定會把目標權重卡在上限以內，那個檢查在正常
 流程裡幾乎不可能真的FAIL；這裡要抓的是「現有部位光靠股價自己漲，就已經超標」這種
-enforce_allocation_caps() 管不到的情況（它只管未來的下單目標，不會逼你賣掉現有部位）。
+限制帳的單股上限 管不到的情況（它只管未來的下單目標，不會逼你賣掉現有部位）。
 
 「加碼」的判斷：看 allocation_plan 裡今天這檔股票的 shares_to_trade 是不是 > 0——
 今天如果有主動買進，不管是不是造成/加重超標，都不適用寬限期，直接算違規。

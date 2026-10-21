@@ -22,7 +22,7 @@ stock_selection/ 子系統（Layer1 基本面硬濾網 → Layer2 動能/法人�
 （選股階段）還沒配權重，只能用粗略的二元指標整檔犧牲掉候選股，不管基本面
 訊號多強。Active Share 現在完全交給 Allocator 配完權重之後，由 Compliance
 Checker 精確驗證＋精確反饋處理（見 agents/compliance_checker.py 的
-check_active_share()、agents/allocator/feedback.py 的 apply_active_share_feedback()，
+check_active_share()、agents/allocator/feedback.py 的 Active Share 上限，
 已用真實資料驗證：1輪調整就把Active Share從29.1%拉到49.7%），比這裡的粗略
 預防更準，不需要在候選階段先犧牲掉候選股。
 
@@ -36,7 +36,7 @@ check_active_share()、agents/allocator/feedback.py 的 apply_active_share_feedb
 agents/_archive/selector_old_ma_kd_strategy.py，不再使用；這裡留下的幾個
 函數（calculate_selection_score、is_excluded_by_avoidance_rules、
 calculate_credibility_weighted_return）是仍在使用中的通用工具函數，
-calculate_selection_score 被 agents/allocator/ 依賴，不能刪或搬走。
+calculate_selection_score 限制帳上線後只剩測試在用（Allocator 不再從候選池補股），可另案刪除。
 擁擠度（calculate_crowdedness）在 utils/data/active_etf.py。
 """
 
@@ -213,7 +213,7 @@ def build_bench_from_stage2_ranking(
     """候補名單：Stage2 排序裡、最終名單以外的下幾名，一樣要過當日安全閥。
 
     Layer3 名單裡被當日安全閥或半導體防禦拿掉的股票不能當候補，否則 Allocator
-    補檔數時又會把上游排除的股票買回來。
+    為檔數讓步時又會把上游排除的股票買回來。
     """
 
     bench: list[str] = []
@@ -311,6 +311,23 @@ def _build_risk_notes(daily_excluded: dict, target_min: int, final_count: int) -
     return f"今日安全閥排除 {len(daily_excluded)} 檔，原因：{daily_excluded}"
 
 
+def build_selector_trade_limits(
+    state: PipelineState, excluded_codes: list[str], selected: list[str], bench: list[str], risk_off_active: bool
+) -> list[dict]:
+    """限制帳寫入點 ②（ADR-0013）：安全閥排除不加碼、空手候補先不配、防禦期電信保底。"""
+
+    holdings = state.get("current_holdings", {})
+    telecom_floor_codes = (
+        [code for code in selected if code in settings.TELECOM_DEFENSIVE_WHITELIST] if risk_off_active else []
+    )
+    return selector_limits(
+        excluded_codes,
+        [code for code in bench if code not in holdings],
+        telecom_floor_codes,
+        current_weights_of(holdings, state["market_data"], state.get("account_value", 0.0)),
+    )
+
+
 class SelectorAgent(BaseAgent):
     name = "selector"
 
@@ -371,19 +388,8 @@ class SelectorAgent(BaseAgent):
         if bench:
             selection_summary += f"；候補 {len(bench)} 檔：{bench}"
 
-        holdings = state.get("current_holdings", {})
-        telecom_floor_codes = (
-            [code for code in selected if code in settings.TELECOM_DEFENSIVE_WHITELIST] if risk_off_active else []
-        )
-        trade_limits = selector_limits(
-            list(daily_excluded),
-            [code for code in bench if code not in holdings],
-            telecom_floor_codes,
-            current_weights_of(holdings, market_data, state.get("account_value", 0.0)),
-        )
-
         return {
-            "trade_limits": trade_limits,
+            "trade_limits": build_selector_trade_limits(state, list(daily_excluded), selected, bench, risk_off_active),
             "selected_stocks": selected,
             "bench_stocks": bench,
             "stock_details": stock_details,

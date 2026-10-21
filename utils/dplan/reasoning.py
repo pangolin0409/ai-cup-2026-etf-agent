@@ -164,6 +164,9 @@ ADJUSTMENT_REASON_LABELS = {
     "allocation_cap": "單一個股權重上限",
     "hold_gate": "技術面觀望的持股不加碼，資金轉給買進訊號的股票",
     "buy_lock": "技術面買進訊號的持股不減碼，維持原部位",
+    "redistribution": "其他股票受限，資金依選股評分比例重新分配",
+    "selector_exclusion": "今日安全閥（超買或連續重挫），不加碼",
+    "reentry_cooldown": "全賣後冷卻期內，不買回",
 }
 
 SCORE_TARGET_REASONS = ("selection_score", "confidence")

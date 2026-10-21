@@ -95,3 +95,29 @@ def _disable_llm_inference(monkeypatch):
     要測 LLM 路徑就直接傳假的 narrator 進 build_dplan / build_inferences。"""
 
     monkeypatch.setattr(settings, "ENABLE_LLM_INFERENCE", False)
+
+
+def with_trade_limits(state: dict) -> dict:
+    """手組的 state 補上限制帳（ADR-0013）：開工、Selector 候補、Strategist 信號照正式寫入點寫。
+
+    單元測試直接呼叫 AllocatorAgent.run()，不經過 orchestrator；沒有帳本 Allocator 一檔都不碰。
+    """
+
+    from config import settings
+    from utils.rules import trade_limit_writers as writers
+    from utils.rules.trade_limits import append_limits
+
+    holdings = state.get("current_holdings", {})
+    weights = writers.current_weights_of(holdings, state["market_data"], state["account_value"])
+    universe = sorted(set(state["signal_analysis"]) | set(holdings))
+    risk_off = state.get("semiconductor_risk_off", {}).get("active", False)
+    semiconductor_codes = {
+        c["code"] for c in state.get("candidate_pool", []) if c.get("sector") == settings.SEMICONDUCTOR_SECTOR_NAME
+    } if risk_off else set()
+    telecom_codes = [c for c in state["signal_analysis"] if c in settings.TELECOM_DEFENSIVE_WHITELIST] if risk_off else []
+    unheld_bench = [c for c in state.get("bench_stocks", []) if c not in holdings]
+
+    limits = writers.opening_limits(universe, weights, set(), semiconductor_codes)
+    limits += writers.selector_limits([], unheld_bench, telecom_codes, weights)
+    limits += writers.strategist_limits(state["signal_analysis"], weights, set())
+    return {**state, "trade_limits": append_limits([], list(state.get("trade_limits", [])) + limits)}

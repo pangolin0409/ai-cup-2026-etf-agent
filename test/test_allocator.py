@@ -5,30 +5,17 @@
 換成 stock_selection 的 Layer2 score_pct，見 agents/allocator/rules.py。
 """
 
-from conftest import make_indicators
+from conftest import make_indicators, with_trade_limits
 
 from config import settings
 from agents.allocator import AllocatorAgent
-from agents.allocator.feedback import (
-    apply_active_share_feedback,
-    apply_cash_feedback,
-    apply_single_stock_overage_feedback,
-    apply_stock_list_changes,
-)
 from agents.allocator.orders import (
     allocate_shares_with_shared_pool,
     build_allocation_plan,
     calculate_target_shares,
     calculate_transaction_fee,
 )
-from agents.allocator.rules import (
-    apply_freed_cash_to_buy_signals,
-    apply_semiconductor_risk_off_adjustment,
-    apply_signal_adjustment,
-    calculate_base_allocation,
-    calculate_layer2_score_weight,
-    enforce_allocation_caps,
-)
+from agents.allocator.rules import calculate_base_allocation, calculate_layer2_score_weight
 from agents.allocator.snapshot import BUY, HOLD, SELL, PortfolioSnapshot
 from utils.data.selection_outputs import load_layer2_scores
 
@@ -101,63 +88,6 @@ def test_alo08_hold_has_no_fee():
     assert calculate_transaction_fee(HOLD, 100_000.0) == 0.0
 
 
-# ALO-09: ★ 現金不足時，優先減碼配置比例最高的股票
-def test_alo09_cash_shortage_trims_highest_allocation_first():
-    allocation = {"A": 0.30, "B": 0.25, "C": 0.25, "D": 0.10}  # 現金只有 10%
-    result = apply_cash_feedback(allocation, {"target": 0.15})  # 目標現金15%，投資85%
-    assert abs(sum(result.values()) - 0.85) < 1e-6
-    assert result["A"] < allocation["A"]  # 占比最高的被砍最多
-
-
-# ALO-10: ★ 現金太多時，優先加碼配置比例最高的股票
-def test_alo10_cash_excess_adds_to_highest_allocation_first():
-    allocation = {f"code{i}": 0.03 for i in range(10)}  # 投資30%，現金70%
-    result = apply_cash_feedback(allocation, {"target": 0.25})  # 目標現金25%，投資75%
-    assert abs(sum(result.values()) - 0.75) < 1e-6
-    assert all(v <= settings.OTHER_STOCK_ALLOCATION_LIMIT + 1e-9 for v in result.values())
-
-
-# ALO-11: 加碼現金時不能超過單股持有上限
-def test_alo11_cash_addition_respects_single_stock_cap():
-    allocation = {"2330": 0.20, "OTHER": 0.02}
-    result = apply_cash_feedback(allocation, {"target": 0.05})  # 需要大量加碼
-    assert result["2330"] <= settings.TSMC_ALLOCATION_LIMIT + 1e-9
-    assert result["OTHER"] <= settings.OTHER_STOCK_ALLOCATION_LIMIT + 1e-9
-
-
-# ALO-12: 現金比例剛好在合理範圍內時，不用做任何調整
-def test_alo12_no_gap_means_no_change():
-    allocation = {"A": 0.5, "B": 0.375}  # 投資 87.5% = 現金 12.5% = CASH_SAFETY_TARGET_MID
-    result = apply_cash_feedback(allocation, {"target": settings.CASH_SAFETY_TARGET_MID})
-    assert result == allocation
-
-
-# ALO-13: 單股配置上限：台積電25%，其他股票10%
-def test_alo13_enforce_allocation_caps():
-    allocation = {settings.TSMC_STOCK_CODE: 0.28, "OTHER": 0.12, "FINE": 0.05}
-    result = enforce_allocation_caps(allocation)
-    assert result[settings.TSMC_STOCK_CODE] == settings.TSMC_ALLOCATION_LIMIT
-    assert result["OTHER"] == settings.OTHER_STOCK_ALLOCATION_LIMIT
-    assert result["FINE"] == 0.05
-
-
-# ALO-14: 賣出訊號用「目前持有的價值」當基準，不是理論目標配置
-def test_alo14_sell_signal_uses_current_holding_value_as_base():
-    allocation = {"X": 0.50}  # 理論目標配置很高（跟目前持股價值無關）
-    signal_analysis = {"X": {"action": SELL, "position_action": {"sell_amount": 0.5}}}
-    current_holdings = {"X": {"shares": 1000, "avg_cost": 90.0, "holding_days": 3}}
-    # average_price 故意給一個不同的誘餌值（999）——這裡該用的是 order_sizing_close（100），
-    # 用來確保沒有不小心又改回用當日均價算「目前持股占淨值比例」。
-    market_data = {
-        "X": make_indicators(close=100, ma20=100, ma60=100, k=50, d=50, average_price=999, order_sizing_close=100)
-    }
-    account_value = 1_000_000.0
-
-    result = apply_signal_adjustment(allocation, PortfolioSnapshot(signal_analysis, current_holdings, market_data, account_value))
-    # 目前持股價值占比 = 1000*100(order_sizing_close)/1,000,000 = 0.10，賣50% -> 剩 0.05
-    assert abs(result["X"] - 0.05) < 1e-9
-
-
 # ---------------------------------------------------------------
 # ALO-15~19：build_allocation_plan() 怎麼用「目前持倉」算出實際交易
 # ---------------------------------------------------------------
@@ -205,21 +135,6 @@ def test_alo18_missing_holding_record_treated_as_zero_shares():
     item, _ = _plan_for(0.20, {})  # current_holdings 完全沒有 'X'
     assert item["current_holding"] == 0
     assert item["trade_action"] == BUY
-
-
-# ALO-20: ★ 移除股票要讓 target_shares 算得出 0，不能直接從配置消失
-# （2026-09-21 真實 bug：直接 pop 掉的話，如果這檔還有真實持股，
-# build_allocation_plan() 完全不會處理它，等於永遠賣不掉。）
-def test_alo20_removed_held_stock_still_gets_sell_all_order():
-    allocation = {"X": 0.20}
-    adjusted = apply_stock_list_changes(allocation, [], ["X"])
-    assert adjusted["X"] == 0.0  # 是歸零，不是被刪除的 key
-
-    item, _ = _plan_for(adjusted["X"], {"X": {"shares": 3000, "avg_cost": 90.0, "holding_days": 2}})
-    assert item is not None  # 一定要出現在 allocation_plan 裡，不能整檔消失
-    assert item["trade_action"] == SELL
-    assert item["target_shares"] == 0
-    assert item["shares_to_trade"] == -3000  # 全部出清
 
 
 # ALO-19: 候選股票查不到當天行情時，直接跳過不中斷
@@ -280,7 +195,7 @@ def test_allocator_agent_uses_injected_layer2_scores_loader():
         "current_cash": 1_000_000.0,
         "stock_details": {},
     }
-    result = agent.run(state)
+    result = agent.run(with_trade_limits(state))
     assert result["allocation_plan"]["9999"]["final_allocation"] > 0
 
 
@@ -305,119 +220,10 @@ def test_layer2_score_weight_feeds_base_allocation_proportionally():
 # --- 2026-09-25 之後：apply_active_share_feedback（精確反饋，取代整檔踢除） ---
 
 
-def test_apply_active_share_feedback_trims_overlap_codes_not_zeroes_them():
-    allocation = {"A": 0.10, "B": 0.08, "C": 0.05}
-    adjustment = {"overlap_codes": ["A", "B"]}
-    result = apply_active_share_feedback(allocation, adjustment)
-    assert result["A"] == 0.10 * (1 - settings.ACTIVE_SHARE_TRIM_RATIO)
-    assert result["B"] == 0.08 * (1 - settings.ACTIVE_SHARE_TRIM_RATIO)
-    assert result["A"] > 0  # 是降低，不是歸零
-    assert result["C"] == 0.05  # 沒在overlap_codes裡的股票不受影響
-
-
-def test_apply_active_share_feedback_ignores_code_not_in_allocation():
-    """overlap_codes理論上都該在allocation裡，但防呆：查不到的代碼不該讓它崩潰。"""
-
-    allocation = {"A": 0.10}
-    adjustment = {"overlap_codes": ["A", "NOT_HELD"]}
-    result = apply_active_share_feedback(allocation, adjustment)
-    assert result == {"A": 0.10 * (1 - settings.ACTIVE_SHARE_TRIM_RATIO)}
-
-
-def test_apply_active_share_feedback_empty_overlap_codes_is_noop():
-    allocation = {"A": 0.10, "B": 0.08}
-    result = apply_active_share_feedback(allocation, {"overlap_codes": []})
-    assert result == allocation
-
-
 # --- 2026-09-25 之後：apply_single_stock_overage_feedback（單股超限5天寬限期反饋） ---
 
 
-def test_apply_single_stock_overage_feedback_trims_to_target_ratio_of_limit():
-    allocation = {settings.TSMC_STOCK_CODE: 0.24, "2317": 0.09}
-    adjustment = {"violating_codes": [settings.TSMC_STOCK_CODE, "2317"]}
-    result = apply_single_stock_overage_feedback(allocation, adjustment)
-    assert result[settings.TSMC_STOCK_CODE] == settings.TSMC_ALLOCATION_LIMIT * settings.SINGLE_STOCK_OVERAGE_TARGET_RATIO
-    assert result["2317"] == settings.OTHER_STOCK_ALLOCATION_LIMIT * settings.SINGLE_STOCK_OVERAGE_TARGET_RATIO
-
-
-def test_apply_single_stock_overage_feedback_does_not_raise_already_low_allocation():
-    """目標權重本來就已經低於「上限x安全邊際」時，不該被拉高，只會降低不會加碼。"""
-
-    allocation = {"2317": 0.02}
-    result = apply_single_stock_overage_feedback(allocation, {"violating_codes": ["2317"]})
-    assert result["2317"] == 0.02
-
-
-def test_apply_single_stock_overage_feedback_ignores_code_not_in_allocation():
-    allocation = {"2317": 0.09}
-    result = apply_single_stock_overage_feedback(allocation, {"violating_codes": ["2317", "NOT_HELD"]})
-    assert "NOT_HELD" not in result
-
-
-def test_apply_single_stock_overage_feedback_empty_violating_codes_is_noop():
-    allocation = {"2317": 0.09}
-    result = apply_single_stock_overage_feedback(allocation, {"violating_codes": []})
-    assert result == allocation
-
-
 # --- 2026-09-26 之後：apply_freed_cash_to_buy_signals（SELL釋出的錢第一輪就分給BUY/HOLD） ---
-
-
-def test_freed_cash_goes_to_buy_signal_stocks_first():
-    pre_signal = {"SELL_A": 0.08, "BUY_A": 0.03}
-    post_signal = {"SELL_A": 0.03, "BUY_A": 0.03}  # SELL_A被砍到0.03，釋出0.05
-    signal_analysis = {"SELL_A": {"action": SELL}, "BUY_A": {"action": BUY}}
-    result = apply_freed_cash_to_buy_signals(pre_signal, post_signal, PortfolioSnapshot(signal_analysis, {}, {}, 0.0))
-    assert result["BUY_A"] == 0.03 + 0.05  # 全部釋出的錢都給了唯一一檔BUY（沒頂到10%上限）
-    assert result["SELL_A"] == 0.03  # SELL那檔本身配置不變
-
-
-def test_freed_cash_overflow_goes_to_held_hold_signal_stocks():
-    """BUY股票頂到上限吃不完，剩下的要給HOLD訊號、且目前真的有持股的股票。"""
-
-    pre_signal = {"SELL_A": 0.10, "BUY_A": 0.08, "HOLD_A": 0.02}
-    post_signal = {"SELL_A": 0.0, "BUY_A": 0.08, "HOLD_A": 0.02}  # 釋出0.10
-    signal_analysis = {
-        "SELL_A": {"action": SELL},
-        "BUY_A": {"action": BUY},
-        "HOLD_A": {"action": HOLD},
-    }
-    current_holdings = {"HOLD_A": {"shares": 1000}}
-    result = apply_freed_cash_to_buy_signals(pre_signal, post_signal, PortfolioSnapshot(signal_analysis, current_holdings, {}, 0.0))
-    # BUY_A從0.08最多加到OTHER_STOCK_ALLOCATION_LIMIT(0.10)，只吃得下0.02
-    assert result["BUY_A"] == settings.OTHER_STOCK_ALLOCATION_LIMIT
-    # 剩下0.08給HOLD_A：0.02 + 0.08 = 0.10，也頂到上限
-    assert result["HOLD_A"] == settings.OTHER_STOCK_ALLOCATION_LIMIT
-
-
-def test_freed_cash_ignores_hold_signal_stock_not_actually_held():
-    """HOLD訊號但目前根本沒有持股（理論上不該發生），不該被拿去塞錢。"""
-
-    pre_signal = {"SELL_A": 0.10, "HOLD_A": 0.0}
-    post_signal = {"SELL_A": 0.0, "HOLD_A": 0.0}
-    signal_analysis = {"SELL_A": {"action": SELL}, "HOLD_A": {"action": HOLD}}
-    result = apply_freed_cash_to_buy_signals(pre_signal, post_signal, PortfolioSnapshot(signal_analysis, {}, {}, 0.0))
-    assert result["HOLD_A"] == 0.0  # 沒有BUY候選、HOLD_A沒有真持股，錢留著沒分出去
-
-
-def test_freed_cash_never_reflows_into_the_sell_stock_itself():
-    """被動減碼釋出的錢，不該又繞回同一檔SELL股票——那樣等於白減碼。"""
-
-    pre_signal = {"SELL_A": 0.10}
-    post_signal = {"SELL_A": 0.03}
-    signal_analysis = {"SELL_A": {"action": SELL}}
-    current_holdings = {"SELL_A": {"shares": 1000}}
-    result = apply_freed_cash_to_buy_signals(pre_signal, post_signal, PortfolioSnapshot(signal_analysis, current_holdings, {}, 0.0))
-    assert result["SELL_A"] == 0.03  # 沒有被加回去
-
-
-def test_freed_cash_no_sell_signal_is_noop():
-    pre_signal = {"BUY_A": 0.05}
-    post_signal = {"BUY_A": 0.05}
-    signal_analysis = {"BUY_A": {"action": BUY}}
-    result = apply_freed_cash_to_buy_signals(pre_signal, post_signal, PortfolioSnapshot(signal_analysis, {}, {}, 0.0))
-    assert result == post_signal
 
 
 # --- 2026-09-25 之後：allocate_shares_with_shared_pool（高單價股票搶額度，不各自捨去成0） ---
@@ -515,35 +321,6 @@ def test_shared_pool_never_exceeds_total_intended_budget():
 # --- 半導體risk-off防禦機制（2026-10-04新增，見 agents/allocator/rules.py）---
 
 
-def test_semiconductor_risk_off_adjustment_cuts_semiconductor_and_floors_telecom():
-    allocation = {"2330": 0.30, "2412": 0.0, "2881": 0.20}
-    sector_by_code = {"2330": "半導體業", "2412": "通信網路業", "2881": "金融保險"}
-
-    result = apply_semiconductor_risk_off_adjustment(allocation, sector_by_code)
-
-    assert result["2330"] == allocation["2330"] * settings.SEMICONDUCTOR_RISK_OFF_SCORE_MULTIPLIER
-    # 電信三雄裡只有2412在allocation裡，保底額度5%全由它一檔拿走
-    assert abs(result["2412"] - settings.TELECOM_DEFENSIVE_MINIMUM_WEIGHT_PCT) < 1e-9
-    # 半導體打五折釋出0.15，電信保底拿走0.05，剩下0.10按比例灌回唯一的非半導體/非電信持股
-    assert abs(result["2881"] - 0.30) < 1e-9
-    # 總配置量不變，只是重新分配，不是憑空增減資金
-    assert abs(sum(result.values()) - sum(allocation.values())) < 1e-9
-
-
-def test_semiconductor_risk_off_adjustment_ignores_whitelist_codes_not_in_allocation():
-    """電信三雄裡沒被Selector換進selected_stocks的那幾檔，不該出現在allocation裡
-    被意外加上配置——只處理allocation裡實際存在的代碼。
-    """
-
-    allocation = {"2330": 0.20, "2881": 0.10}
-    sector_by_code = {"2330": "半導體業", "2881": "金融保險"}
-
-    result = apply_semiconductor_risk_off_adjustment(allocation, sector_by_code)
-
-    assert set(result.keys()) == {"2330", "2881"}
-    assert "2412" not in result
-
-
 def test_allocator_agent_applies_semiconductor_risk_off_adjustment_when_active():
     signal_analysis = {
         "2330": {"action": BUY, "confidence": 1.0, "position_action": {}},
@@ -573,7 +350,7 @@ def test_allocator_agent_applies_semiconductor_risk_off_adjustment_when_active()
     }
 
     agent = AllocatorAgent(layer2_scores_loader=lambda: layer2_scores)
-    result = agent.run(state)
+    result = agent.run(with_trade_limits(state))
 
     assert result["adjustment_history"]["semiconductor_risk_off_applied"] is True
     assert result["allocation_plan"]["2412"]["final_allocation"] >= settings.TELECOM_DEFENSIVE_MINIMUM_WEIGHT_PCT - 1e-4
@@ -594,7 +371,7 @@ def test_allocator_agent_skips_semiconductor_risk_off_adjustment_when_inactive()
     }
 
     agent = AllocatorAgent(layer2_scores_loader=lambda: {"2330": 80.0})
-    result = agent.run(state)
+    result = agent.run(with_trade_limits(state))
 
     assert result["adjustment_history"]["semiconductor_risk_off_applied"] is False
 
@@ -618,82 +395,12 @@ def test_allocator_agent_defaults_to_inactive_when_risk_off_key_missing():
     }
 
     agent = AllocatorAgent(layer2_scores_loader=lambda: {"2330": 80.0})
-    result = agent.run(state)
+    result = agent.run(with_trade_limits(state))
 
     assert result["adjustment_history"]["semiconductor_risk_off_applied"] is False
 
 
 # --- 單日配置變動上限（2026-10-06新增，見 agents/allocator/rules.py）---
-
-
-def test_daily_shift_cap_clamps_large_drop_for_non_sell_signal():
-    """台積電案例：昨天實際配置15%，今天訊號翻盤變成理論上只該有3.8%（不是
-    SELL訊號，只是HOLD），應該被卡在昨天-5%的下限，不能一天內跳到3.8%。
-    """
-
-    from agents.allocator.rules import MAX_DAILY_ALLOCATION_SHIFT_PCT, apply_daily_allocation_shift_cap
-
-    allocation = {"2330": 0.038}
-    signal_analysis = {"2330": {"action": HOLD}}
-    current_holdings = {"2330": {"shares": 58000}}
-    market_data = {"2330": make_indicators(close=2585, ma20=2585, ma60=2585, k=86.9, d=70, order_sizing_close=2585)}
-    account_value = 1_014_928_371.0
-
-    yesterday_allocation = 58000 * 2585 / account_value
-    result = apply_daily_allocation_shift_cap(allocation, PortfolioSnapshot(signal_analysis, current_holdings, market_data, account_value))
-
-    assert result["2330"] == yesterday_allocation - MAX_DAILY_ALLOCATION_SHIFT_PCT
-    assert result["2330"] > allocation["2330"]  # 比理論目標(3.8%)高，確實被卡住了，不是直接掉到底
-
-
-def test_daily_shift_cap_clamps_large_increase_for_non_sell_signal():
-    from agents.allocator.rules import MAX_DAILY_ALLOCATION_SHIFT_PCT, apply_daily_allocation_shift_cap
-
-    allocation = {"2330": 0.30}
-    signal_analysis = {"2330": {"action": BUY}}
-    current_holdings = {"2330": {"shares": 1000}}
-    market_data = {"2330": make_indicators(close=100, ma20=100, ma60=100, k=50, d=50, order_sizing_close=100)}
-    account_value = 1_000_000.0
-
-    yesterday_allocation = 1000 * 100 / account_value
-    result = apply_daily_allocation_shift_cap(allocation, PortfolioSnapshot(signal_analysis, current_holdings, market_data, account_value))
-
-    assert result["2330"] == yesterday_allocation + MAX_DAILY_ALLOCATION_SHIFT_PCT
-    assert result["2330"] < allocation["2330"]
-
-
-def test_daily_shift_cap_skips_sell_signal_codes():
-    """硬停損/超買/趨勢反轉這些SELL訊號，sell_amount已經是刻意算出來的目標，
-    不該被這個防雜訊機制拖慢——即使跌幅遠超過上限，也要讓它完整執行。
-    """
-
-    from agents.allocator.rules import apply_daily_allocation_shift_cap
-
-    allocation = {"2330": 0.0}  # 硬停損全賣
-    signal_analysis = {"2330": {"action": SELL}}
-    current_holdings = {"2330": {"shares": 58000}}
-    market_data = {"2330": make_indicators(close=2585, ma20=2585, ma60=2585, k=50, d=50, order_sizing_close=2585)}
-    account_value = 1_014_928_371.0
-
-    result = apply_daily_allocation_shift_cap(allocation, PortfolioSnapshot(signal_analysis, current_holdings, market_data, account_value))
-    assert result["2330"] == 0.0  # 完全不受上限影響，維持原樣
-
-
-def test_daily_shift_cap_treats_brand_new_position_as_zero_baseline():
-    """全新加入的股票（還沒有任何持股），昨天的基準視為0%，今天最多也只能
-    配到MAX_DAILY_ALLOCATION_SHIFT_PCT，等於自動有「分批進場」的效果。
-    """
-
-    from agents.allocator.rules import MAX_DAILY_ALLOCATION_SHIFT_PCT, apply_daily_allocation_shift_cap
-
-    allocation = {"2330": 0.25}
-    signal_analysis = {"2330": {"action": BUY}}
-    current_holdings = {}
-    market_data = {"2330": make_indicators(close=2585, ma20=2585, ma60=2585, k=50, d=50, order_sizing_close=2585)}
-    account_value = 1_000_000_000.0
-
-    result = apply_daily_allocation_shift_cap(allocation, PortfolioSnapshot(signal_analysis, current_holdings, market_data, account_value))
-    assert result["2330"] == MAX_DAILY_ALLOCATION_SHIFT_PCT
 
 
 # --- 2026-10-12：容忍區間（NO_TRADE_BAND_PCT）＋每日調整上限（DPLAN_MAX_DAILY_CHANGES） ---
@@ -784,89 +491,6 @@ def test_allocation_trace_records_each_step_and_ignores_noise():
     assert trace.adjustments["B"] == [{"reason": "selection_score", "delta": 0.03}]
 
 
-
-# ---------------------------------------------------------------------------
-# HOLD 信號閘門（#6）：HOLD 不准加碼，空出來的錢依配置比例分給 BUY
-# 共用情境：淨值 1,000、股價都是 5（order_sizing_close）
-#   A：HOLD、持有 10 股 → 目前 5%
-#   B：HOLD、沒持股     → 目前 0%
-#   C：BUY、持有 8 股   → 目前 4%，可加到 min(10%, 4%+5%) = 9%
-#   D：BUY、持有 4 股   → 目前 2%，可加到 min(10%, 2%+5%) = 7%
-# ---------------------------------------------------------------------------
-
-from agents.allocator.rules import apply_hold_signal_gate, cap_hold_signals_at_current
-import pytest
-
-GATE_ACCOUNT_VALUE = 1000
-GATE_SIGNALS = {"A": {"action": HOLD}, "B": {"action": HOLD}, "C": {"action": BUY}, "D": {"action": BUY}}
-GATE_HOLDINGS = {"A": {"shares": 10}, "C": {"shares": 8}, "D": {"shares": 4}}
-GATE_MARKET_DATA = {code: {"order_sizing_close": 5.0} for code in "ABCD"}
-
-
-def _gate(allocation, exempt_codes=frozenset(), ineligible_buy_codes=frozenset()):
-    return apply_hold_signal_gate(allocation, PortfolioSnapshot(GATE_SIGNALS, GATE_HOLDINGS, GATE_MARKET_DATA, GATE_ACCOUNT_VALUE), exempt_codes=set(exempt_codes), ineligible_buy_codes=set(ineligible_buy_codes))
-
-
-# ALO-21: HOLD 有持股 → 壓回目前權重；沒持股 → 0；可以減碼；BUY 不受影響
-def test_alo21_hold_capped_at_current_weight():
-    adjusted, surplus = cap_hold_signals_at_current({"A": 0.08, "B": 0.03, "C": 0.06}, PortfolioSnapshot(GATE_SIGNALS, GATE_HOLDINGS, GATE_MARKET_DATA, GATE_ACCOUNT_VALUE), set())
-    assert adjusted["A"] == pytest.approx(0.05)  # 8% → 5%（目前持股）
-    assert adjusted["B"] == 0.0  # 沒持股的 HOLD 不開新倉
-    assert adjusted["C"] == 0.06  # BUY 不動
-    assert surplus == pytest.approx(0.06)  # 3% + 3%
-
-    reduced, surplus = cap_hold_signals_at_current({"A": 0.04}, PortfolioSnapshot(GATE_SIGNALS, GATE_HOLDINGS, GATE_MARKET_DATA, GATE_ACCOUNT_VALUE), set())
-    assert reduced["A"] == 0.04 and surplus == 0.0  # 減碼照做
-
-
-# ALO-22: 依比例分給 BUY：空出 3%（B），依 C:D = 6:3 → C +2%、D +1%
-def test_alo22_pro_rata_splits_by_weight():
-    result = _gate({"A": 0.05, "B": 0.03, "C": 0.06, "D": 0.03})
-    assert result == pytest.approx({"A": 0.05, "B": 0.0, "C": 0.08, "D": 0.04})
-
-
-# ALO-23: 依比例分到頂 → 多的再分給還有空間的；空出 6%：
-#   第一輪 C 應得 4% 但只剩 3% 空間 → C 9%；D +2% → 5%；剩 1%
-#   第二輪只剩 D → D +1% → 6%
-def test_alo23_pro_rata_refills_after_cap():
-    result = _gate({"A": 0.08, "B": 0.03, "C": 0.06, "D": 0.03})
-    assert result == pytest.approx({"A": 0.05, "B": 0.0, "C": 0.09, "D": 0.06})
-
-
-# ALO-24: BUY 都滿了，塞不下的留現金（C 9%、D 7% 已頂到單日上限）
-def test_alo24_surplus_beyond_buy_room_stays_cash():
-    result = _gate({"A": 0.08, "B": 0.03, "C": 0.09, "D": 0.07})
-    assert result == pytest.approx({"A": 0.05, "B": 0.0, "C": 0.09, "D": 0.07})
-
-
-# ALO-25: 合規補檔數加進來的 HOLD 不砍；半導體防禦期間的 BUY 不收錢
-def test_alo25_exempt_and_ineligible_codes():
-    result = _gate({"A": 0.05, "B": 0.03, "C": 0.06, "D": 0.03}, exempt_codes={"B"}, ineligible_buy_codes={"C"})
-    assert result == pytest.approx({"A": 0.05, "B": 0.03, "C": 0.06, "D": 0.03})  # B 豁免 → 沒錢可分
-
-    result = _gate({"A": 0.08, "B": 0.0, "C": 0.06, "D": 0.03}, ineligible_buy_codes={"C"})
-    assert result == pytest.approx({"A": 0.05, "B": 0.0, "C": 0.06, "D": 0.06})  # 3% 只給 D
-
-
-# ALO-26: 轉給 BUY 最多補到目標投資比例：目標 16%、閘門後合計 14% → 只分 2%（C:D = 6:3 → +4/3%、+2/3%）
-def test_alo26_redistribution_capped_at_investment_target(monkeypatch):
-    monkeypatch.setattr(settings, "TARGET_INVESTMENT_RATIO", 0.16)
-    result = _gate({"A": 0.08, "B": 0.03, "C": 0.06, "D": 0.03})
-    assert result == pytest.approx({"A": 0.05, "B": 0.0, "C": 0.06 + 0.02 * 2 / 3, "D": 0.03 + 0.02 / 3})
-
-
-# ALO-27: 檔數只算配置 > 0 的股票：A、B 有配置、C 是 0% → 2 檔，下限 3 → 補 1 檔（C 也可以被補回）
-def test_alo27_stock_count_ignores_zero_weight(monkeypatch):
-    from agents.allocator.feedback import decide_stock_list_by_rules
-
-    monkeypatch.setattr(settings, "SELECTOR_TARGET_MIN", 3)
-    candidate_pool = [{"code": code, "sector": "金融"} for code in "ABCD"]
-    market_data = {code: make_indicators(close=100, ma20=110, ma60=100, k=60, d=50) for code in "ABCD"}
-    decision = decide_stock_list_by_rules({}, {"A": 0.1, "B": 0.1, "C": 0.0}, candidate_pool, market_data)
-    assert len(decision["stocks_to_add"]) == 1
-    assert decision["stocks_to_add"][0] in ("C", "D")
-
-
 # ALO-28: ★ 沒持有的候補股，一般配置看不到（不給錢）；已持有的候補股照常有信號
 def test_alo28_snapshot_hides_unheld_bench_stocks():
     state = {
@@ -882,39 +506,3 @@ def test_alo28_snapshot_hides_unheld_bench_stocks():
     assert set(snapshot.signal_analysis) == {"A", "C"}
 
 
-# ALO-29: ★ 補檔數順序：BUY 先於 HOLD（候補 BUY 排在主名單 HOLD 前面）→ 信心度 → 主名單先於候補；SELL 不補
-def test_alo29_rank_reviewed_fill_codes():
-    from agents.allocator.feedback import rank_reviewed_fill_codes
-
-    state = {
-        "selected_stocks": ["M1", "M2", "M3", "M4"],
-        "bench_stocks": ["B1", "B2"],
-        "signal_analysis": {
-            "M1": {"action": HOLD, "confidence": 0.6},
-            "M2": {"action": HOLD, "confidence": 0.4},
-            "M3": {"action": SELL, "confidence": 0.9},
-            "M4": {"action": HOLD, "confidence": 0.5},
-            "B1": {"action": BUY, "confidence": 0.5},
-            "B2": {"action": HOLD, "confidence": 0.5},
-        },
-    }
-
-    assert rank_reviewed_fill_codes(state) == ["B1", "M1", "M4", "B2", "M2"]
-
-
-# ALO-30: ★ 補檔數先補上游審過的；不夠才回候選池，候選池那輪要過安全閥、不碰審過的（含 SELL）與防禦期半導體
-def test_alo30_stock_count_prefers_reviewed_then_safe_pool(monkeypatch):
-    from agents.allocator.feedback import decide_stock_list_by_rules
-
-    monkeypatch.setattr(settings, "SELECTOR_TARGET_MIN", 4)
-    strong = make_indicators(close=100, ma20=120, ma60=100, k=80, d=50)
-    overbought = make_indicators(close=100, ma20=130, ma60=100, k=95, d=50, k_90_percentile=90)
-    market_data = {"A": strong, "R1": strong, "SEMI": strong, "SOLD": strong, "P_OK": strong, "P_HOT": overbought}
-    candidate_pool = [{"code": code, "sector": "產業"} for code in market_data]
-
-    decision = decide_stock_list_by_rules(
-        {}, {"A": 0.1}, candidate_pool, market_data,
-        reviewed_codes=["SEMI", "R1"], ineligible_codes={"SEMI"}, already_reviewed={"R1", "SEMI", "SOLD"},
-    )
-
-    assert decision["stocks_to_add"] == ["R1", "P_OK"]  # SEMI 防禦期不補、SOLD 是 SELL 不能從候選池繞回、P_HOT 超買

@@ -148,7 +148,7 @@ def build_suggested_adjustments(
 
     # 維度3：持股結構——檔數不在範圍內，或平均持股太小（太小的話用減碼檔數解，
     # 檔數變少、每檔平均分到的比例自然變大，跟 Compliance 那邊的
-    # stock_count_adjustment 是同一套邏輯，重用 allocator.decide_stock_list_by_rules()）。
+    # stock_count_adjustment 是同一套邏輯，Allocator 依限制帳求解時處理）。
     held = {code: item for code, item in allocation_plan.items() if item["target_shares"] > 0}
     held_count = len(held)
     average_allocation = sum(item["final_allocation"] for item in held.values()) / held_count if held_count else 0.0

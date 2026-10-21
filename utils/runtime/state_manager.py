@@ -179,6 +179,18 @@ def create_initial_state(
     )
 
 
+def apply_node_update(state: dict, update: dict) -> dict:
+    """把一個節點的輸出併進 state，跟 LangGraph 一樣套 reducer：帳本附加，其他欄位覆寫。
+
+    main.py 用 stream 逐節點累積 state，直接 dict.update 會讓帳本只剩最後一個節點寫的筆。
+    """
+
+    merged = {**state, **update}
+    if "trade_limits" in update:
+        merged["trade_limits"] = append_limits(state.get("trade_limits"), update["trade_limits"])
+    return merged
+
+
 def now_iso() -> str:
     """回傳目前時間的 ISO 字串，統一給 Logger／Agent 的時間戳記使用。"""
 

@@ -41,7 +41,7 @@ from utils.settle.memory_store import (
     load_memory_store,
     memory_to_pipeline_inputs,
 )
-from utils.runtime.state_manager import create_initial_state
+from utils.runtime.state_manager import apply_node_update, create_initial_state
 from utils.rules.submission_tracker import check_submission_progress
 from utils.runtime.trading_calendar import is_market_holiday, is_weekend, previous_trading_day
 from utils.rules.warning_tracker import (
@@ -82,7 +82,7 @@ def _run_and_log_each_step(graph, initial_state: dict, logger: PipelineLogger) -
     for step in graph.stream(initial_state, stream_mode="updates"):
         for node_name, update in step.items():
             input_size = len(current_state.get("selected_stocks") or current_state.get("candidate_pool") or [])
-            current_state.update(update)
+            current_state = apply_node_update(current_state, update)
             logger.log_agent_execution(node_name, input_size, update)
 
             feedback_history = current_state.get("feedback_history", [])

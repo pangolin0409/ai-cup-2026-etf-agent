@@ -75,3 +75,16 @@ def test_relaxation_removes_only_relaxable_limit():
 def test_bounds_default_when_no_limits():
     bounds = effective_bounds([], "9999")
     assert (bounds.lower, bounds.upper) == (0.0, 1.0)
+
+
+# TLIM-06：main.py 逐節點累積 state 時，帳本要附加而不是被最後一個節點蓋掉
+def test_apply_node_update_appends_ledger_and_overwrites_other_fields():
+    from utils.runtime.state_manager import apply_node_update
+
+    opening = make_limit("2330", "single_stock_limit", "opening", TIER_OFFICIAL, "上限", max_weight=0.25)
+    strategist = make_limit("2330", "hold_no_add", "strategist", TIER_COST_NOISE, "HOLD", max_weight=0.2)
+    state = apply_node_update({"trade_limits": [], "selected_stocks": ["A"]}, {"trade_limits": [opening]})
+    state = apply_node_update(state, {"trade_limits": [strategist], "selected_stocks": ["B"]})
+
+    assert [limit["by"] for limit in state["trade_limits"]] == ["opening", "strategist"]
+    assert state["selected_stocks"] == ["B"]
