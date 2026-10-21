@@ -25,7 +25,7 @@ Python 一律用 `/Users/gordonfang/opt/anaconda3/envs/profolio/bin/python3`，�
 - 每個指令都**明確帶上** `TEST_MODE=true` 或 `TEST_MODE=false`，不要依賴 `.env`。
 - 正式模式、參數空白時：在 `reports/*/` 找檔名含 `datapack`（不分大小寫）、修改時間最新的 `.json`。
   - 慣例：一晚一個作業日資料夾 `reports/{T}/`（T＝今晚結算的交易日），資料包、寫給 T+1 的 D-Plan、報告書都放這裡（`utils/runtime/report_paths.py`）。
-  - 資料包放錯資料夾（資料夾日期 ≠ 資料包 `trade_date`）：提醒使用者，但照資料包的 `trade_date` 結算。
+  - 資料包放錯資料夾（資料夾日期 ≠ 資料包 `as_of_date`）：提醒使用者，但照資料包結算。`as_of_date` 是結算日＝作業日；`trade_date` 是要交 D-Plan 的下一交易日（`utils/data/datapack.py settled_date_of`）。
   - 資料夾不存在或是空的：停下來問使用者檔案在哪裡。
   - 找到後：列出檔名、修改時間、`trade_date`、`as_of_date` 請使用者確認。**如果修改時間不是今天，要特別提醒**，可能還沒下載今晚的。
 
