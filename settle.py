@@ -102,6 +102,9 @@ def simulate_settlement(
 
     orders = [] if outcome in (OUTCOME_VOIDED, OUTCOME_NONE) else record["orders"]
     orders = [order for order in orders if order["ticker"] not in set(excluded_codes)]
+    # 委託被作廢或排除的股票沒有成交，倉位標籤不能採用這一輪 Strategist 的（同 settle_positions 的未成交處理）
+    not_executed_codes = {order["ticker"] for order in record["orders"]} - {order["ticker"] for order in orders}
+    signal_analysis = {code: signal for code, signal in record["signal_analysis"].items() if code not in not_executed_codes}
     old_holdings = record["current_holdings"]
     target_plan = build_target_plan_from_orders(old_holdings, orders)
     codes = sorted(set(old_holdings) | set(target_plan))
@@ -115,7 +118,7 @@ def simulate_settlement(
         warnings = [f"交易所 T 日均價抓不到，成本價暫用資料包收盤價估算（股數、現金、淨值仍以資料包為準）：{exc}"]
 
     holdings, cash, nav, unfilled_codes = settle_positions(
-        old_holdings, record["current_cash"], target_plan, SUBMITTED_ORDERS, record["signal_analysis"], settlement_prices
+        old_holdings, record["current_cash"], target_plan, SUBMITTED_ORDERS, signal_analysis, settlement_prices
     )
     closing_prices = {code: prices["close"] for code, prices in settlement_prices.items() if prices.get("close") is not None}
     return {

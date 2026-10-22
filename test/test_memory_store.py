@@ -302,3 +302,23 @@ def test_mem14_position_memory_not_written_to_portfolio_history(tmp_path, monkey
 
     history = json.loads((settings.PORTFOLIO_HISTORY_DIR / "portfolio_2026-10-08.json").read_text(encoding="utf-8"))
     assert field not in history["holdings"]["2890"]
+
+
+# MEM-16：★ 主辦方把委託排除（excluded_codes）＝沒成交，倉位標籤沿用盤前，不採用提案的 Half_Hold
+def test_mem16_official_excluded_order_keeps_previous_position_memory(tmp_path, monkeypatch):
+    orders = [{"ticker": "2890", "side": "SELL", "shares": 2500, "decision_ref": "D1"}]
+    _write_plan_with_memory_proposal(tmp_path, monkeypatch, orders, _proposal(date="2026-10-08"))
+    pack = {
+        "schema_version": "4.3", "doc_type": "DataPack", "team_id": "TEAM_TEST",
+        "trade_date": "2026-10-12", "as_of_date": "2026-10-08", "generated_at": "2026-10-08T18:58:18+08:00",
+        "missing": [],
+        "prev_day_orders": {"outcome": "executed", "void_reasons": [], "excluded_codes": ["2890"]},
+        "account": {"cash": 1_000_000.0, "nav_tradable": 1_220_250.0, "aum": 1_220_250.0, "receivable_cash": 0.0},
+        "holdings": [{"code": "2890", "shares": 5000, "receivable_shares": 0, "close_price": 44.05}],
+        "compliance": {"violations": 0, "notices": 0, "incidents": []},
+    }
+    pack_path = tmp_path / "pack.json"
+    pack_path.write_text(json.dumps(pack), encoding="utf-8")
+
+    settle_module.settle_official(pack_path)
+    assert load_memory_store()["stocks"]["2890"] == {"position_tag": POSITION_TAG_FULL, "breakout_seen": True}
