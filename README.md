@@ -27,13 +27,14 @@ cp .env.example .env   # 填 GOOGLE_API_KEY、TEAM_ID 等
 ```bash
 PY=/Users/gordonfang/opt/anaconda3/envs/profolio/bin/python3
 
-# 正式：後台「文件繳交」頁下載主辦方資料包（約 19:00 後產生）
-$PY settle.py --datapack ~/Downloads/<資料包>.json
-$PY main.py --date 2026-10-28
+# 後台「文件繳交」頁下載主辦方資料包（約 19:00 後產生），放進 reports/<結算日>/
+# 正式
+$PY settle.py --mode formal --date 2026-10-27
+$PY main.py --mode formal --date 2026-10-28
 
-# 練習：沒有資料包，settle.py 自己模擬結算，資料放 data/test
-TEST_MODE=true $PY settle.py --date 2026-10-27
-TEST_MODE=true $PY main.py --date 2026-10-28
+# 測試帳戶：資料寫到 data/test、logs/test、reports/test
+$PY settle.py --mode test --date 2026-10-22
+$PY main.py --mode test --date 2026-10-23
 
 # 唯讀儀表板（持股、淨值、產業分布、當日 D-Plan、合規追蹤）
 /Users/gordonfang/opt/anaconda3/envs/profolio/bin/streamlit run dashboard/app.py

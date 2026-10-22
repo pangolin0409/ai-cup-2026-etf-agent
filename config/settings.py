@@ -49,7 +49,13 @@ ENABLE_LLM_NARRATIVE = os.getenv("ENABLE_LLM_NARRATIVE", "true").lower() == "tru
 # ---------------------------------------------------------------------------
 # 競賽配置
 # ---------------------------------------------------------------------------
-COMPETITION_START = os.getenv("COMPETITION_START", "2026-10-27")  # 10/26 是光復節補假休市，第一個交易日是 10/27
+# 測試或正式由 main.py、settle.py 的必填參數 --mode 設定（config/run_mode.py）；
+# 其他入口（儀表板、回放、測試）沒帶就是正式。路徑切換見下方「資料路徑」。
+TEST_MODE = os.getenv("TEST_MODE", "false").lower() == "true"
+# 正式：10/26 是光復節補假休市，第一個交易日是 10/27。
+# 測試：主辦方測試帳戶 10/21 從 10 億空手起跑，跨日追蹤從那天算才對得上測試帳戶。
+# 只看模式、不讀環境變數：.env 留著的舊值會蓋掉模式，測試帳戶就從錯的日子算起（#33）。
+COMPETITION_START = "2026-10-21" if TEST_MODE else "2026-10-27"
 COMPETITION_END = os.getenv("COMPETITION_END", "2026-11-27")
 INITIAL_CAPITAL = float(os.getenv("INITIAL_CAPITAL", "1000000000"))  # 比賽實際起始資金：新台幣 10 億元
 
@@ -67,26 +73,19 @@ LOGS_DIR = PROJECT_ROOT / "logs"
 REPORTS_DIR = PROJECT_ROOT / "reports"
 PROMPTS_DIR = PROJECT_ROOT / "prompts"
 
-# TEST_MODE=true 時，main.py 每次執行都會真的把交易回寫進 data/current_portfolio.json
-# （見 utils/settle/portfolio_writer.py），沒有版控可以復原。要測任意日期（含比現有持倉
-# 更早的日期）又不想動到真實持倉狀態時，開這個旗標，把「會被寫入/累積狀態」的
-# 四個路徑（持倉、持倉歷史快照、日誌、報告書）整組換到 data/test、logs/test、
-# reports/test 底下，彼此完全獨立，可以重複跑、跑任意日期都不影響真實資料。
-# CANDIDATE_POOL_PATH 等「唯讀參考資料」故意不跟著換——那些是 stock_selection
-# 算好的候選池，測試模式下也該讀到同一份，不需要另外複製一份。
-#
-# 2026-10-12：軌道二「乾淨雙軌」（run_dual_track.py、DUAL_TRACK_SUBDIR）退役，
-# A 組 9/21–10/8 的資料搬進 data/test 當練習資料，之後的練習改用正式流程
-# （TEST_MODE=true 跑 settle.py → main.py）；舊的 9/8–9/21 練習資料封存在
-# data/test_archive_0921（logs、reports 同名）。B 組沒有資料，直接移除；
-# 2026-10-19 連同 run_shadow_b.py 與 SHADOW_B_MODE 一併刪除（#18）。
+# 測試模式（--mode test）把「會被寫入/累積狀態」的路徑（持倉、持倉歷史快照、日誌、
+# 報告書、記憶庫）整組換到 data/test、logs/test、reports/test 底下，跟正式資料完全
+# 獨立（ADR-0008）。CANDIDATE_POOL_PATH、選股名單等「唯讀參考資料」故意不跟著換：
+# 測試帳戶演練的就是正式會用的那一份。
 # utils/rules/submission_tracker.py 故意不吃這裡的 REPORTS_DIR（見該檔案模組
-# 說明），這些實驗性軌道都不會被誤判成官方繳交。
-TEST_MODE = os.getenv("TEST_MODE", "false").lower() == "true"
+# 說明），測試產出不會被誤判成官方繳交。
 _ACTIVE_SUBDIR = "test" if TEST_MODE else None
 _DATA_DIR_ACTIVE = (DATA_DIR / _ACTIVE_SUBDIR) if _ACTIVE_SUBDIR else DATA_DIR
 LOGS_DIR = (PROJECT_ROOT / "logs" / _ACTIVE_SUBDIR) if _ACTIVE_SUBDIR else LOGS_DIR
 REPORTS_DIR = (PROJECT_ROOT / "reports" / _ACTIVE_SUBDIR) if _ACTIVE_SUBDIR else REPORTS_DIR
+# 測試帳戶的資料包，使用者也是放在正式的 reports/{作業日}/（2026-10-22 決定）；
+# 測試模式除了 REPORTS_DIR 也找這裡（utils/data/datapack.py）。正式只找 REPORTS_DIR。
+OFFICIAL_REPORTS_DIR = PROJECT_ROOT / "reports"
 # 每晚作業的統一異常事件檔 events/{作業日}.jsonl，settle.py 與 main.py 共寫，/daily-run 只讀這裡（#21）
 EVENTS_DIR = LOGS_DIR / "events"
 
@@ -137,21 +136,6 @@ EARNINGS_CALL_TRANSCRIPTS_DIR = PROJECT_ROOT / "stock_selection" / "法說文本
 MACRO_OUTLOOK_REPORT_NAME = "玉山銀行 2026Q4 市場投資展望（玉山投資研究中心）"
 MACRO_OUTLOOK_REPORT_URL = "https://www.esunbank.com/zh-tw/zh-tw/-/media/New-ESUNBANK/Marketing/epaper/report/20260921/20260921.pdf"
 MACRO_OUTLOOK_REPORT_DATE = "2026-09-21"
-
-# 練習模式暫時沿用 9/21 重建的選股（2026-10-12）：練習帳本（原雙軌 A 組）的持股是照
-# 9/21 名單買的，跟正式 Layer3 名單只重疊一半；直接換成正式名單，第一天就要出清十幾檔、
-# 決策超過 D-Plan 的 30 筆上限。名單、Stage1/Stage2、Layer2 分數、候選池五樣要一起換，
-# 只換名單的話，9/21 的股票在正式的 Layer2 分數檔查不到，會被配 0%。
-# 只在 TEST_MODE 生效；設成空字串（PRACTICE_SELECTION_AS_OF=）就改用正式名單練習。
-PRACTICE_SELECTION_AS_OF = os.getenv("PRACTICE_SELECTION_AS_OF", "2026-09-21")
-if TEST_MODE and PRACTICE_SELECTION_AS_OF:
-    _practice_selection_dir = STOCK_SELECTION_OUTPUT_DIR / "dual_track"
-    LAYER2_CANDIDATES_PATH = _practice_selection_dir / f"layer2_ranked_{PRACTICE_SELECTION_AS_OF}.csv"
-    LAYER3_FINAL_SELECTION_PATH = _practice_selection_dir / f"layer3_final_selection_{PRACTICE_SELECTION_AS_OF}.json"
-    LAYER3_STAGE1_RESULT_PATH = _practice_selection_dir / f"layer3_stage1_{PRACTICE_SELECTION_AS_OF}.json"
-    LAYER3_STAGE2_RESULT_PATH = _practice_selection_dir / f"layer3_stage2_{PRACTICE_SELECTION_AS_OF}.json"
-    CANDIDATE_POOL_PATH = _practice_selection_dir / f"candidate_pool_{PRACTICE_SELECTION_AS_OF}.json"
-    LAYER3_PLAIN_SUMMARY_PATH = _practice_selection_dir / f"layer3_plain_summary_{PRACTICE_SELECTION_AS_OF}.json"
 
 OFFICIAL_DOC_DIR = PROJECT_ROOT / "official_doc"
 OFFICIAL_STOCK_LIST_PATH = OFFICIAL_DOC_DIR / "stock_150_list.csv"  # 主辦方公告的 150 檔可交易名單

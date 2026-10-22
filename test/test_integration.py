@@ -266,7 +266,7 @@ def _stub_out_tracker_disk_io(monkeypatch, main_module) -> None:
 def test_intg09_weekend_blocked_without_allow_flag(monkeypatch):
     import main as main_module
 
-    monkeypatch.setattr(sys, "argv", ["main.py", "--date", "2026-09-19"])  # 星期六
+    monkeypatch.setattr(sys, "argv", ["main.py", "--mode", "formal", "--date", "2026-09-19"])  # 星期六
 
     def fail_if_called(*args, **kwargs):
         raise AssertionError("週末不該真的執行 run_pipeline")
@@ -280,7 +280,7 @@ def test_intg09_weekend_blocked_without_allow_flag(monkeypatch):
 def test_intg10_allow_flag_permits_weekend_execution(monkeypatch, tmp_path):
     import main as main_module
 
-    monkeypatch.setattr(sys, "argv", ["main.py", "--date", "2026-09-19", "--allow-non-trading-day"])
+    monkeypatch.setattr(sys, "argv", ["main.py", "--mode", "formal", "--date", "2026-09-19", "--allow-non-trading-day"])
 
     called = {}
 
@@ -308,7 +308,7 @@ def test_intg10_allow_flag_permits_weekend_execution(monkeypatch, tmp_path):
 def test_intg11_market_holiday_blocked_without_allow_flag(monkeypatch):
     import main as main_module
 
-    monkeypatch.setattr(sys, "argv", ["main.py", "--date", "2026-10-26"])
+    monkeypatch.setattr(sys, "argv", ["main.py", "--mode", "formal", "--date", "2026-10-26"])
 
     def fail_if_called(*args, **kwargs):
         raise AssertionError("休市日不該真的執行 run_pipeline")
@@ -322,7 +322,7 @@ def test_intg11_market_holiday_blocked_without_allow_flag(monkeypatch):
 def test_intg12_allow_flag_permits_holiday_execution(monkeypatch, tmp_path):
     import main as main_module
 
-    monkeypatch.setattr(sys, "argv", ["main.py", "--date", "2026-10-26", "--allow-non-trading-day"])
+    monkeypatch.setattr(sys, "argv", ["main.py", "--mode", "formal", "--date", "2026-10-26", "--allow-non-trading-day"])
 
     called = {}
 

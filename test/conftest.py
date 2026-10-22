@@ -39,6 +39,7 @@ def isolate_reports_dir(tmp_path, monkeypatch):
     from config import settings
 
     monkeypatch.setattr(settings, "REPORTS_DIR", tmp_path / "reports")
+    monkeypatch.setattr(settings, "OFFICIAL_REPORTS_DIR", tmp_path / "official_reports")
 
 
 class StubGeminiClient:
@@ -104,6 +105,71 @@ def _disable_llm_inference(monkeypatch):
     要測 LLM 路徑就直接傳假的 narrator 進 build_dplan / build_inferences。"""
 
     monkeypatch.setattr(settings, "ENABLE_LLM_INFERENCE", False)
+
+
+def _pack_from_simulation(simulated: dict, as_of_date: str, trade_date: str) -> dict:
+    """把 settle.simulate_settlement() 的結果照規格書格式包成資料包，當成「主辦方算的跟我們一樣」。"""
+
+    closing_prices = simulated["closing_prices"]
+    shares_by_code = {code: h["shares"] for code, h in simulated["holdings"].items() if h.get("shares", 0) > 0}
+    nav_tradable = simulated["cash"] + sum(shares * (closing_prices.get(code) or 0.0) for code, shares in shares_by_code.items())
+    submitted = simulated["dplan_submitted"]
+    return {
+        "schema_version": "4.3",
+        "doc_type": "DataPack",
+        "team_id": settings.TEAM_ID,
+        "trade_date": trade_date,
+        "as_of_date": as_of_date,
+        "generated_at": f"{as_of_date}T16:00:00+08:00",
+        "missing": [],
+        "prev_day_orders": {
+            "outcome": "executed" if submitted else "none",
+            "void_reasons": [],
+            "excluded_codes": sorted(simulated["unfilled_codes"]) if submitted else [],
+        },
+        "account": {
+            "cash": round(simulated["cash"], 2),
+            "cash_ratio_tradable": round(simulated["cash"] / nav_tradable, 6) if nav_tradable else None,
+            "nav_tradable": round(nav_tradable, 2),
+            "aum": round(nav_tradable, 2),
+            "receivable_cash": 0.0,
+            "holdings_count": len(shares_by_code),
+        },
+        "holdings": [
+            {
+                "code": code,
+                "shares": shares,
+                "receivable_shares": 0,
+                "close_price": closing_prices.get(code),
+                "tradable_weight": round(shares * closing_prices[code] / nav_tradable, 6) if closing_prices.get(code) else None,
+            }
+            for code, shares in sorted(shares_by_code.items())
+        ],
+        "compliance": {"violations": 0, "notices": 0, "incidents": []},
+    }
+
+
+def settle_with_matching_datapack(date: str, force: bool = False) -> dict:
+    """照當天計畫紀錄模擬結算、產生一份內容相符的資料包放進作業日資料夾，再走 settle.py 正式匯入。
+
+    settle.py 只吃主辦方資料包；測試要驗結算、記憶庫落定時，用這個代替主辦方。
+    價格要先 stub（settle.fetch_settlement_prices），持倉檔、計畫紀錄要先寫好。
+    """
+
+    import json
+
+    import settle as settle_module
+    from utils.data.datapack import datapack_search_folders
+    from utils.runtime.trading_calendar import next_trading_day
+    from utils.settle.settlement import load_plan_record
+
+    trade_date = next_trading_day(date)
+    simulated = settle_module.simulate_settlement(load_plan_record(date), date)
+    folder = datapack_search_folders(trade_date)[0]
+    folder.mkdir(parents=True, exist_ok=True)
+    pack_path = folder / f"DataPack_TEST_{trade_date}.json"
+    pack_path.write_text(json.dumps(_pack_from_simulation(simulated, date, trade_date), ensure_ascii=False), encoding="utf-8")
+    return settle_module.settle_official(settle_module.find_datapack_to_settle(date), force=force)
 
 
 def with_trade_limits(state: dict) -> dict:

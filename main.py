@@ -6,15 +6,23 @@
 先 settle.py 結算今天，再 main.py 寫明天。
 
 用法：
-    python main.py --date 2026-10-27
-    python main.py                      # 不給 --date 時，預設用今天日期
+    python main.py --mode test --date 2026-10-23     # 主辦方測試帳戶
+    python main.py --mode formal --date 2026-10-27   # 正式；不給 --date 時預設今天
 """
+
+if __name__ == "__main__":
+    # 模式決定 settings 的路徑，要在 import settings 之前設好
+    from config.run_mode import apply_mode_from_argv
+
+    apply_mode_from_argv()
 
 import argparse
 import sys
 from datetime import date as date_cls
 
+from agents.selector import load_layer3_final_selection
 from config import settings
+from config.run_mode import MODE_TEST, add_mode_argument
 from orchestrator import build_orchestrator
 from utils.rules.active_share_streak import check_active_share_streak_progress, update_active_share_streak
 from utils.data.holdings_reconciliation import fetch_official_holdings
@@ -30,6 +38,7 @@ from utils.runtime.run_events import (
     WARN,
     collect_dplan_events,
     collect_pipeline_events,
+    collect_selection_change_events,
     collect_tracker_events,
     make_event,
 )
@@ -56,6 +65,7 @@ from utils.rules.warning_tracker import (
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="台股量化投資 AI Agent 每日決策流程")
+    add_mode_argument(parser)
     parser.add_argument(
         "--date", default=date_cls.today().isoformat(), help="交易日期，格式 YYYY-MM-DD（預設今天）"
     )
@@ -116,6 +126,12 @@ def run_pipeline(date: str, event_log: RunEventLog | None = None) -> tuple[dict,
     active_etf_holdings = loader.load_active_etf_holdings()
     memory = load_memory_store()
     memory_inputs = memory_to_pipeline_inputs(memory)
+    layer3_codes = load_layer3_final_selection()["selected_codes"]
+    selection_events = collect_selection_change_events(memory["portfolio"].get("layer3_codes"), layer3_codes)
+    for event in selection_events:
+        print(f"⚠️ {event['message']}")
+    if event_log is not None:
+        event_log.record_all(selection_events)
     risk_off_evaluation = evaluate_semiconductor_risk_off(date, memory_inputs["risk_off_state"])
 
     initial_state = create_initial_state(
@@ -187,6 +203,7 @@ def run_pipeline(date: str, event_log: RunEventLog | None = None) -> tuple[dict,
         final_state,
         risk_off_evaluation["updated_state"],
         update_active_share_streak(memory_inputs["active_share_streak"], active_share_status, date),
+        layer3_codes,
     )
     final_state["memory_proposal"] = memory_proposal
 
@@ -203,7 +220,13 @@ def run_pipeline(date: str, event_log: RunEventLog | None = None) -> tuple[dict,
 def main() -> int:
     args = parse_args()
     event_log = RunEventLog(work_date_for_plan(args.date), "main.py")
-    event_log.run_start({"date": args.date, "test_mode": settings.TEST_MODE})
+    event_log.run_start({"date": args.date, "mode": args.mode, "test_mode": settings.TEST_MODE})
+    if settings.TEST_MODE != (args.mode == MODE_TEST):
+        event_log.record(make_event(STAGE_PREMARKET, FATAL, "MODE_MISMATCH", f"--mode {args.mode} 跟目前的 TEST_MODE 設定不符，不執行"))
+        print(f"[main.py] --mode {args.mode} 沒生效（TEST_MODE={settings.TEST_MODE}），請直接用 python main.py --mode 執行", file=sys.stderr)
+        event_log.run_end(1)
+        return 1
+    print(f"模式：{args.mode}｜選股名單：{settings.LAYER3_FINAL_SELECTION_PATH}｜開賽日：{settings.COMPETITION_START}")
     exit_code = run_main(args, event_log)
     event_log.run_end(exit_code)
     return exit_code
@@ -261,8 +284,7 @@ def run_main(args: argparse.Namespace, event_log: RunEventLog) -> int:
             )
         )
         print("⚠️ 還沒匯入這天的資料包，賣出股數是用自己的帳本檢查的，繳交前請下載資料包核對庫存。")
-    settle_hint = f"--date {args.date}" if settings.TEST_MODE else "--datapack <下載的資料包>"
-    print(f"T 日收盤後請執行：python settle.py {settle_hint}")
+    print(f"T 日收盤後把資料包放進 reports/{args.date}/，再執行：python settle.py --mode {args.mode} --date {args.date}")
     if final_state.get("errors"):
         print(f"執行過程有 {len(final_state['errors'])} 筆錯誤，詳見日誌。")
 

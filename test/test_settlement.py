@@ -9,6 +9,7 @@ import pytest
 
 import settle as settle_module
 from config import settings
+from conftest import settle_with_matching_datapack
 from utils.data import market_data as market_data_module
 from utils.settle import settlement
 from utils.data import tpex_data, twse_data
@@ -149,7 +150,7 @@ def test_setl06_settle_executes_submitted_orders_and_rerun_is_idempotent(tmp_pat
     _write_plan_and_portfolio(tmp_path, monkeypatch, orders)
     _stub_prices(monkeypatch, {"2890": {"average_price": 44.0, "close": 44.05}})
 
-    first = settle_module.settle_practice("2026-10-08")["snapshot"]
+    first = settle_with_matching_datapack("2026-10-08")["snapshot"]
     sell_value = 2000 * 44.0
     expected_cash = 1_000_000.0 + sell_value - sell_value * 0.004425
     assert first["holdings"]["2890"]["shares"] == 3000
@@ -157,8 +158,8 @@ def test_setl06_settle_executes_submitted_orders_and_rerun_is_idempotent(tmp_pat
     assert abs(first["account_value"] - (expected_cash + 3000 * 44.05)) < 0.01
 
     with pytest.raises(settle_module.PortfolioAlreadyRolledForwardError):
-        settle_module.settle_practice("2026-10-08")
-    rerun = settle_module.settle_practice("2026-10-08", force=True)["snapshot"]
+        settle_with_matching_datapack("2026-10-08")
+    rerun = settle_with_matching_datapack("2026-10-08", force=True)["snapshot"]
     assert rerun["holdings"] == first["holdings"]
     assert rerun["cash"] == first["cash"]
 
@@ -168,7 +169,7 @@ def test_setl07_no_dplan_means_no_trades(tmp_path, monkeypatch):
     _write_plan_and_portfolio(tmp_path, monkeypatch, orders=[], dplan_submitted=False)
     _stub_prices(monkeypatch, {"2890": {"average_price": 44.0, "close": 44.05}})
 
-    result = settle_module.settle_practice("2026-10-08")
+    result = settle_with_matching_datapack("2026-10-08")
     assert result["pack"]["prev_day_orders"]["outcome"] == "none"
     assert result["snapshot"]["holdings"]["2890"]["shares"] == 5000
     assert result["snapshot"]["cash"] == 1_000_000.0
@@ -180,7 +181,7 @@ def test_setl08_settle_rejects_portfolio_changed_after_plan(tmp_path, monkeypatc
     settings.CURRENT_PORTFOLIO_PATH.write_text(json.dumps({"date": "2026-10-01", "holdings": {}}), encoding="utf-8")
 
     with pytest.raises(SettlementError, match="對不上"):
-        settle_module.settle_practice("2026-10-08")
+        settle_with_matching_datapack("2026-10-08")
 
 
 # SETL-09: ★ T 日收盤行情還沒公布（交易所查不到）就拒絕結算，不能把所有委託都當成未成交
@@ -304,7 +305,7 @@ def test_setl15_mock_datapack_valid_and_used_as_sell_limit(tmp_path, monkeypatch
     _write_plan_and_portfolio(tmp_path, monkeypatch, orders)
     _stub_prices(monkeypatch, {"2890": {"average_price": 44.0, "close": 44.05}})
 
-    pack = settle_module.settle_practice("2026-10-08")["pack"]
+    pack = settle_with_matching_datapack("2026-10-08")["pack"]
 
     assert pack["trade_date"] == "2026-10-12" and pack["as_of_date"] == "2026-10-08"  # 10/9 休市
     assert validate_datapack(pack, "TEAM_TEST") == []
@@ -398,3 +399,59 @@ def test_setl20_official_connection_failure_estimates_cost_with_close(tmp_path, 
     # (5000 股 × 40 + 1000 股 × 44.05) ÷ 6000 = 40.675
     assert result["snapshot"]["holdings"]["2890"]["avg_cost"] == pytest.approx(40.675, abs=0.01)
     assert any("TWSE 連線逾時" in w for w in result["warnings"])
+
+
+# --- 資料包由使用者放進作業日資料夾，settle.py 去找（#33）---
+
+
+def _place_pack(root, pack, filename="DataPack_16_2026-10-12.json"):
+    """照使用者的放法：主辦方原檔名放進 {根目錄}/{作業日}/（10/8 結算、交 10/12）。"""
+
+    folder = root / "2026-10-08"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / filename).write_text(json.dumps(pack), encoding="utf-8")
+    return folder / filename
+
+
+# SETL-21: ★ 找不到資料包就報錯，訊息寫出要放哪個資料夾；系統不自己模擬一份
+def test_setl21_missing_datapack_raises_with_folder(monkeypatch):
+    from utils.data.datapack import DataPackError, find_datapack_to_settle
+
+    with pytest.raises(DataPackError, match="2026-10-08"):
+        find_datapack_to_settle("2026-10-08")
+
+
+# SETL-22: ★ 測試模式也找正式的 reports/{作業日}/（測試帳戶資料包使用者放那裡）；正式模式不找測試目錄
+def test_setl22_search_folders_by_mode(monkeypatch):
+    from utils.data.datapack import find_datapack_to_settle
+
+    placed = _place_pack(settings.OFFICIAL_REPORTS_DIR, _official_pack())
+    monkeypatch.setattr(settings, "TEST_MODE", True)
+    assert find_datapack_to_settle("2026-10-08") == placed
+
+    monkeypatch.setattr(settings, "TEST_MODE", False)
+    with pytest.raises(settle_module.DataPackError):
+        find_datapack_to_settle("2026-10-08")
+
+
+# SETL-23: ★ 同一天有兩份內容不同的資料包、或結算日對不上，都拒絕，請人處理
+def test_setl23_ambiguous_or_wrong_date_pack_rejected():
+    from utils.data.datapack import DataPackError, find_datapack_to_settle
+
+    _place_pack(settings.REPORTS_DIR, _official_pack())
+    _place_pack(settings.REPORTS_DIR, _official_pack(generated_at="2026-10-08T20:00:00+08:00"), "datapack_2026-10-12.json")
+    with pytest.raises(DataPackError, match="內容不同"):
+        find_datapack_to_settle("2026-10-08")
+
+    _place_pack(settings.REPORTS_DIR, _official_pack(as_of_date="2026-10-07"), "datapack_2026-10-12.json")
+    (settings.REPORTS_DIR / "2026-10-08" / "DataPack_16_2026-10-12.json").unlink()
+    with pytest.raises(DataPackError, match="結算日是 2026-10-07"):
+        find_datapack_to_settle("2026-10-08")
+
+
+# SETL-24: 第一個交易日的資料包 as_of_date 是 null，照樣找得到（放在前一交易日的作業日資料夾）
+def test_setl24_first_day_pack_with_null_as_of():
+    from utils.data.datapack import find_datapack_to_settle
+
+    placed = _place_pack(settings.REPORTS_DIR, _official_pack(as_of_date=None))
+    assert find_datapack_to_settle("2026-10-08") == placed

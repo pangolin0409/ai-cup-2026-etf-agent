@@ -112,12 +112,12 @@ def test_dash07_next_action(project_root):
 
     _write_portfolio_and_plans(paths, "2026-10-27", ["2026-10-28"])
     assert "等今天 19:00 後結算" in da.next_action(paths, datetime(2026, 10, 28, 15, 0))  # 正式：等資料包
-    assert "--datapack" in da.next_action(paths, datetime(2026, 10, 28, 19, 30))
-    assert "settle.py --date 2026-10-28" in da.next_action(paths, datetime(2026, 10, 28, 15, 0), da.MODE_PRACTICE)
+    assert "settle.py --mode formal --date 2026-10-28" in da.next_action(paths, datetime(2026, 10, 28, 19, 30))
+    assert "settle.py --mode test --date 2026-10-28" in da.next_action(paths, datetime(2026, 10, 28, 15, 0), da.MODE_PRACTICE)
 
     _write_portfolio_and_plans(paths, "2026-10-28", ["2026-10-28"])
-    assert "main.py --date 2026-10-29" in da.next_action(paths, datetime(2026, 10, 28, 20, 0))
-    assert "TEST_MODE=true python main.py" in da.next_action(paths, datetime(2026, 10, 28, 20, 0), da.MODE_PRACTICE)
+    assert "main.py --mode formal --date 2026-10-29" in da.next_action(paths, datetime(2026, 10, 28, 20, 0))
+    assert "main.py --mode test --date 2026-10-29" in da.next_action(paths, datetime(2026, 10, 28, 20, 0), da.MODE_PRACTICE)
 
 
 # DASH-08: 畫面冒煙測試：練習模式整頁跑完不報錯，數字卡有值

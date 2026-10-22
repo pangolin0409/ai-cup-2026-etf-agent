@@ -222,7 +222,7 @@ def test_evnt12_settle_rejects_non_trading_day_and_still_logs(monkeypatch):
     import settle as settle_module
 
     monkeypatch.setattr(settings, "TEST_MODE", True)
-    monkeypatch.setattr(sys, "argv", ["settle.py", "--date", "2026-10-17"])  # 星期六
+    monkeypatch.setattr(sys, "argv", ["settle.py", "--mode", "test", "--date", "2026-10-17"])  # 星期六
     assert settle_module.main() == 1
 
     events = _read_events("2026-10-17")
@@ -235,8 +235,9 @@ def test_evnt13_settle_success_records_settlement_events(monkeypatch):
     import settle as settle_module
 
     monkeypatch.setattr(settings, "TEST_MODE", True)
-    monkeypatch.setattr(sys, "argv", ["settle.py", "--date", "2026-10-15"])
-    monkeypatch.setattr(settle_module, "settle_practice", lambda date, force=False: _settlement_result(outcome="voided"))
+    monkeypatch.setattr(sys, "argv", ["settle.py", "--mode", "test", "--date", "2026-10-15"])
+    monkeypatch.setattr(settle_module, "find_datapack_to_settle", lambda date: "DataPack_16_2026-10-16.json")
+    monkeypatch.setattr(settle_module, "settle_official", lambda path, force=False: _settlement_result(outcome="voided"))
     monkeypatch.setattr(settle_module, "describe_prev_day_orders", lambda pack: "")
     assert settle_module.main() == 0
 
@@ -255,7 +256,7 @@ def test_evnt14_main_pipeline_crash_is_logged_under_previous_trading_day(monkeyp
     def crash(date, **kwargs):
         raise SettlementError("持倉只結算到 2026-10-14")
 
-    monkeypatch.setattr(sys, "argv", ["main.py", "--date", "2026-10-16"])
+    monkeypatch.setattr(sys, "argv", ["main.py", "--mode", "formal", "--date", "2026-10-16"])
     monkeypatch.setattr(main_module, "update_active_etf_holdings", lambda: None)
     monkeypatch.setattr(main_module, "run_pipeline", crash)
     assert main_module.main() == 1
@@ -285,3 +286,40 @@ def test_evnt16_mock_datapack_skips_warning_count_check():
     result = _settlement_result()
     result["pack"]["_NOTE"] = "練習模擬"
     assert "WARNING_COUNT_MISMATCH" not in _codes(collect_settlement_events(result, own_warning_count=0))
+
+
+# EVNT-17: ★ settle.py 找不到資料包 → SETTLE_FAILED（fatal），訊息寫要放哪裡（#33）
+def test_evnt17_settle_without_datapack_is_fatal(monkeypatch):
+    import settle as settle_module
+
+    monkeypatch.setattr(settings, "TEST_MODE", True)
+    monkeypatch.setattr(sys, "argv", ["settle.py", "--mode", "test", "--date", "2026-10-15"])
+    assert settle_module.main() == 1
+
+    events = _read_events("2026-10-15")
+    failed = [event for event in events if event["code"] == "SETTLE_FAILED"]
+    assert failed and failed[0]["severity"] == "fatal" and "找不到" in failed[0]["message"]
+
+
+# EVNT-18: ★ --mode 跟實際生效的 TEST_MODE 不一致（settings 先被 import）就不執行
+def test_evnt18_mode_mismatch_is_fatal(monkeypatch):
+    import settle as settle_module
+
+    monkeypatch.setattr(settings, "TEST_MODE", False)
+    monkeypatch.setattr(sys, "argv", ["settle.py", "--mode", "test", "--date", "2026-10-15"])
+    assert settle_module.main() == 1
+    assert "MODE_MISMATCH" in _codes(_read_events("2026-10-15"))
+
+
+# EVNT-19: ★ Layer3 名單跟昨天不同才警告；順序不同、沒有昨天紀錄都不警告（#33）
+def test_evnt19_selection_list_change_warns_only_when_set_differs():
+    from utils.runtime.run_events import collect_selection_change_events
+
+    assert collect_selection_change_events(None, ["2330", "2317"]) == []
+    assert collect_selection_change_events(["2317", "2330"], ["2330", "2317"]) == []
+
+    events = collect_selection_change_events(["2330", "2317", "1216"], ["2330", "2382", "2880"])
+    assert [event["code"] for event in events] == ["SELECTION_LIST_CHANGED"]
+    assert events[0]["severity"] == "warn"
+    assert "重疊 1/3 檔" in events[0]["message"]
+    assert events[0]["detail"] == {"added": ["2382", "2880"], "removed": ["1216", "2317"]}

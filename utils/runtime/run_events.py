@@ -340,6 +340,29 @@ def _final_decision_event(final_state: dict) -> dict:
     )
 
 
+def collect_selection_change_events(previous_codes: list[str] | None, today_codes: list[str]) -> list[dict]:
+    """Layer3 選股名單跟昨天讀到的不一樣 → warn，請人確認是換週選股、不是讀錯名單（#33）。
+
+    比的是安全閥、防禦換股之前的原始名單，每天的微調不算。不看重疊多少：每週正常
+    重跑也會幾乎全換（9/25→10/16 只重疊 6/27 檔），分不出跟讀錯檔的差別。
+
+    Args:
+        previous_codes: 記憶庫裡昨天的名單；None＝還沒有紀錄（第一次跑），不比。
+        today_codes: 今天讀到的名單。
+    """
+
+    if previous_codes is None or set(previous_codes) == set(today_codes):
+        return []
+    added = sorted(set(today_codes) - set(previous_codes))
+    removed = sorted(set(previous_codes) - set(today_codes))
+    overlap_count = len(set(today_codes) & set(previous_codes))
+    message = (
+        f"選股名單跟昨天不一樣：重疊 {overlap_count}/{len(today_codes)} 檔，新進 {len(added)} 檔、移出 {len(removed)} 檔。"
+        f"剛重跑每週選股就是正常的；不是的話先別上傳，檢查名單檔 {settings.LAYER3_FINAL_SELECTION_PATH}"
+    )
+    return [make_event(STAGE_PIPELINE, WARN, "SELECTION_LIST_CHANGED", message, {"added": added, "removed": removed})]
+
+
 # ---------- D-Plan 撰寫與驗證 ----------
 
 

@@ -8,7 +8,7 @@
 - **每週選股**（`stock_selection/`）：Layer1 → Layer2 → Layer3 決定「哪些股票值得持有」，大約一週跑一次，產出候選名單。
 - **每日決策**分兩段，配合比賽時程：
   - `main.py`（T-1 晚上～T 開盤前）：用 T-1 收盤後的資料跑 `orchestrator.py`，寫出 D-Plan 與計畫紀錄，**不動持倉**。
-  - `settle.py`（T 收盤後）：正式匯入主辦方資料包、練習用 T 日成交均價模擬，回寫持倉並落定跨天記憶。
+  - `settle.py`（T 收盤後）：匯入使用者放進 `reports/T/` 的主辦方資料包（測試、正式都是），回寫持倉並落定跨天記憶。
   - 每天晚上的順序：先 `settle.py` 結算今天，再 `main.py` 寫明天。
 
 ---
@@ -128,7 +128,7 @@ flowchart TD
 
 ## 3. 每日執行循序圖
 
-### 3.1 寫 D-Plan：`main.py --date T`（T-1 晚上～T 開盤前）
+### 3.1 寫 D-Plan：`main.py --mode <test|formal> --date T`（T-1 晚上～T 開盤前）
 
 ```mermaid
 sequenceDiagram
@@ -143,7 +143,7 @@ sequenceDiagram
     participant S as settlement
     participant T as 跨日追蹤
 
-    U->>M: python main.py --date T
+    U->>M: python main.py --mode <test|formal> --date T
     Note over M: 事件檔（T-1 的 jsonl）記 RUN_START；之後各步驟的異常當下追加
     M->>M: 週末／休市日檢查（不是交易日就結束）
     M->>ETF: 從 Fundmeow 更新主動型 ETF 持股
@@ -191,7 +191,7 @@ sequenceDiagram
     M-->>U: 印出路徑、提醒到後台核對庫存、提醒收盤後結算
 ```
 
-### 3.2 結算：`settle.py --date T`（T 收盤後）
+### 3.2 結算：`settle.py --mode <test|formal> --date T`（T 收盤後）
 
 ```mermaid
 sequenceDiagram
@@ -202,8 +202,8 @@ sequenceDiagram
     participant X as TWSE／TPEx
     participant PW as portfolio_writer
 
-    Note over U,ST: 正式：settle.py --datapack 檔案（主辦方資料包）／練習：settle.py --date T（自己模擬後產生資料包）
-    U->>ST: python settle.py
+    Note over U,ST: 使用者把主辦方資料包放進 reports/T/；找不到就報錯，不自己模擬
+    U->>ST: python settle.py --mode <test|formal> --date T
     ST->>S: 讀計畫紀錄 plan_{date}.json
     ST->>ST: 持倉檔日期是否等於寫 D-Plan 當下（或 T＝重跑）
     ST->>S: fetch_settlement_prices
@@ -249,7 +249,7 @@ D-Plan 驗證失敗時仍會留下計畫紀錄（委託為空），結算後持�
 
 ### 練習與實驗（不走正式繳交）
 
-- **練習**：`TEST_MODE=true` 跑同一套 `settle.py` → `main.py`，資料在 `data/test`（含 9/21–10/8 原雙軌 A 組的持倉，可在儀表板「練習」模式查看）。舊的 9/8–9/21 練習資料封存在 `data/test_archive_0921`。
+- **測試**：`--mode test` 跑同一套 `settle.py` → `main.py`，對象是主辦方測試帳戶（10/21 起），資料在 `data/test`，儀表板「練習」模式查看（ADR-0008）。舊練習資料封存在 `data/test_archive_0921`、`data/test_archive_1020`。
 - 雙軌實驗（`run_dual_track.py` 乾淨雙軌、`run_shadow_b.py` B 組只用 Layer2 排序）已於 2026-10-12 退役（ADR-0004），不再每天執行。相關腳本、`SHADOW_B_MODE` 與當場結算路徑已於 2026-10-19 刪除（#18）。
 
 ---

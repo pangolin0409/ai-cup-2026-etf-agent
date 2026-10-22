@@ -1,25 +1,29 @@
 """
 T 日收盤後結算 - 每日執行（main.py 之後、隔天 main.py 之前）
 
-正式時程分兩段（見 utils/settle/portfolio_writer.py 模組說明）：
-    T-1 晚上～T 開盤前：python main.py --date T            寫 D-Plan、留計畫紀錄
-    T 收盤後：
-        正式：下載資料包 → python settle.py --datapack <檔案>   以主辦方結算為準回寫持倉
-        練習：python settle.py --date T                         自己模擬結算 → 產生模擬資料包 → 匯入
+時程分兩段（見 utils/settle/portfolio_writer.py 模組說明）：
+    T-1 晚上～T 開盤前：python main.py --mode <模式> --date T    寫 D-Plan、留計畫紀錄
+    T 收盤後：下載資料包放進 reports/T/ → python settle.py --mode <模式> --date T
 
 所以每天晚上的順序是：先 settle.py 結算今天，再 main.py 寫明天的 D-Plan。
-兩種模式最後都走 import_datapack()——練習每天都在演練正式的匯入流程。
-資料包規格見 official_doc/DataPack_規格書_v4.3.md、utils/data/datapack.py。
+測試（主辦方測試帳戶）、正式都以主辦方資料包為準；找不到資料包就報錯，不自己模擬
+（utils/data/datapack.py find_datapack_to_settle）。資料包規格見 official_doc/DataPack_規格書_v4.3.md。
 
 用法：
-    TEST_MODE=true python settle.py --date 2026-10-13
-    python settle.py --datapack reports/<作業日>/<資料包檔名>.json   （下載後放今晚的作業日資料夾，跟 D-Plan 一起）
+    python settle.py --mode test --date 2026-10-22
+    python settle.py --mode formal --date 2026-10-27
 """
 
+if __name__ == "__main__":
+    # 模式決定 settings 的路徑，要在 import settings 之前設好
+    from config.run_mode import apply_mode_from_argv
+
+    apply_mode_from_argv()
+
 import argparse
-import json
 import sys
 from datetime import date as date_cls
+from pathlib import Path
 
 from config import settings
 from utils.data.datapack import (
@@ -28,8 +32,8 @@ from utils.data.datapack import (
     DataPackError,
     archive_datapack,
     aux_holdings_matching_pack,
-    build_mock_datapack,
     describe_prev_day_orders,
+    find_datapack_to_settle,
     load_datapack,
     merge_into_portfolio,
     reconcile,
@@ -54,14 +58,17 @@ from utils.settle.settlement import (
     load_plan_record,
     plan_record_path,
 )
-from utils.runtime.trading_calendar import is_trading_day, next_trading_day
+from config.run_mode import MODE_TEST, add_mode_argument
+from utils.runtime.trading_calendar import is_trading_day
 from utils.rules.warning_tracker import load_warning_log
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="T 日收盤後結算，回寫持倉")
-    parser.add_argument("--date", default=date_cls.today().isoformat(), help="練習模式：結算的交易日 YYYY-MM-DD（預設今天）")
-    parser.add_argument("--datapack", help="正式模式：主辦方資料包 JSON 檔路徑（後台「文件繳交」頁下載）")
+    add_mode_argument(parser)
+    parser.add_argument(
+        "--date", default=date_cls.today().isoformat(), help="結算的交易日 T（YYYY-MM-DD，預設今天）；資料包放在 reports/T/"
+    )
     parser.add_argument(
         "--force-rollover",
         action="store_true",
@@ -182,33 +189,7 @@ def import_datapack(pack: dict, simulated: dict | None, warnings: list[str], mem
     }
 
 
-def _raw_warning_log() -> list[dict]:
-    path = settings.WARNING_LOG_PATH
-    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
-
-
-def settle_practice(date: str, force: bool = False) -> dict:
-    """練習：自己模擬結算 → 照規格產生資料包（trade_date＝下一交易日）→ 走正式匯入流程。"""
-
-    record = load_plan_record(date)
-    ensure_portfolio_matches_plan(record, date)
-    ensure_not_already_settled(date, force)
-    simulated = simulate_settlement(record, date)
-    pack = build_mock_datapack(
-        as_of_date=date,
-        trade_date=next_trading_day(date),
-        cash=simulated["cash"],
-        holdings=simulated["holdings"],
-        closing_prices=simulated["closing_prices"],
-        dplan_submitted=simulated["dplan_submitted"],
-        unfilled_codes=simulated["unfilled_codes"],
-        warning_log=_raw_warning_log(),
-        team_id=settings.TEAM_ID,
-    )
-    return import_datapack(pack, simulated, warnings=[], memory_proposal=record.get("memory_proposal"))
-
-
-def settle_official(datapack_file: str, force: bool = False) -> dict:
+def settle_official(datapack_file: str | Path, force: bool = False) -> dict:
     """正式：匯入主辦方資料包。有當天的計畫紀錄就同時模擬一次，用來補成本價等輔助欄位並對帳。"""
 
     pack = load_datapack(datapack_file)
@@ -253,7 +234,8 @@ def print_result(result: dict) -> None:
             print(f"   - {line}")
     for warning in result["warnings"]:
         print(f"⚠️ {warning}")
-    print(f"接著寫 D-Plan：python main.py --date {pack['trade_date']}")
+    mode = "test" if settings.TEST_MODE else "formal"
+    print(f"接著寫 D-Plan：python main.py --mode {mode} --date {pack['trade_date']}")
 
 
 def own_warning_count(settled_date: str) -> int:
@@ -262,40 +244,29 @@ def own_warning_count(settled_date: str) -> int:
     return len([entry for entry in load_warning_log() if entry["date"] <= settled_date])
 
 
-def work_date_for_settlement(args: argparse.Namespace) -> str:
-    """事件檔的作業日＝這次結算的交易日；正式模式從資料包讀，讀不到就先用今天（失敗事件才有地方寫）。"""
-
-    if not args.datapack:
-        return args.date
-    try:
-        return settled_date_of(load_datapack(args.datapack))
-    except (DataPackError, KeyError, TypeError, ValueError):
-        return date_cls.today().isoformat()
-
-
 def main() -> int:
     args = parse_args()
-    event_log = RunEventLog(work_date_for_settlement(args), "settle.py")
-    event_log.run_start({"date": args.date, "datapack": args.datapack, "test_mode": settings.TEST_MODE})
+    event_log = RunEventLog(args.date, "settle.py")
+    event_log.run_start({"date": args.date, "mode": args.mode, "test_mode": settings.TEST_MODE})
+    if settings.TEST_MODE != (args.mode == MODE_TEST):
+        event_log.record(make_event(STAGE_SETTLE, FATAL, "MODE_MISMATCH", f"--mode {args.mode} 跟目前的 TEST_MODE 設定不符，不結算"))
+        print(f"[settle.py] --mode {args.mode} 沒生效（TEST_MODE={settings.TEST_MODE}），請直接用 python settle.py --mode 執行", file=sys.stderr)
+        event_log.run_end(1)
+        return 1
     exit_code = run_settle(args, event_log)
     event_log.run_end(exit_code)
     return exit_code
 
 
 def run_settle(args: argparse.Namespace, event_log: RunEventLog) -> int:
+    if not is_trading_day(args.date) and not args.allow_non_trading_day:
+        event_log.record(make_event(STAGE_SETTLE, FATAL, "NOT_TRADING_DAY", f"{args.date} 不是交易日，不結算"))
+        print(f"[settle.py] {args.date} 不是交易日，不結算。", file=sys.stderr)
+        return 1
     try:
-        if args.datapack:
-            result = settle_official(args.datapack, force=args.force_rollover)
-        elif settings.TEST_MODE:
-            if not is_trading_day(args.date) and not args.allow_non_trading_day:
-                event_log.record(make_event(STAGE_SETTLE, FATAL, "NOT_TRADING_DAY", f"{args.date} 不是交易日，不結算"))
-                print(f"[settle.py] {args.date} 不是交易日，不結算。", file=sys.stderr)
-                return 1
-            result = settle_practice(args.date, force=args.force_rollover)
-        else:
-            event_log.record(make_event(STAGE_SETTLE, FATAL, "DATAPACK_REQUIRED", "正式模式沒有給 --datapack，不結算"))
-            print("[settle.py] 正式模式請匯入主辦方資料包：python settle.py --datapack <檔案>", file=sys.stderr)
-            return 1
+        datapack_file = find_datapack_to_settle(args.date)
+        print(f"資料包：{datapack_file}")
+        result = settle_official(datapack_file, force=args.force_rollover)
     except (SettlementError, PortfolioAlreadyRolledForwardError, DataPackError) as exc:
         event_log.record(
             make_event(STAGE_SETTLE, FATAL, "SETTLE_FAILED", f"結算失敗：{exc}", {"exception": type(exc).__name__})

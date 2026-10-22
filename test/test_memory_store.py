@@ -7,7 +7,7 @@ import pytest
 import settle as settle_module
 from agents.strategist import POSITION_TAG_FULL, POSITION_TAG_HALF_HOLD, StrategistAgent
 from config import settings
-from conftest import StubGeminiClient, make_indicators
+from conftest import StubGeminiClient, make_indicators, settle_with_matching_datapack
 from utils.settle import settlement
 from utils.settle.memory_store import (
     attach_position_memory,
@@ -158,8 +158,9 @@ def test_mem09_build_proposal_from_final_state():
         },
     }
     streak = {"consecutive_fail_days": 1, "last_date": PLAN_DATE}
-    proposal = build_memory_proposal(final_state, {"active": True, "hold_days_remaining": 2}, streak)
+    proposal = build_memory_proposal(final_state, {"active": True, "hold_days_remaining": 2}, streak, ["2330", "1216"])
 
+    assert proposal["layer3_codes"] == ["1216", "2330"]
     assert proposal["last_target_weights"] == {"2330": 0.24}
     assert proposal["active_share_streak"] == streak
     assert proposal["semiconductor_risk_off"] == {"active": True, "hold_days_remaining": 2}
@@ -208,7 +209,7 @@ def test_mem10_settle_commits_memory_and_strips_tags_from_portfolio(tmp_path, mo
     proposal = _proposal(date="2026-10-08", last_target_weights={"2890": 0.09})
     _write_plan_with_memory_proposal(tmp_path, monkeypatch, orders, proposal)
 
-    snapshot = settle_module.settle_practice("2026-10-08")["snapshot"]
+    snapshot = settle_with_matching_datapack("2026-10-08")["snapshot"]
     memory = load_memory_store()
 
     assert "position_tag" not in snapshot["holdings"]["2890"]
@@ -226,7 +227,7 @@ def test_mem11_settle_unfilled_keeps_previous_position_memory(tmp_path, monkeypa
         lambda date, codes, reference_closes: ({"2890": {"average_price": None, "close": 44.05}}, []),
     )
 
-    settle_module.settle_practice("2026-10-08")
+    settle_with_matching_datapack("2026-10-08")
     assert load_memory_store()["stocks"]["2890"] == {"position_tag": POSITION_TAG_FULL, "breakout_seen": True}
 
 
@@ -235,9 +236,9 @@ def test_mem12_settle_rerun_is_idempotent(tmp_path, monkeypatch):
     orders = [{"ticker": "2890", "side": "SELL", "shares": 2500, "decision_ref": "D1"}]
     _write_plan_with_memory_proposal(tmp_path, monkeypatch, orders, _proposal(date="2026-10-08"))
 
-    settle_module.settle_practice("2026-10-08")
+    settle_with_matching_datapack("2026-10-08")
     first = load_memory_store()
-    settle_module.settle_practice("2026-10-08", force=True)
+    settle_with_matching_datapack("2026-10-08", force=True)
     assert load_memory_store() == first
 
 
@@ -279,7 +280,7 @@ def test_mem13_partial_stop_loss_triggers_once_across_days():
         signal_analysis = strategist_output["signal_analysis"]
         allocation_plan = _target_plan_from_signals(holdings, signal_analysis)
         final_state = {**state, **strategist_output, "allocation_plan": allocation_plan}
-        proposal = build_memory_proposal(final_state, {"active": False, "hold_days_remaining": 0}, {"consecutive_fail_days": 0, "last_date": day})
+        proposal = build_memory_proposal(final_state, {"active": False, "hold_days_remaining": 0}, {"consecutive_fail_days": 0, "last_date": day}, ["2303"])
 
         settled_holdings, _, _, _ = settle_positions(
             holdings, 0.0, allocation_plan, "ACCEPT", signal_analysis, {"2303": {"average_price": 94.0, "close": 94.0}}
@@ -298,10 +299,19 @@ def test_mem14_position_memory_not_written_to_portfolio_history(tmp_path, monkey
 
     orders = [{"ticker": "2890", "side": "SELL", "shares": 2500, "decision_ref": "D1"}]
     _write_plan_with_memory_proposal(tmp_path, monkeypatch, orders, _proposal(date="2026-10-08"))
-    settle_module.settle_practice("2026-10-08")
+    settle_with_matching_datapack("2026-10-08")
 
     history = json.loads((settings.PORTFOLIO_HISTORY_DIR / "portfolio_2026-10-08.json").read_text(encoding="utf-8"))
     assert field not in history["holdings"]["2890"]
+
+
+# MEM-15: ★ Layer3 名單跟著提案落定；那天沒寫 D-Plan（提案 None）就沿用前一天的名單（#33）
+def test_mem15_layer3_codes_committed_and_carried_forward():
+    committed = commit_memory(empty_memory(), _proposal(layer3_codes=["1216", "2330"]), {}, PLAN_DATE)
+    assert committed["portfolio"]["layer3_codes"] == ["1216", "2330"]
+
+    carried = commit_memory(committed, None, {}, "2026-10-09")
+    assert carried["portfolio"]["layer3_codes"] == ["1216", "2330"]
 
 
 # MEM-16：★ 主辦方把委託排除（excluded_codes）＝沒成交，倉位標籤沿用盤前，不採用提案的 Half_Hold

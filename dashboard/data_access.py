@@ -31,9 +31,7 @@ MODE_PRACTICE = "練習"
 MODE_SUBDIRS = {MODE_OFFICIAL: None, MODE_PRACTICE: "test"}  # 練習＝TEST_MODE 的子目錄
 
 SHARES_PER_LOT = 1000
-# 練習：自己模擬結算，要等盤後定價交易（14:00–14:30）結束、交易所公布當日資料之後
-SETTLEMENT_EARLIEST_TIME = time(14, 30)
-# 正式：主辦方資料包大約 19:00 產生（規格書範例 generated_at 18:58）
+# 主辦方資料包大約 19:00 產生（規格書範例 generated_at 18:58），練習（測試帳戶）、正式都要等它
 DATAPACK_EARLIEST_TIME = time(19, 0)
 
 ORDER_OUTCOME_LABELS = {"executed": "已成交", "voided": "整批作廢", "none": "未繳交", "unknown": "尚未判定"}
@@ -316,16 +314,18 @@ def describe_order_outcome(datapack_summary: dict) -> tuple[str, str]:
     return "info", f"委託結果：{label}"
 
 
+def _cli_mode(mode: str) -> str:
+    return "test" if mode == MODE_PRACTICE else "formal"
+
+
 def settle_command(mode: str, date: str) -> str:
-    if mode == MODE_PRACTICE:
-        return f"TEST_MODE=true python settle.py --date {date}"
-    return "下載資料包後：python settle.py --datapack <檔案>"
+    return f"資料包放進 reports/{date}/ 後：python settle.py --mode {_cli_mode(mode)} --date {date}"
 
 
 def next_action(paths: ModePaths, now: datetime, mode: str = MODE_OFFICIAL) -> str:
     """依「最後結算日」與「已寫好的計畫紀錄」提示下一步（晚上寫 D-Plan、隔天收盤後結算）。
 
-    正式模式的結算是匯入主辦方資料包（約 19:00 產生），練習模式是自己模擬（14:30 後）。
+    練習（測試帳戶）、正式的結算都是匯入主辦方資料包（約 19:00 產生）。
     """
 
     portfolio = _read_json(paths.data_dir / "current_portfolio.json") or {}
@@ -339,9 +339,8 @@ def next_action(paths: ModePaths, now: datetime, mode: str = MODE_OFFICIAL) -> s
 
     if unsettled:
         target = unsettled[0]
-        earliest = SETTLEMENT_EARLIEST_TIME if mode == MODE_PRACTICE else DATAPACK_EARLIEST_TIME
-        if target == today and now.time() < earliest:
-            return f"{target} 的 D-Plan 已寫好，等今天 {earliest:%H:%M} 後結算：{settle_command(mode, target)}"
+        if target == today and now.time() < DATAPACK_EARLIEST_TIME:
+            return f"{target} 的 D-Plan 已寫好，等今天 {DATAPACK_EARLIEST_TIME:%H:%M} 後結算：{settle_command(mode, target)}"
         return f"待結算 {target}：{settle_command(mode, target)}"
 
     if not settled_through:
@@ -352,8 +351,7 @@ def next_action(paths: ModePaths, now: datetime, mode: str = MODE_OFFICIAL) -> s
         return f"{target} 的 D-Plan 已寫好，等 {target} 收盤後結算。"
     if settled_through and settled_through != previous_trading_day(target):
         return f"持倉只結算到 {settled_through}，中間有交易日沒結算，請先確認帳本。"
-    prefix = "TEST_MODE=true " if mode == MODE_PRACTICE else ""
-    return f"下一步：寫 {target} 的 D-Plan：{prefix}python main.py --date {target}"
+    return f"下一步：寫 {target} 的 D-Plan：python main.py --mode {_cli_mode(mode)} --date {target}"
 
 
 # ---------------------------------------------------------------------------

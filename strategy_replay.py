@@ -405,7 +405,7 @@ class RuleOnlyGeminiClient:
 def _import_project(code_root: Path) -> dict:
     """把 code_root 放到 sys.path 最前面，再載入決策需要的模組——決定「用哪一版程式」。"""
 
-    os.environ["TEST_MODE"] = "true"  # 練習名單（PRACTICE_SELECTION_AS_OF）的路徑在 TEST_MODE 才生效
+    os.environ["TEST_MODE"] = "true"  # 回放對象是測試帳戶，路徑、開賽日要跟 --mode test 一致
     sys.path.insert(0, str(code_root))
 
     from config import settings

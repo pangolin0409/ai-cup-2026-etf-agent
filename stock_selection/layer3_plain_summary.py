@@ -162,8 +162,8 @@ def main() -> int:
     parser.add_argument("--out", default=str(settings.LAYER3_PLAIN_SUMMARY_PATH), help="輸出檔")
     parser.add_argument(
         "--as-of",
-        default=settings.PRACTICE_SELECTION_AS_OF if settings.TEST_MODE else None,
-        help="只引用這天（含）以前的法說會文字稿（練習模式預設用 9/21 重建日）",
+        default=None,
+        help="只引用這天（含）以前的法說會文字稿（預設不限）",
     )
     args = parser.parse_args()
 

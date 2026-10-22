@@ -18,7 +18,7 @@ Python 一律用 `/Users/gordonfang/opt/anaconda3/envs/profolio/bin/python3`，�
 |---|---|
 | 週五晚、開賽前首次選股 | ✅ |
 | 週五休市 | ✅ 改在本週最後一個交易日晚上跑 |
-| 練習模式 | ❌ 練習固定用 9/21 名單（`PRACTICE_SELECTION_AS_OF`），跑了也不會用到 |
+| 測試帳戶 | ✅ 測試、正式共用同一份名單（ADR-0008） |
 | 想測試改過的選股邏輯 | ❌ 不在本 skill 範圍 |
 
 ## 1. 前置檢查（唯讀）
@@ -98,10 +98,9 @@ $PY stock_selection/fetch_earnings_calls.py --codes $CODES
 ## 6. Layer3：AI 判斷＋裁切
 
 ```bash
-TEST_MODE=false $PY stock_selection/run_layer3.py 2>&1 | tee $OUT/run_layer3.log
+$PY stock_selection/run_layer3.py 2>&1 | tee $OUT/run_layer3.log
 ```
 
-- **一定要明確帶 `TEST_MODE=false`**：`TEST_MODE=true` 時候選池路徑指向練習用的 9/21 檔，會被覆蓋。
 - 用 `run_in_background` 執行。
 - 檢查：
   - Stage1 來源統計：`fallback_*` 超過 5 檔要回報（Gemini 失敗或逾時）。

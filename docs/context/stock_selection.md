@@ -97,5 +97,5 @@ flowchart LR
 | 初賽排程 | 10/23（首次）、10/30、11/6、11/13、11/20，共 5 次 |
 
 - 選週五：用到整週最新行情，週末前就換好名單，週一第一筆交易就照新名單。
-- 步驟：封存上週結果 → Layer1 → Layer2 → 用新前 40 名抓法說會 → Layer3（明確帶 `TEST_MODE=false`）→ 比對上週名單。細節與各層檢查點見 `.claude/skills/weekly-selection/SKILL.md`。
-- 只影響正式模式；練習模式仍固定用 9/21 名單（`PRACTICE_SELECTION_AS_OF`）。
+- 步驟：封存上週結果 → Layer1 → Layer2 → 用新前 40 名抓法說會 → Layer3 → 比對上週名單。細節與各層檢查點見 `.claude/skills/weekly-selection/SKILL.md`。
+- 測試、正式共用同一份名單；名單跟昨天不同時，`main.py` 會寫 `SELECTION_LIST_CHANGED` 警告（#33）。

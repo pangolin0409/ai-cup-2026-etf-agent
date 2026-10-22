@@ -3,10 +3,9 @@
 D-Plan v4.3 起，委託公式的分母是資料包的 account.nav_tradable、賣出上限是資料包的
 holdings[].shares——股數、現金、淨值一律以資料包為準，不再只靠自己模擬。
 
-兩個來源走同一套匯入流程（settle.py）：
-- 正式模式：主辦方的資料包（後台「文件繳交」頁下載）。
-- 練習模式：沒有主辦方資料包，自己模擬結算後照規格產生一份（build_mock_datapack），
-  標註 _NOTE 註明是練習模擬。每天練習就等於在演練正式的匯入流程。
+測試、正式都只吃主辦方的資料包（後台「文件繳交」頁下載），由使用者放進作業日資料夾，
+settle.py 去找（find_datapack_to_settle），系統不自己產生。10/21 前練習期自己模擬的資料包
+帶 _NOTE 欄位，儀表板讀舊資料時還會看到。
 
 資料包不提供成本價、持有天數、倉位標籤（Strategist 判斷停損／超買減碼要用），這三樣
 沿用自己依實際成交算出來的紀錄（merge_into_portfolio）。
@@ -16,21 +15,16 @@ holdings[].shares——股數、現金、淨值一律以資料包為準，不再
 """
 
 import json
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from config import settings
 from utils.runtime.report_paths import reports_dir_for_plan
-from utils.runtime.trading_calendar import previous_trading_day
+from utils.runtime.trading_calendar import next_trading_day, previous_trading_day
 
 DATAPACK_DOC_TYPE = "DataPack"
 MISSING_PREV_SETTLEMENT = "prev_settlement"
 MISSING_PREV_CLOSE = "prev_close"
 OUTCOME_NONE, OUTCOME_UNKNOWN, OUTCOME_VOIDED, OUTCOME_EXECUTED = "none", "unknown", "voided", "executed"
-MOCK_SCHEMA_VERSION = "4.3"
-MOCK_NOTE = "練習模式自行模擬產生，不是主辦方檔案（見 utils/data/datapack.py build_mock_datapack）"
-MOCK_CHECK_CODE = "self_estimate"
-TAIPEI_TZ = timezone(timedelta(hours=8))
 
 
 class DataPackError(Exception):
@@ -47,13 +41,27 @@ def datapack_path(trade_date: str) -> Path:
     return datapack_dir(trade_date) / f"datapack_{trade_date}.json"
 
 
+def datapack_search_folders(trade_date: str) -> list[Path]:
+    """trade_date 的資料包可能放的作業日資料夾，依序找。
+
+    測試模式多找正式的 reports/{作業日}/：使用者把測試帳戶的資料包也放那裡
+    （見 settings.OFFICIAL_REPORTS_DIR 的註解）。
+    """
+
+    roots = [settings.REPORTS_DIR]
+    if settings.TEST_MODE and settings.OFFICIAL_REPORTS_DIR != settings.REPORTS_DIR:
+        roots.append(settings.OFFICIAL_REPORTS_DIR)
+    return [reports_dir_for_plan(root, trade_date) for root in roots]
+
+
 def _datapack_files_in_folder(trade_date: str) -> list[Path]:
     """作業日資料夾裡 trade_date 的資料包：檔名含 datapack（不分大小寫）和交易日，含主辦方原檔名。"""
 
-    folder = datapack_dir(trade_date)
-    if not folder.exists():
-        return []
-    return sorted(path for path in folder.glob("*.json") if "datapack" in path.name.lower() and trade_date in path.name)
+    found: list[Path] = []
+    for folder in datapack_search_folders(trade_date):
+        if folder.exists():
+            found += sorted(path for path in folder.glob("*.json") if "datapack" in path.name.lower() and trade_date in path.name)
+    return found
 
 
 def find_archived_datapack(trade_date: str) -> Path | None:
@@ -64,6 +72,37 @@ def find_archived_datapack(trade_date: str) -> Path | None:
         return in_folder[-1]
     legacy = settings.DATAPACKS_DIR / f"datapack_{trade_date}.json"
     return legacy if legacy.exists() else None
+
+
+def find_datapack_to_settle(settled_date: str) -> Path:
+    """settle.py 用：找使用者放進作業日資料夾、結算 settled_date 的資料包。
+
+    系統不自己產生資料包：找不到、或找到兩份內容不同的，一律拋錯請人處理。
+
+    Args:
+        settled_date: 今晚要結算的交易日 T（＝作業日，資料包的 as_of_date）。
+
+    Returns:
+        資料包檔案路徑（多份內容相同時取第一份）。
+    """
+
+    trade_date = next_trading_day(settled_date)
+    candidates = _datapack_files_in_folder(trade_date)
+    if not candidates:
+        folders = "、".join(str(folder) for folder in datapack_search_folders(trade_date))
+        raise DataPackError(
+            f"找不到結算 {settled_date} 的資料包（檔名要含 datapack 和交易日 {trade_date}），請把主辦方資料包放進：{folders}"
+        )
+    distinct: list[Path] = []
+    for path in candidates:
+        if all(load_datapack(path) != load_datapack(kept) for kept in distinct):
+            distinct.append(path)
+    if len(distinct) > 1:
+        raise DataPackError(f"找到 {len(distinct)} 份內容不同的 {trade_date} 資料包，請只留一份：{[str(p) for p in distinct]}")
+    pack = load_datapack(candidates[0])
+    if pack.get("as_of_date") not in (None, settled_date):
+        raise DataPackError(f"{candidates[0]} 的結算日是 {pack.get('as_of_date')}，不是 {settled_date}")
+    return candidates[0]
 
 
 def load_datapack(path: Path) -> dict:
@@ -212,64 +251,3 @@ def describe_prev_day_orders(pack: dict) -> str:
     excluded = orders.get("excluded_codes") or []
     return f"前一交易日委託已成交" + (f"，未成交（缺均價）：{'、'.join(excluded)}" if excluded else "")
 
-
-def build_mock_datapack(
-    as_of_date: str,
-    trade_date: str,
-    cash: float,
-    holdings: dict,
-    closing_prices: dict[str, float],
-    dplan_submitted: bool,
-    unfilled_codes: list[str],
-    warning_log: list[dict],
-    team_id: str,
-) -> dict:
-    """練習模式：把自己的模擬結算照規格書的格式包成資料包。
-
-    主辦方才知道的判定（委託整批作廢、配股配息）無法重現：outcome 只會是 none／executed，
-    合規紀錄來自自己估算的警告紀錄（check_code 標成 self_estimate）。
-    """
-
-    shares_by_code = {code: h["shares"] for code, h in holdings.items() if h.get("shares", 0) > 0}
-    nav_tradable = cash + sum(shares * (closing_prices.get(code) or 0.0) for code, shares in shares_by_code.items())
-    pack_holdings = [
-        {
-            "code": code,
-            "shares": shares,
-            "receivable_shares": 0,
-            "close_price": closing_prices.get(code),
-            "tradable_weight": round(shares * closing_prices[code] / nav_tradable, 6)
-            if closing_prices.get(code) and nav_tradable
-            else None,
-        }
-        for code, shares in sorted(shares_by_code.items())
-    ]
-    incidents = [
-        {"date": entry["date"], "check_code": MOCK_CHECK_CODE, "status": "fail", "message": "、".join(entry["reasons"])}
-        for entry in warning_log
-    ]
-    return {
-        "_NOTE": MOCK_NOTE,
-        "schema_version": MOCK_SCHEMA_VERSION,
-        "doc_type": DATAPACK_DOC_TYPE,
-        "team_id": team_id,
-        "trade_date": trade_date,
-        "as_of_date": as_of_date,
-        "generated_at": datetime.now(TAIPEI_TZ).isoformat(timespec="seconds"),
-        "missing": [],
-        "prev_day_orders": {
-            "outcome": OUTCOME_EXECUTED if dplan_submitted else OUTCOME_NONE,
-            "void_reasons": [],
-            "excluded_codes": sorted(unfilled_codes) if dplan_submitted else [],
-        },
-        "account": {
-            "cash": round(cash, 2),
-            "cash_ratio_tradable": round(cash / nav_tradable, 6) if nav_tradable else None,
-            "nav_tradable": round(nav_tradable, 2),
-            "aum": round(nav_tradable, 2),
-            "receivable_cash": 0.0,
-            "holdings_count": len(shares_by_code),
-        },
-        "holdings": pack_holdings,
-        "compliance": {"violations": len(incidents), "notices": 0, "incidents": incidents},
-    }

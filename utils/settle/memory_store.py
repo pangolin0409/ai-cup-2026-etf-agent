@@ -4,7 +4,7 @@
 三層（欄位、寫入者、重置規則見 ADR-0012 的表格）：
 - stocks：個股記憶 {代號: {position_tag, breakout_seen, sold_out_on, over_limit_since}}，
   沒有值的欄位不存，整檔沒記憶就不留這個代號。
-- portfolio：投組記憶 {active_share_streak, last_target_weights}。
+- portfolio：投組記憶 {active_share_streak, last_target_weights, layer3_codes}。
 - market：市場記憶 {semiconductor_risk_off}。
 
 資料流（「先寫提案、settle 落定」）：
@@ -37,6 +37,7 @@ def empty_memory() -> dict:
         "portfolio": {
             "active_share_streak": dict(INITIAL_ACTIVE_SHARE_STREAK),
             "last_target_weights": {},
+            "layer3_codes": None,
         },
         "market": {"semiconductor_risk_off": dict(INITIAL_RISK_OFF_STATE)},
     }
@@ -119,10 +120,13 @@ def split_position_memory(holdings: dict) -> tuple[dict, dict]:
 # ---------------------------------------------------------------------------
 
 
-def build_memory_proposal(final_state: dict, risk_off_state: dict, active_share_streak: dict) -> dict:
+def build_memory_proposal(
+    final_state: dict, risk_off_state: dict, active_share_streak: dict, layer3_codes: list[str]
+) -> dict:
     """收集本次 pipeline 的記憶提案（倉位標籤除外，見模組說明）。
 
     last_target_weights 只存不讀（#27 會用）：Allocator 這一輪的 final_allocation，賣光的不留。
+    layer3_codes：今天讀到的 Layer3 原始名單，隔天比對名單有沒有換（#33）。
     """
 
     return {
@@ -136,6 +140,7 @@ def build_memory_proposal(final_state: dict, risk_off_state: dict, active_share_
             if item.get("target_shares", 0) > 0
         },
         "semiconductor_risk_off": risk_off_state,
+        "layer3_codes": sorted(layer3_codes),
     }
 
 
@@ -184,6 +189,7 @@ def commit_memory(previous: dict, proposal: dict | None, settled_holdings: dict,
         committed["portfolio"] = {
             "active_share_streak": proposal["active_share_streak"],
             "last_target_weights": proposal["last_target_weights"],
+            "layer3_codes": proposal.get("layer3_codes"),
         }
         committed["market"] = {"semiconductor_risk_off": proposal["semiconductor_risk_off"]}
         sold_out_on = _settled_sold_out_on(previous, proposal["reentry_cooldown_tracker"], settled_holdings, proposal["date"])
