@@ -3,6 +3,7 @@
 用真的 google-genai SDK 打本機一個「收到請求就不回」的假伺服器，不連外網、不花 API 額度。"""
 
 import threading
+from pathlib import Path
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -75,3 +76,23 @@ def test_gem02_timed_out_writer_falls_back_to_template(hanging_server_url, clien
 
     assert result["narrative"] is None and result["source"] == "fallback"  # utils/dplan/ 收到 None 就用模板
     assert "寫手輸出無法使用" in result["failures"][0]  # 逾時原因會寫進 inference_narration 紀錄
+
+
+# GEM-03: 依任務分級用模型（2026-10-22）：改寫句子用 lite、選股用旗艦、其餘用主模型
+def test_gem03_model_tier_by_task(monkeypatch):
+    import stock_selection.layer3_plain_summary as plain
+    import stock_selection.run_layer3 as run_layer3
+    from agents.meta_agent import MetaAgent
+    from agents.strategist import StrategistAgent
+
+    assert MetaAgent().gemini_client.model == settings.GEMINI_LITE_MODEL
+    assert StrategistAgent().gemini_client.model == settings.GEMINI_MODEL
+
+    seen = {}
+    monkeypatch.setattr(plain, "rewrite_plain_summary", lambda row, client: seen.setdefault("plain", client.model) and (None, "no_material"))
+    plain.build_plain_summaries([{"code": "1101"}])
+    assert seen["plain"] == settings.GEMINI_LITE_MODEL
+
+    source = Path(run_layer3.__file__).read_text(encoding="utf-8")
+    assert "GeminiClient(model=settings.GEMINI_SELECTION_MODEL)" in source
+    assert "build_plain_summaries(stage1_results)" in source  # 改寫不能沿用選股模型

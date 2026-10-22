@@ -126,7 +126,7 @@ def run() -> None:
 
     candidates = top40_candidates + extra_held_candidates
     layer2_rows_by_code = {row["code"]: row for row in candidates}
-    gemini_client = GeminiClient()
+    gemini_client = GeminiClient(model=settings.GEMINI_SELECTION_MODEL)
 
     print(f"Stage1：逐檔判斷總經旗標與法說會重點（共 {len(candidates)} 檔）...")
     stage1_results = []
@@ -143,7 +143,7 @@ def run() -> None:
     print(f"Stage1 完成，來源統計：{stage1_source_counts}")
 
     # Stage1 研判改寫成白話，存起來給每天的 D-Plan 推論用（見 layer3_plain_summary.py）
-    plain_summaries = build_plain_summaries(stage1_results, gemini_client)
+    plain_summaries = build_plain_summaries(stage1_results)  # 改寫用 lite，不沿用選股模型
     save_plain_summaries(plain_summaries)
     print(f"白話總結完成：{len(plain_summaries)} 檔")
 

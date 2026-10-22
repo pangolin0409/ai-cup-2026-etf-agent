@@ -19,21 +19,25 @@
 
 ## 2. AI 模型
 
-**結論：比賽用 `gemini-3.8-flash`；程式內預設值仍是 3.6-flash，屬已知不一致，以實際設定（.env）為準。**
+**結論：依任務分三級（2026-10-22 決定）。主模型 `gemini-3.8-flash`（程式內預設值仍是 3.6-flash，以 .env 為準）；只是改寫句子用 `gemini-3.5-flash-lite`；選股用 `gemini-4-argon`。**
 
 - 認證：優先用 Google Cloud Vertex AI 服務帳號，否則用 API key。區域設 `global`（us-central1 找不到 3.8-flash）。
-- AI 審查員目前與主模型相同（還沒確認有可用的小模型）。
+- AI 審查員維持主模型：它要挑錯不是改寫，實測 lite 判得較嚴、退件多。
+- 模型設定：`GEMINI_MODEL`、`GEMINI_LITE_MODEL`、`GEMINI_SELECTION_MODEL`、`GEMINI_JUDGE_MODEL`（`config/settings.py`）。
 - 主辦方提供 20 美元 Google Cloud 點數（限前 750 隊）。正式比賽**不使用**（使用者 2026-10-15 確認）。
 
 **AI 用在哪裡**
 
-| 位置 | 頻率 | 做什麼 |
-|---|---|---|
-| Layer3 Stage1／Stage2／白話改寫 | 每週 | 總經旗標與法說會判斷、跨股排序、白話總結 |
-| Strategist | 每天 | 買賣訊號判斷與理由（硬停損除外） |
-| Meta Agent | 每天 | 報告書敘述 |
-| 推論寫手＋審查員 | 每天、每檔 | D-Plan 推論的邏輯與反方訊號 |
-| 大盤研判寫手＋審查員 | 每天 | D-Plan 大盤研判說明 |
+| 位置 | 頻率 | 做什麼 | 模型 |
+|---|---|---|---|
+| Layer3 Stage1／Stage2 | 每週 | 總經旗標與法說會判斷、跨股排序 | `4-argon` |
+| Layer3 白話改寫 | 每週 | 白話總結 | `3.5-flash-lite` |
+| Strategist | 每天 | 買賣訊號判斷與理由（硬停損除外） | `3.8-flash` |
+| Meta Agent | 每天 | 報告書敘述 | `3.5-flash-lite` |
+| 推論寫手＋審查員 | 每天、每檔 | D-Plan 推論的邏輯與反方訊號 | `3.8-flash` |
+| 大盤研判寫手＋審查員 | 每天 | D-Plan 大盤研判說明 | `3.8-flash` |
+
+**成本**（2026-10-22 用實際 prompt 估，Vertex `global` 標準價）：每天約 $0.17；每週選股約 $0.94。`4-argon` 優惠價到 11/30，12/1 起漲一倍（每週約 $1.85）；`3.8-flash` 2027/1/1 起也漲一倍。
 
 所有數字與最終決定由程式算出；AI 不可用、格式錯誤或沒過檢查時一律退回模板文字。
 

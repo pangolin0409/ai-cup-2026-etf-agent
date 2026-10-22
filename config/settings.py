@@ -20,8 +20,13 @@ load_dotenv(PROJECT_ROOT / ".env")
 # ---------------------------------------------------------------------------
 GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY", "")
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.6-flash")
-# D-Plan 推論的 LLM 審查員（utils/dplan/inference_narrator.py）：只回 YES／NO，用便宜快速的模型就夠；
-# 還沒確認有可用的小模型前先跟主模型相同
+# 依任務分級（使用者 2026-10-22 決定；價格與實測見 docs/context/tech_stack_and_data.md §2）：
+# - 只是改寫句子（Layer3 白話改寫、Meta 報告書敘述）→ 便宜的 lite
+# - 選股判斷（Layer3 Stage1／Stage2）→ 較新的旗艦；一週只跑一次，成本小、選錯股代價大
+# - 其餘（Strategist、D-Plan 寫手與審查員）→ 主模型
+GEMINI_LITE_MODEL = os.getenv("GEMINI_LITE_MODEL", "gemini-3.5-flash-lite")
+GEMINI_SELECTION_MODEL = os.getenv("GEMINI_SELECTION_MODEL", "gemini-4-argon")
+# D-Plan 審查員要挑出文字跟事實不符的地方，不是改寫；實測 lite 判得比主模型嚴、退件多，維持主模型
 GEMINI_JUDGE_MODEL = os.getenv("GEMINI_JUDGE_MODEL", GEMINI_MODEL)
 
 # Vertex AI 認證（優先於上面的 GOOGLE_API_KEY，見 utils/llm/gemini_client.py

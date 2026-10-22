@@ -275,7 +275,7 @@ class MetaAgent(BaseAgent):
     name = "meta_agent"
 
     def __init__(self, gemini_client: GeminiClient | None = None) -> None:
-        self.gemini_client = gemini_client or GeminiClient()
+        self.gemini_client = gemini_client or GeminiClient(model=settings.GEMINI_LITE_MODEL)  # 只把算好的事實寫成段落
 
     def run(self, state: PipelineState) -> dict:
         risk_assessment = state["risk_assessment"]

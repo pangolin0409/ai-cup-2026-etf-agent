@@ -89,7 +89,7 @@ def rewrite_plain_summary(stage1_row: dict, client: GeminiClient | None = None) 
 
     if not needs_plain_summary(stage1_row):
         return None, "no_material"
-    client = client or GeminiClient()
+    client = client or GeminiClient(model=settings.GEMINI_LITE_MODEL)
     result, source = client.call_with_guardrail(
         build_prompt(stage1_row),
         schema_validator=lambda output: validate_plain_summary(output, stage1_row),
@@ -130,7 +130,7 @@ def build_plain_summaries(
 ) -> dict[str, dict]:
     """對有資料的股票逐檔改寫，回傳 {代號: 白話總結＋引用需要的原始資料}。改寫失敗的股票不收錄。"""
 
-    client = client or GeminiClient()
+    client = client or GeminiClient(model=settings.GEMINI_LITE_MODEL)  # 只改寫句子，不做判斷
     summaries: dict[str, dict] = {}
     for row in stage1_rows:
         rewritten, source = rewrite_plain_summary(row, client)
