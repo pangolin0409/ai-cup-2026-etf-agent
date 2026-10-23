@@ -117,6 +117,51 @@ def apply_no_trade_band(
     return adjusted, held_codes
 
 
+def _projected_cash(target_shares_by_code: dict[str, int], snapshot: PortfolioSnapshot, current_cash: float) -> float:
+    """用前日收盤價估交易後現金（含交易成本）：寫 D-Plan 當下只知道這個價格，跟官方估現金比同基準。"""
+
+    cash = current_cash
+    for code, target_shares in target_shares_by_code.items():
+        shares_to_trade = target_shares - snapshot.shares_of(code)
+        price = snapshot.market_data.get(code, {}).get("order_sizing_close") or 0.0
+        trade_action = BUY if shares_to_trade > 0 else SELL
+        cash -= shares_to_trade * price + calculate_transaction_fee(trade_action, abs(shares_to_trade) * price)
+    return cash
+
+
+def release_band_for_cash_bounds(
+    band_targets: dict[str, int], solver_targets: dict[str, int], band_held_codes: list[str],
+    snapshot: PortfolioSnapshot, current_cash: float,
+) -> tuple[dict[str, int], list[str]]:
+    """容忍區間擋單後，現金超出 [CASH_SAFETY_TARGET_MIN, CASH_RELAX_TRIGGER_RATIO] 就把被擋的單放回來（#36 P3）。
+
+    容忍區間在求解之後才套，求解器看不到：多檔小額加碼一起被擋，現金會外漏到官方 25% 以上；
+    多檔小額減碼一起被擋，現金會掉到安全水位以下。現金太多只放回加碼、太少只放回減碼，
+    金額大的先放，回到範圍內就停。
+    """
+
+    account_value = snapshot.account_value
+    if account_value <= 0:
+        return band_targets, band_held_codes
+    lower = settings.CASH_SAFETY_TARGET_MIN * account_value
+    upper = settings.CASH_RELAX_TRIGGER_RATIO * account_value
+    adjusted, still_held = dict(band_targets), list(band_held_codes)
+
+    def gap(code: str) -> float:
+        price = snapshot.market_data.get(code, {}).get("order_sizing_close") or 0.0
+        return (solver_targets[code] - snapshot.shares_of(code)) * price  # 正＝被擋的加碼
+
+    for code in sorted(band_held_codes, key=lambda code: -abs(gap(code))):
+        cash = _projected_cash(adjusted, snapshot, current_cash)
+        too_much_cash, too_little_cash = cash > upper, cash < lower
+        if not (too_much_cash or too_little_cash):
+            break
+        if (too_much_cash and gap(code) > 0) or (too_little_cash and gap(code) < 0):
+            adjusted[code] = solver_targets[code]
+            still_held.remove(code)
+    return adjusted, still_held
+
+
 def cap_daily_changes(
     target_shares_by_code: dict[str, int], snapshot: PortfolioSnapshot
 ) -> tuple[dict[str, int], list[str]]:
@@ -218,7 +263,8 @@ def build_allocation_plan(
 ) -> tuple[dict, dict]:
     """把最終配置百分比換算成股數與交易方向，回傳 (allocation_plan, summary)。
 
-    股數換算完先套容忍區間（apply_no_trade_band），再套每日調整上限
+    股數換算完先套容忍區間（apply_no_trade_band），現金超出範圍再放回部分被擋的單
+    （release_band_for_cash_bounds），再套每日調整上限
     （cap_daily_changes）。被維持原股數的股票，final_allocation 改記實際持股權重
     （前日收盤價計），合規檢查與 D-Plan 看到的才是真的持股，不是沒執行的目標。
 
@@ -229,7 +275,11 @@ def build_allocation_plan(
     """
 
     target_shares_by_code = allocate_shares_with_shared_pool(final_allocation, snapshot.market_data, snapshot.account_value)
-    target_shares_by_code, band_held_codes = apply_no_trade_band(target_shares_by_code, snapshot)
+    solver_targets = target_shares_by_code
+    target_shares_by_code, band_held_codes = apply_no_trade_band(solver_targets, snapshot)
+    target_shares_by_code, band_held_codes = release_band_for_cash_bounds(
+        target_shares_by_code, solver_targets, band_held_codes, snapshot, current_cash
+    )
     target_shares_by_code, deferred_codes = cap_daily_changes(target_shares_by_code, snapshot)
     policy_notes = {code: NO_TRADE_BAND_NOTE.format(band=settings.NO_TRADE_BAND_PCT) for code in band_held_codes}
     policy_notes.update({code: DEFERRED_CHANGE_NOTE.format(limit=settings.DPLAN_MAX_DAILY_CHANGES) for code in deferred_codes})

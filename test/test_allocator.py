@@ -10,6 +10,9 @@ from conftest import make_indicators, with_trade_limits
 from config import settings
 from agents.allocator import AllocatorAgent
 from agents.allocator.orders import (
+    _projected_cash,
+    apply_no_trade_band,
+    release_band_for_cash_bounds,
     allocate_shares_with_shared_pool,
     build_allocation_plan,
     calculate_target_shares,
@@ -465,13 +468,46 @@ def test_build_allocation_plan_records_actual_weight_and_reason_for_held_stock()
     market_data = {"A": make_indicators(close=100, ma20=100, ma60=100, k=50, d=50, average_price=100, order_sizing_close=100)}
     holdings = {"A": {"shares": 50_000, "avg_cost": 90.0, "holding_days": 3}}
 
-    allocation_plan, summary = build_allocation_plan({"A": 0.054}, PortfolioSnapshot({}, holdings, market_data, 100_000_000.0), 95_000_000.0, {"A": {"reason": "原本理由"}})
+    allocation_plan, summary = build_allocation_plan({"A": 0.054}, PortfolioSnapshot({}, holdings, market_data, 100_000_000.0), 12_000_000.0, {"A": {"reason": "原本理由"}})  # 現金在範圍內，才不會被 #36 P3 放回
 
     item = allocation_plan["A"]
     assert item["shares_to_trade"] == 0
     assert item["final_allocation"] == 0.05  # 5 萬股×100 元÷1 億，不是沒執行的 5.4%
     assert "容忍區間" in item["reasoning"]
     assert summary["no_trade_band_codes"] == ["A"]
+
+
+
+# ALO-29: ★ #36 P3：多檔小額加碼都被容忍區間擋下、現金超過讓步線 → 放回加碼，現金回到 22.5% 以下
+def test_alo29_band_releases_buys_when_cash_too_high():
+    account_value = 1_000_000_000.0
+    codes = [f"S{i:02d}" for i in range(21)]
+    holdings = {code: {"shares": 35_000} for code in codes}  # 21 檔 × 3.5% = 73.5%，現金 26.5%
+    solver_targets = {code: 41_000 for code in codes}  # 每檔只加 +0.6pp＝600 萬 < 1% 容忍區間
+    snapshot = PortfolioSnapshot({}, holdings, _band_market_data({code: 1_000.0 for code in codes}), account_value)
+    band_targets, held = apply_no_trade_band(solver_targets, snapshot)
+    assert len(held) == 21  # 改前：全部被擋，現金停在 26.5%
+
+    adjusted, still_held = release_band_for_cash_bounds(band_targets, solver_targets, held, snapshot, 0.265 * account_value)
+
+    cash_ratio = _projected_cash(adjusted, snapshot, 0.265 * account_value) / account_value
+    assert cash_ratio <= settings.CASH_RELAX_TRIGGER_RATIO
+    assert 0 < len(still_held) < 21  # 回到範圍內就停，其餘照樣省手續費
+
+
+# ALO-30: ★ 現金太少時只放回減碼，不會把被擋的加碼也放回來
+def test_alo30_band_releases_only_trims_when_cash_too_low():
+    account_value = 100_000_000.0
+    holdings = {"T1": {"shares": 9_000}, "T2": {"shares": 9_000}, "B": {"shares": 5_000}}
+    solver_targets = {"T1": 8_200, "T2": 8_200, "B": 5_500}  # 每檔差 50～80 萬，都 < 100 萬
+    snapshot = PortfolioSnapshot({}, holdings, _band_market_data({"T1": 1_000.0, "T2": 1_000.0, "B": 1_000.0}), account_value)
+    band_targets, held = apply_no_trade_band(solver_targets, snapshot)
+    current_cash = 0.05 * account_value  # 低於安全水位下限
+
+    adjusted, still_held = release_band_for_cash_bounds(band_targets, solver_targets, held, snapshot, current_cash)
+
+    assert adjusted["T1"] == 8_200 and adjusted["T2"] == 8_200
+    assert adjusted["B"] == 5_000 and still_held == ["B"]
 
 
 # --- 2026-10-14：AllocationTrace 記錄每一步調整的原因（D-Plan 推論據此說明交易原因） ---
