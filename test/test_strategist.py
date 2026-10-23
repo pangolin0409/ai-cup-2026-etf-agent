@@ -15,6 +15,7 @@ from agents.strategist import (
     _sell_amount_from_execution,
     StrategistAgent,
     ensure_sell_has_candidate,
+    ensure_no_buy_with_sell_candidate,
     _available_sell_types,
     OVERBOUGHT,
     TREND_REVERSE,
@@ -689,3 +690,85 @@ def test_str46_llm_sell_without_candidate_stays_hold_when_buy_active():
     )
 
     assert result["signal_analysis"]["2330"]["action"] == HOLD
+
+
+class _LlmSaysBuyClient:
+    """假 LLM：每檔都回 BUY，模擬 LLM 無視賣出候選要加碼（探針 S1、S7）。"""
+
+    def call_with_guardrail(self, prompt, schema_validator, fallback_fn):
+        result = fallback_fn()
+        for code in result["signal_analysis"]:
+            result["signal_analysis"][code] = {"action": BUY, "confidence": 0.9, "reasoning": "動能強，加碼"}
+        return result, "llm"
+
+
+def _overbought_with_buy_active() -> tuple[dict, dict]:
+    bullish_inside_band = {**BULLISH_DAY, "bb_pct_b": 0.95}
+    indicators = {
+        **make_indicators(close=100, ma20=110, ma60=100, k=60, d=50, bb_pct_b=0.95),
+        "indicator_history": [bullish_inside_band, bullish_inside_band],
+    }
+    return indicators, {**_held(POSITION_TAG_FULL), "breakout_seen": True}
+
+
+def _dead_cross_with_buy_active() -> tuple[dict, dict]:
+    # 前兩天三項全成立、今天才 MA 死叉：確認規則要連 2 天不成立才轉 HOLD，所以 BUY 仍確認中
+    indicators = {
+        **make_indicators(close=100, ma20=95, ma60=100, k=60, d=50),
+        "indicator_history": [BULLISH_DAY, BULLISH_DAY],
+    }
+    return indicators, _held(POSITION_TAG_FULL)
+
+
+# STR-47: 有超買候選（且買進確認成立）、LLM 給 BUY → HOLD，記進 errors
+def test_str47_llm_buy_with_overbought_candidate_becomes_hold():
+    indicators, holding = _overbought_with_buy_active()
+    features = build_stock_features("2882", indicators, holding, is_large_decline_day=False)
+    assert features["buy_signal_active"] and _available_sell_types(features) == [OVERBOUGHT]
+
+    result = StrategistAgent(gemini_client=_LlmSaysBuyClient()).run(_single_holding_state("2882", indicators, holding))
+
+    assert result["signal_analysis"]["2882"]["action"] == HOLD
+    assert result["signal_analysis"]["2882"]["position_tag"] == POSITION_TAG_FULL  # 沒賣，標籤不變
+    assert any("2882" in error and "BUY" in error for error in result["errors"])
+
+
+# STR-48: 有死叉候選（且買進確認成立）、LLM 給 BUY → HOLD
+def test_str48_llm_buy_with_trend_reverse_candidate_becomes_hold():
+    indicators, holding = _dead_cross_with_buy_active()
+    features = build_stock_features("2330", indicators, holding, is_large_decline_day=False)
+    assert features["buy_signal_active"] and _available_sell_types(features) == [TREND_REVERSE]
+
+    result = StrategistAgent(gemini_client=_LlmSaysBuyClient()).run(_single_holding_state("2330", indicators, holding))
+
+    assert result["signal_analysis"]["2330"]["action"] == HOLD
+
+
+# STR-49: 買進確認成立＋有賣出候選，LLM 給 BUY 或 HOLD 最後都不是 BUY；沒候選時 BUY 照放行
+def test_str49_buy_confirmed_with_sell_candidate_never_ends_as_buy():
+    for indicators, holding in (_overbought_with_buy_active(), _dead_cross_with_buy_active()):
+        for client in (_LlmSaysBuyClient(), _LlmSaysHoldClient()):
+            signal = StrategistAgent(gemini_client=client).run(_single_holding_state("X", indicators, holding))
+            assert signal["signal_analysis"]["X"]["action"] != BUY
+
+    no_candidate = {"overbought_sell_candidate": None, "trend_reverse_sell_candidate": None}
+    buy = {"action": BUY, "reasoning": "加碼"}
+    assert ensure_no_buy_with_sell_candidate(buy, no_candidate) == (buy, None)
+
+
+# STR-50: Half_Hold 持股有死叉候選，LLM 的 BUY 自帶 Full／breakout_seen=False → HOLD，標籤與旗標照持股、不被 BUY 重置
+def test_str50_corrected_buy_does_not_reset_position_tag():
+    indicators = make_indicators(close=100, ma20=95, ma60=100, k=40, d=50)  # MA、KD 都死叉 → 全賣候選
+    holding = {**_held(POSITION_TAG_HALF_HOLD), "breakout_seen": True}
+    assert _available_sell_types(build_stock_features("2330", indicators, holding, False)) == [TREND_REVERSE]
+    llm_buy = {"action": BUY, "confidence": 0.9, "reasoning": "加碼", "position_tag": POSITION_TAG_FULL,
+               "breakout_seen": False}
+
+    result = StrategistAgent(gemini_client=_LlmAddsExtraCodesClient({"2330": llm_buy})).run(
+        _single_holding_state("2330", indicators, holding)
+    )
+    signal = result["signal_analysis"]["2330"]
+
+    assert signal["action"] == HOLD
+    assert signal["position_tag"] == POSITION_TAG_HALF_HOLD
+    assert signal["breakout_seen"] is True

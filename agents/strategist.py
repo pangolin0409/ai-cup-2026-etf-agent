@@ -542,6 +542,25 @@ def ensure_sell_has_candidate(signal: dict, features: dict) -> tuple[dict, str |
     return {**signal, "sell_type": available[0]}, note
 
 
+def ensure_no_buy_with_sell_candidate(signal: dict, features: dict) -> tuple[dict, str | None]:
+    """有超買或死叉賣出候選時不加碼：BUY 改成 HOLD；回傳 (校正後訊號, 校正說明或 None)。
+
+    買進確認成立＋有賣出候選會同時發生：超買候選跟 BUY 共用 %B ≤ 1 那條線（#25）。
+    規則版遇到候選一律先賣，不會給 BUY；LLM 可以決定先不賣（#30 保留 HOLD），
+    但不能反過來加碼，否則同一天的賣出理由被忽略、部位還變大。
+    倉位標籤與 breakout_seen 拿掉，交給 _ensure_position_tag／_ensure_breakout_seen 依 HOLD 重填，
+    避免沿用 BUY 才有的「新進場重置」。
+    """
+
+    available = _available_sell_types(features)
+    if signal.get("action") != BUY or not available:
+        return signal, None
+    corrected = {k: v for k, v in signal.items() if k not in ("position_tag", "breakout_seen")}
+    corrected["action"] = HOLD
+    corrected["reasoning"] = f"{signal.get('reasoning', '')}（今天有 {'、'.join(available)} 賣出候選，系統校正為 HOLD、不加碼）"
+    return corrected, f"LLM 給 BUY 但有 {'、'.join(available)} 賣出候選，改成 HOLD"
+
+
 def build_strategist_prompt(stock_features: dict, market_condition: dict) -> str:
     base_prompt = load_prompt_text(str(STRATEGIST_PROMPT_PATH))
     context = {"stocks": _strip_indicator_history(stock_features), "market_condition": market_condition}
@@ -673,13 +692,19 @@ class StrategistAgent(BaseAgent):
             llm_or_fallback_signals = {}
             decision_sources["strategist"] = "no_stocks_to_decide"
 
+        def _apply_guard(guard, code: str, signal: dict, features: dict) -> dict:
+            signal, correction = guard(signal, features)
+            if correction:
+                errors.append(f"strategist：{code} {correction}")
+            return signal
+
         def _finalize_signal(code: str, signal: dict) -> dict:
             features = stock_features.get(code, {})
+            # 有候選的 BUY 要在確認校正之前攔：確認校正把 BUY 改 HOLD 時會沿用 BUY 帶來的倉位標籤
+            signal = _apply_guard(ensure_no_buy_with_sell_candidate, code, signal, features)
             signal = _ensure_buy_hold_follows_confirmation(signal, features)
-            # 放在 BUY／HOLD 校正之後：沒候選的 SELL 只退到 HOLD，不會被翻成 BUY
-            signal, sell_correction = ensure_sell_has_candidate(signal, features)
-            if sell_correction:
-                errors.append(f"strategist：{code} {sell_correction}")
+            # 沒候選的 SELL 要在確認校正之後攔：只退到 HOLD，不會被確認規則翻成 BUY
+            signal = _apply_guard(ensure_sell_has_candidate, code, signal, features)
             signal = _ensure_confirmed_buy_confidence(signal, features)
             signal = _ensure_position_tag(signal, features)
             signal = _ensure_breakout_seen(signal, features)
