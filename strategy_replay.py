@@ -30,9 +30,18 @@ import tempfile
 from pathlib import Path
 
 DATA_ROOT = Path(__file__).resolve().parent
-PRACTICE_LOGS_DIR = DATA_ROOT / "logs" / "test"
-PRACTICE_PORTFOLIO_HISTORY_DIR = DATA_ROOT / "data" / "test" / "portfolio_history"
-PRACTICE_MEMORY_HISTORY_DIR = DATA_ROOT / "data" / "test" / "memory_history"  # 記憶庫每日落定版本（ADR-0012）
+DEFAULT_DATA_SET = "test"  # 練習期重置後，舊一輪資料封存成 test_archive_MMDD，用 --data-set 指定
+
+
+def practice_dirs(data_set: str) -> dict[str, Path]:
+    """一輪練習期的日誌、持股快照、記憶庫（ADR-0012 每日落定版本）資料夾。"""
+
+    return {
+        "logs": DATA_ROOT / "logs" / data_set,
+        "portfolio_history": DATA_ROOT / "data" / data_set / "portfolio_history",
+        "memory_history": DATA_ROOT / "data" / data_set / "memory_history",
+    }
+
 
 DAILY_LOG_PREFIX = "daily_log_"
 PORTFOLIO_SNAPSHOT_PREFIX = "portfolio_"
@@ -645,17 +654,31 @@ def _apply_setting_overrides(settings, overrides: list[str]) -> dict[str, str]:
     return applied
 
 
+def disable_risk_off(daily_inputs: dict[str, dict]) -> None:
+    """把每天的半導體防禦改成沒開，量「防禦整組不存在」的效果（#35）。
+
+    回放的防禦狀態照抄日誌、不重算觸發，改 SOX 門檻關不掉，只能在這裡蓋掉。
+    """
+
+    for day_input in daily_inputs.values():
+        day_input["semiconductor_risk_off_active"] = False
+
+
 def run_replay(
-    code_root: Path, requested_days: int | None, setting_overrides: list[str] | None = None, start_empty: bool = False
+    code_root: Path, requested_days: int | None, setting_overrides: list[str] | None = None, start_empty: bool = False,
+    data_set: str = DEFAULT_DATA_SET, risk_off_disabled: bool = False,
 ) -> dict:
     project = _import_project(code_root)
     applied_overrides = _apply_setting_overrides(project["settings"], setting_overrides or [])
     sandbox_dir = Path(tempfile.mkdtemp(prefix="strategy_replay_"))
     _redirect_settings_paths(project["settings"], code_root, DATA_ROOT, sandbox_dir)
 
-    daily_inputs = load_daily_inputs(PRACTICE_LOGS_DIR)
+    dirs = practice_dirs(data_set)
+    daily_inputs = load_daily_inputs(dirs["logs"])
+    if risk_off_disabled:
+        disable_risk_off(daily_inputs)
     attach_indicator_history(daily_inputs)
-    snapshots = load_portfolio_snapshots(PRACTICE_PORTFOLIO_HISTORY_DIR)
+    snapshots = load_portfolio_snapshots(dirs["portfolio_history"])
     log_dates = list(daily_inputs)
     replay_days, warning = choose_replay_days(list_replayable_days(log_dates, list(snapshots)), requested_days)
     if not replay_days:
@@ -664,7 +687,7 @@ def run_replay(
     start_date = log_dates[log_dates.index(replay_days[0]) - 1]
     start_snapshot = snapshots[start_date]
     portfolio = build_empty_start_portfolio(start_snapshot) if start_empty else build_start_portfolio(
-        start_snapshot, load_memory_snapshot(PRACTICE_MEMORY_HISTORY_DIR, start_date), project["settings"].COMPETITION_START
+        start_snapshot, load_memory_snapshot(dirs["memory_history"], start_date), project["settings"].COMPETITION_START
     )
 
     loader = project["MarketDataLoader"]()
@@ -687,6 +710,8 @@ def run_replay(
     return {
         "code_root": str(code_root),
         "setting_overrides": applied_overrides,
+        "data_set": data_set,
+        "risk_off_disabled": risk_off_disabled,
         "warning": warning,
         "start": {"date": start_date, "account_value": start_snapshot["account_value"], "empty": start_empty},
         "daily": daily_records,
@@ -711,6 +736,13 @@ def parse_args() -> argparse.Namespace:
     )
     run_parser.add_argument(
         "--start-empty", action="store_true", help="空手起跑（驗不變量用，例：ADR-0013 L5）；比較改前改後不要用"
+    )
+
+    run_parser.add_argument(
+        "--data-set", default=DEFAULT_DATA_SET, help="哪一輪練習期資料，例如 test_archive_1020（讀 logs/ 與 data/ 底下同名資料夾）"
+    )
+    run_parser.add_argument(
+        "--risk-off-disabled", action="store_true", help="每天都當作半導體防禦沒開（日誌記的開關會被蓋掉）"
     )
 
     compare_parser = subparsers.add_parser("compare", help="比對兩次回放，印出改前改後表格")
@@ -738,7 +770,10 @@ def main() -> int:
     _ensure_fixed_hash_seed()
     args = parse_args()
     if args.command == "run":
-        result = run_replay(Path(args.code_root).resolve(), args.days, args.setting, args.start_empty)
+        result = run_replay(
+            Path(args.code_root).resolve(), args.days, args.setting, args.start_empty,
+            args.data_set, args.risk_off_disabled,
+        )
         Path(args.output).write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
         if result["warning"]:
             print(f"⚠️ {result['warning']}")
@@ -757,7 +792,8 @@ def main() -> int:
     after = json.loads(Path(args.after).read_text(encoding="utf-8"))
     replay_days = [record["date"] for record in before["daily"]]
     actual_records = actual_daily_trades(
-        replay_days, before["start"]["date"], load_portfolio_snapshots(PRACTICE_PORTFOLIO_HISTORY_DIR)
+        replay_days, before["start"]["date"],
+        load_portfolio_snapshots(practice_dirs(before.get("data_set", DEFAULT_DATA_SET))["portfolio_history"]),
     )
     print(render_report(before, after, compute_agreement_rate(before["daily"], actual_records)))
     return 0

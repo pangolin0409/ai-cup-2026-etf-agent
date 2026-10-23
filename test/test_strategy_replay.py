@@ -337,3 +337,24 @@ def test_rule_only_client_accepts_model_argument():
 
     client = replay.RuleOnlyGeminiClient(model="any-model")
     assert client.call_with_guardrail("prompt", None, lambda: {"ok": True}) == ({"ok": True}, "fallback_no_llm")
+
+
+def test_disable_risk_off_turns_every_day_off():
+    """RPL-29：--risk-off-disabled 把日誌記的防禦開關每天都蓋成沒開，其他輸入不動（#35）。"""
+
+    daily_inputs = {
+        "d1": {"semiconductor_risk_off_active": True, "market_data": {"2330": {"close": 1.0}}},
+        "d2": {"semiconductor_risk_off_active": False, "market_data": {}},
+    }
+    replay.disable_risk_off(daily_inputs)
+    assert [d["semiconductor_risk_off_active"] for d in daily_inputs.values()] == [False, False]
+    assert daily_inputs["d1"]["market_data"] == {"2330": {"close": 1.0}}
+
+
+def test_practice_dirs_follow_data_set_name():
+    """RPL-30：--data-set 指定封存的那一輪，日誌、持股快照、記憶庫都讀同名資料夾（#35）。"""
+
+    dirs = replay.practice_dirs("test_archive_1020")
+    assert dirs["logs"] == replay.DATA_ROOT / "logs" / "test_archive_1020"
+    assert dirs["portfolio_history"] == replay.DATA_ROOT / "data" / "test_archive_1020" / "portfolio_history"
+    assert dirs["memory_history"] == replay.DATA_ROOT / "data" / "test_archive_1020" / "memory_history"
