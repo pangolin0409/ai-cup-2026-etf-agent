@@ -14,6 +14,10 @@ from agents.strategist import (
     _ensure_breakout_seen,
     _sell_amount_from_execution,
     StrategistAgent,
+    ensure_sell_has_candidate,
+    _available_sell_types,
+    OVERBOUGHT,
+    TREND_REVERSE,
     SELL,
     BUY,
     HOLD,
@@ -601,3 +605,87 @@ def test_str42_merge_signals_forced_decision_wins():
     assert merged["2303"]["action"] == SELL
     assert merged["2303"]["sell_type"] == "HARD_STOP_LOSS"
     assert merged["2881"]["action"] == HOLD
+
+
+class _LlmSaysSellClient:
+    """假 LLM：每檔都回 SELL，可指定 sell_type（None＝不填），模擬 LLM 自己決定賣。"""
+
+    def __init__(self, sell_type: str | None) -> None:
+        self.sell_type = sell_type
+
+    def call_with_guardrail(self, prompt, schema_validator, fallback_fn):
+        result = fallback_fn()
+        for code in result["signal_analysis"]:
+            signal = {"action": SELL, "confidence": 0.8, "execution": "SELL_100_PERCENT", "reasoning": "想賣"}
+            if self.sell_type:
+                signal["sell_type"] = self.sell_type
+            result["signal_analysis"][code] = signal
+        return result, "llm"
+
+
+def _single_holding_state(code: str, indicators: dict, holding: dict) -> dict:
+    return {
+        "market_data": {code: indicators},
+        "current_holdings": {code: holding},
+        "market_condition": {"is_large_decline": False, "index_change_pct": 0.0},
+        "selected_stocks": [code],
+        "decision_sources": {},
+    }
+
+
+# STR-43: 沒有超買／死叉候選，LLM 給 SELL → 校正成 HOLD、不帶賣出比例，並記進 errors
+def test_str43_llm_sell_without_candidate_becomes_hold():
+    indicators = make_indicators(close=100, ma20=100, ma60=100, k=50, d=50)
+    state = _single_holding_state("2881", indicators, _held(POSITION_TAG_FULL))
+    assert not _available_sell_types(build_stock_features("2881", indicators, _held(POSITION_TAG_FULL), False))
+
+    result = StrategistAgent(gemini_client=_LlmSaysSellClient(OVERBOUGHT)).run(state)
+    signal = result["signal_analysis"]["2881"]
+
+    assert signal["action"] == HOLD
+    assert "position_action" not in signal and "sell_type" not in signal
+    assert any("2881" in error and "HOLD" in error for error in result["errors"])
+
+
+# STR-44: 有超買候選、LLM 的 SELL 沒填 sell_type → 補成 OVERBOUGHT、標 Half_Hold，不留 Full
+def test_str44_llm_sell_without_sell_type_is_not_tagged_full():
+    bullish_inside_band = {**BULLISH_DAY, "bb_pct_b": 0.95}
+    indicators = {
+        **make_indicators(close=100, ma20=110, ma60=100, k=60, d=50, bb_pct_b=0.95),
+        "indicator_history": [bullish_inside_band, bullish_inside_band],
+    }
+    holding = {**_held(POSITION_TAG_FULL), "breakout_seen": True}
+    assert _available_sell_types(build_stock_features("2882", indicators, holding, False)) == [OVERBOUGHT]
+
+    result = StrategistAgent(gemini_client=_LlmSaysSellClient(None)).run(
+        _single_holding_state("2882", indicators, holding)
+    )
+    signal = result["signal_analysis"]["2882"]
+
+    assert signal["action"] == SELL
+    assert signal["sell_type"] == OVERBOUGHT
+    assert signal["position_tag"] == POSITION_TAG_HALF_HOLD
+    assert any("2882" in error for error in result["errors"])
+
+
+# STR-45: 有候選且 sell_type 對得上 → 原樣保留，不記錄；硬停損（沒有 features）不動
+def test_str45_valid_llm_sell_and_forced_sell_untouched():
+    features = {"overbought_sell_candidate": None, "trend_reverse_sell_candidate": {"execution": "SELL_50_PERCENT"}}
+    llm_sell = {"action": SELL, "sell_type": TREND_REVERSE, "reasoning": "死叉"}
+    assert ensure_sell_has_candidate(llm_sell, features) == (llm_sell, None)
+
+    forced = {"action": SELL, "sell_type": "HARD_STOP_LOSS", "reasoning": "停損"}
+    assert ensure_sell_has_candidate(forced, {}) == (forced, None)
+
+
+# STR-46: 持股 BUY 已確認、沒有賣出候選，LLM 給 SELL → 退到 HOLD，不能被 BUY 確認規則翻成加碼
+def test_str46_llm_sell_without_candidate_stays_hold_when_buy_active():
+    holding = _held(POSITION_TAG_FULL)
+    features = build_stock_features("2330", BUY_READY, holding, is_large_decline_day=False)
+    assert features["buy_signal_active"] and not _available_sell_types(features)  # 情境成立
+
+    result = StrategistAgent(gemini_client=_LlmSaysSellClient(None)).run(
+        _single_holding_state("2330", BUY_READY, holding)
+    )
+
+    assert result["signal_analysis"]["2330"]["action"] == HOLD

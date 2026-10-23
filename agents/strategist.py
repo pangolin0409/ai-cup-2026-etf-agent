@@ -512,6 +512,36 @@ def _ensure_buy_hold_follows_confirmation(signal: dict, features: dict) -> dict:
     return corrected
 
 
+def _available_sell_types(features: dict) -> list[str]:
+    """今天程式算出的技術性賣出候選，順序比照規則版：超買優先、再來死叉。"""
+
+    candidates = ((OVERBOUGHT, "overbought_sell_candidate"), (TREND_REVERSE, "trend_reverse_sell_candidate"))
+    return [sell_type for sell_type, key in candidates if features.get(key)]
+
+
+def ensure_sell_has_candidate(signal: dict, features: dict) -> tuple[dict, str | None]:
+    """LLM 的 SELL 必須對應程式算出的賣出候選；回傳 (校正後訊號, 校正說明或 None)。
+
+    validator 只查格式，不知道候選。沒候選的 SELL（含大跌日、未滿最短持有天數）改成 HOLD。
+    sell_type 沒填或對不上候選時，補成候選的類型：_ensure_position_tag 只把超買／死叉標成
+    Half_Hold，沒類型的 SELL 會留著 Full，同一理由隔天還會再砍一次。
+    硬停損、缺行情 HOLD 沒有 features，不動。
+    """
+
+    if signal.get("action") != SELL or not features:
+        return signal, None
+    available = _available_sell_types(features)
+    if not available:
+        corrected = {k: v for k, v in signal.items() if k not in ("sell_type", "execution", "position_action")}
+        corrected["action"] = HOLD
+        corrected["reasoning"] = f"{signal.get('reasoning', '')}（今天沒有超買或死叉賣出候選，系統校正為 HOLD）"
+        return corrected, "LLM 給 SELL 但沒有賣出候選，改成 HOLD"
+    if signal.get("sell_type") in available:
+        return signal, None
+    note = f"LLM 的 SELL sell_type={signal.get('sell_type')!r} 對不上候選，補成 {available[0]}"
+    return {**signal, "sell_type": available[0]}, note
+
+
 def build_strategist_prompt(stock_features: dict, market_condition: dict) -> str:
     base_prompt = load_prompt_text(str(STRATEGIST_PROMPT_PATH))
     context = {"stocks": _strip_indicator_history(stock_features), "market_condition": market_condition}
@@ -646,6 +676,10 @@ class StrategistAgent(BaseAgent):
         def _finalize_signal(code: str, signal: dict) -> dict:
             features = stock_features.get(code, {})
             signal = _ensure_buy_hold_follows_confirmation(signal, features)
+            # 放在 BUY／HOLD 校正之後：沒候選的 SELL 只退到 HOLD，不會被翻成 BUY
+            signal, sell_correction = ensure_sell_has_candidate(signal, features)
+            if sell_correction:
+                errors.append(f"strategist：{code} {sell_correction}")
             signal = _ensure_confirmed_buy_confidence(signal, features)
             signal = _ensure_position_tag(signal, features)
             signal = _ensure_breakout_seen(signal, features)
