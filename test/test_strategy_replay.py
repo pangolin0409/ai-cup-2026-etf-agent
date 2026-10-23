@@ -330,3 +330,10 @@ def test_empty_start_portfolio_is_all_cash():
     portfolio = replay.build_empty_start_portfolio({"account_value": 1_000.0, "cash": 200.0, "holdings": {"A": {"shares": 1}}})
     assert portfolio["holdings"] == {} and portfolio["cash"] == portfolio["account_value"] == 1_000.0
     assert portfolio["overage_tracker"] == {} and portfolio["reentry_cooldown_tracker"] == {}
+
+
+def test_rule_only_client_accepts_model_argument():
+    """RPL-28：Agent 建 GeminiClient 會傳 model=（#15），替身要收得下，回放才不會一開始就掛掉。"""
+
+    client = replay.RuleOnlyGeminiClient(model="any-model")
+    assert client.call_with_guardrail("prompt", None, lambda: {"ok": True}) == ({"ok": True}, "fallback_no_llm")

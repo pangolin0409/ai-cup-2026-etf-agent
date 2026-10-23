@@ -398,6 +398,9 @@ def render_report(before: dict, after: dict, agreement_rate: float | None) -> st
 class RuleOnlyGeminiClient:
     """跟 test/conftest.py 的 StubGeminiClient 同款：永遠走規則版 fallback，不呼叫 Gemini。"""
 
+    def __init__(self, *args, **kwargs):
+        """Agent 依任務分級傳 model=（#15），替身照收不用。"""
+
     def call_with_guardrail(self, prompt, schema_validator, fallback_fn):
         return fallback_fn(), "fallback_no_llm"
 
