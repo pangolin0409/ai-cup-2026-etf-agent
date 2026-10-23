@@ -69,7 +69,7 @@ def test_risk06_tiny_average_holding_scores_half():
 
 # RISK-07: 現金不足安全水位會被扣分
 def test_risk07_cash_below_safety_floor_scores_one():
-    score, warnings = score_cash_adequacy(0.08)  # 低於 CASH_INSUFFICIENT_RATIO(10%)
+    score, warnings = score_cash_adequacy(settings.CASH_INSUFFICIENT_RATIO - 0.02)  # 低於安全水位下限
     assert score == 1.0
     assert warnings
 

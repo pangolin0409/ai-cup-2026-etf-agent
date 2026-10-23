@@ -262,8 +262,12 @@ SELECTOR_BENCH_SIZE = 10
 # 現金太貼近 25% 上限風險高（整股交易捨入誤差會讓實際現金比例偏高，見
 # compliance_checker.py 現金反饋抓中點的說明），現金放太多又會拖累方案A
 # 「報酬最大化」的目標，所以日常操作抓在這個範圍，不是合規要求。
-CASH_SAFETY_TARGET_MIN = 0.10
-CASH_SAFETY_TARGET_MAX = 0.15
+# 2026-10-23（#36）使用者選定：比賽只比終值，水位從 10–15% 下移到 7.5–12.5%（中點 10%＝投資率 90%）。
+# 9/22–10/20 回放（18 天，test_archive_1020，投資率／現金最低／淨值差）：
+# | 87.5%（原）| 7.8% | — | 90%（採用）| 6.2% | +272萬 | 92.5% | 5.0% | +368萬 | 95% | 2.3% | +325萬 |
+# 92.5% 以上 17/18 天低於 10%，95% 的現金會被成交價偏差吃光；緩衝 2.5pp、讓步線 22.5% 不變。
+CASH_SAFETY_TARGET_MIN = 0.075
+CASH_SAFETY_TARGET_MAX = 0.125
 CASH_SAFETY_TARGET_MID = (CASH_SAFETY_TARGET_MIN + CASH_SAFETY_TARGET_MAX) / 2
 CASH_SAFETY_BUFFER = CASH_SAFETY_TARGET_MID - CASH_SAFETY_TARGET_MIN  # 現金反饋的目標一律抓「門檻 + 這個緩衝」，不卡在門檻邊界上
 
