@@ -538,3 +538,66 @@ def test_str39_bench_stocks_get_signals():
     signals = StrategistAgent(gemini_client=StubGeminiClient()).run(state)["signal_analysis"]
 
     assert set(signals) == {"2881", "2882"}
+
+
+class _LlmAddsExtraCodesClient:
+    """假 LLM：先拿規則版結果，再多塞沒送審的代號（模擬 LLM 自作主張多回）。"""
+
+    def __init__(self, extra_signals: dict) -> None:
+        self.extra_signals = extra_signals
+
+    def call_with_guardrail(self, prompt, schema_validator, fallback_fn):
+        result = fallback_fn()
+        result["signal_analysis"].update(self.extra_signals)
+        return result, "llm"
+
+
+def _state_with_stop_loss_holding() -> dict:
+    return {
+        "market_data": {
+            "2303": make_indicators(close=90, ma20=110, ma60=100, k=40, d=50),  # 虧 10%，觸發硬停損
+            "2881": make_indicators(close=100, ma20=100, ma60=100, k=50, d=50),
+        },
+        "current_holdings": {"2303": _held(POSITION_TAG_FULL)},
+        "market_condition": {"is_large_decline": False, "index_change_pct": 0.0},
+        "selected_stocks": ["2881"],
+        "decision_sources": {},
+    }
+
+
+# STR-40: LLM 多回停損股代號、給 BUY → 結果仍是硬停損賣出，LLM 不能覆蓋
+def test_str40_llm_cannot_override_hard_stop_loss():
+    llm_buy = {"action": BUY, "confidence": 0.9, "reasoning": "反彈在即，加碼"}
+    agent = StrategistAgent(gemini_client=_LlmAddsExtraCodesClient({"2303": llm_buy}))
+
+    signal = agent.run(_state_with_stop_loss_holding())["signal_analysis"]["2303"]
+
+    assert signal["action"] == SELL
+    assert signal["sell_type"] == "HARD_STOP_LOSS"
+    assert signal["execution"] == "SELL_100_PERCENT"
+
+
+# STR-41: LLM 回傳不在送審名單的代號 → 丟棄，並記進 errors（main.py 轉成 RunEventLog 事件）
+def test_str41_unrequested_llm_codes_are_dropped_and_logged():
+    llm_buy = {"action": BUY, "confidence": 0.9, "reasoning": "看好"}
+    agent = StrategistAgent(gemini_client=_LlmAddsExtraCodesClient({"9999": llm_buy, "2303": llm_buy}))
+
+    result = agent.run(_state_with_stop_loss_holding())
+
+    assert set(result["signal_analysis"]) == {"2303", "2881"}
+    assert len(result["errors"]) == 1
+    assert "9999" in result["errors"][0] and "2303" in result["errors"][0]
+
+
+# STR-42: 同一代號 LLM 給 BUY、強制決定給硬停損 SELL → 合併後以停損為準
+def test_str42_merge_signals_forced_decision_wins():
+    from agents.strategist import merge_signals
+
+    llm_signals = {"2303": {"action": BUY, "reasoning": "反彈在即"}, "2881": {"action": HOLD, "reasoning": "觀望"}}
+    forced = {"2303": {"action": SELL, "sell_type": "HARD_STOP_LOSS", "execution": "SELL_100_PERCENT"}}
+
+    merged = merge_signals(llm_signals, forced)
+
+    assert merged["2303"]["action"] == SELL
+    assert merged["2303"]["sell_type"] == "HARD_STOP_LOSS"
+    assert merged["2881"]["action"] == HOLD

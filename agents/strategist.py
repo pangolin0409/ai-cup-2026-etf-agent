@@ -553,6 +553,23 @@ def half_hold_codes_blocked_from_adding(current_holdings: dict) -> set[str]:
     }
 
 
+def drop_unrequested_codes(signals: dict, requested_codes: set[str]) -> tuple[dict, list[str]]:
+    """只留送給 LLM 判斷的代號。validator 只檢查有沒有缺，不擋多回的；
+    多回的代號若是停損股或沒分析過的股票，會被當成正式訊號往下游送。"""
+
+    kept = {code: signal for code, signal in signals.items() if code in requested_codes}
+    return kept, sorted(set(signals) - requested_codes)
+
+
+def merge_signals(llm_or_fallback_signals: dict, forced_decisions: dict) -> dict:
+    """合併 LLM／規則版訊號與程式強制的決定（硬停損、缺行情 HOLD），強制決定放後面。
+
+    強制決定是系統規則，不經 LLM 判斷；同一代號兩邊都有時必須以它為準，
+    LLM 不能把停損改成 HOLD 或 BUY。"""
+
+    return {**llm_or_fallback_signals, **forced_decisions}
+
+
 class StrategistAgent(BaseAgent):
     name = "strategist"
 
@@ -602,6 +619,7 @@ class StrategistAgent(BaseAgent):
                 stock_features[code] = features
 
         decision_sources = dict(state.get("decision_sources", {}))
+        errors = list(state.get("errors", []))
 
         if stock_features:
             prompt = build_strategist_prompt(stock_features, market_condition)
@@ -616,7 +634,11 @@ class StrategistAgent(BaseAgent):
             )
             result, source = self.gemini_client.call_with_guardrail(prompt, schema_validator, fallback_fn)
             decision_sources["strategist"] = source
-            llm_or_fallback_signals = result["signal_analysis"]
+            llm_or_fallback_signals, unrequested_codes = drop_unrequested_codes(
+                result["signal_analysis"], set(stock_features)
+            )
+            if unrequested_codes:
+                errors.append(f"strategist：LLM 回傳未送審的代號 {unrequested_codes}，已丟棄")
         else:
             llm_or_fallback_signals = {}
             decision_sources["strategist"] = "no_stocks_to_decide"
@@ -631,7 +653,7 @@ class StrategistAgent(BaseAgent):
 
         signal_analysis = {
             code: _finalize_signal(code, signal)
-            for code, signal in {**forced_decisions, **llm_or_fallback_signals}.items()
+            for code, signal in merge_signals(llm_or_fallback_signals, forced_decisions).items()
         }
 
         market_summary = _build_market_summary(
@@ -647,6 +669,7 @@ class StrategistAgent(BaseAgent):
             "signal_analysis": signal_analysis,
             "market_summary": market_summary,
             "decision_sources": decision_sources,
+            "errors": errors,
             "reentry_cooldown_tracker": (
                 update_reentry_cooldown_tracker(reentry_cooldown_tracker, signal_analysis, today)
                 if today else reentry_cooldown_tracker
