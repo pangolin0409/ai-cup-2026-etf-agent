@@ -75,7 +75,7 @@ def paths_for(mode: str) -> ModePaths:
     return ModePaths(data_dir=data_dir, reports_dir=reports_dir)
 
 
-def _read_json(path: Path):
+def read_json(path: Path):
     if not path.exists():
         return None
     return json.loads(path.read_text(encoding="utf-8"))
@@ -99,7 +99,7 @@ def list_snapshot_dates(paths: ModePaths, mode: str) -> list[str]:
 
 
 def load_snapshot(paths: ModePaths, date: str) -> dict | None:
-    return _read_json(paths.history_dir / f"portfolio_{date}.json")
+    return read_json(paths.history_dir / f"portfolio_{date}.json")
 
 
 def load_nav_history(paths: ModePaths, mode: str) -> pd.DataFrame:
@@ -268,14 +268,14 @@ def load_dplan(paths: ModePaths, date: str) -> dict | None:
     """date 當天繳交的 D-Plan（reports/{作業日}/D-Plan_<team>_<date>.json，team_id 不限）。"""
 
     matches = find_dplan_files(paths.reports_dir, date)
-    return _read_json(matches[-1]) if matches else None
+    return read_json(matches[-1]) if matches else None
 
 
 def load_trackers(paths: ModePaths, mode: str) -> dict:
     """三個跨日追蹤器的原始紀錄。正式模式只算正賽開始日之後（跟主程式的計數一致）。"""
 
-    warning_log = _read_json(paths.data_dir / "warning_log.json") or []
-    memory = _read_json(paths.data_dir / "memory_store.json") or {}  # 跨天記憶庫（ADR-0012）
+    warning_log = read_json(paths.data_dir / "warning_log.json") or []
+    memory = read_json(paths.data_dir / "memory_store.json") or {}  # 跨天記憶庫（ADR-0012）
     streak = memory.get("portfolio", {}).get("active_share_streak") or {"consecutive_fail_days": 0, "last_date": None}
     overage = {
         code: {"over_since": entry["over_limit_since"]}
@@ -328,7 +328,7 @@ def next_action(paths: ModePaths, now: datetime, mode: str = MODE_OFFICIAL) -> s
     練習（測試帳戶）、正式的結算都是匯入主辦方資料包（約 19:00 產生）。
     """
 
-    portfolio = _read_json(paths.data_dir / "current_portfolio.json") or {}
+    portfolio = read_json(paths.data_dir / "current_portfolio.json") or {}
     settled_through = portfolio.get("date") or ""
     today = now.date().isoformat()
 

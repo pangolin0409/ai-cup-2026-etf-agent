@@ -37,3 +37,4 @@ stock_selection/output/
 
 # Claude Code agent 的暫時 worktree（#25）
 .claude/worktrees/
+.claude/scheduled_tasks.lock

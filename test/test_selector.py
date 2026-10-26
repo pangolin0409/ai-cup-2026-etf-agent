@@ -1,8 +1,8 @@
 """對應 docs/archive/test_cases/01_selector.txt 的測試案例（SEL-01 ~ SEL-09，通用工具函數部分）。
 
 SEL-10 ~ SEL-14（classify_signal_strength、select_stocks_by_rules，舊版
-MA/KD+歷史報酬選股策略）已隨該策略一起封存，見
-agents/_archive/test_selector_old_ma_kd_strategy.py。2026-09-24 之後新增的
+MA/KD+歷史報酬選股策略）已隨該策略一起刪除，原文：
+git show 4e96063:agents/_archive/test_selector_old_ma_kd_strategy.py。2026-09-24 之後新增的
 Selector 每日流程（Layer3輸出讀取、當日安全閥、候補遞補）測試，接在本檔
 SEL-09 後面，不佔用 SEL 編號（不屬於原始 01_selector.txt 規格書涵蓋範圍）。
 """

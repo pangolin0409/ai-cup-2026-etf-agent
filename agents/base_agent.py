@@ -18,14 +18,6 @@ from abc import ABC, abstractmethod
 from utils.runtime.state_manager import PipelineState
 
 
-class AgentExecutionError(Exception):
-    """Agent 執行失敗時拋出，攜帶 agent 名稱方便上層記錄。"""
-
-    def __init__(self, agent_name: str, message: str) -> None:
-        self.agent_name = agent_name
-        super().__init__(f"[{agent_name}] {message}")
-
-
 class BaseAgent(ABC):
     name: str = "base_agent"
 

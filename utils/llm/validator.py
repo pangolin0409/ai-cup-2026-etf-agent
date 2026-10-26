@@ -5,16 +5,7 @@
 __call__ 裡把沒通過的訊息塞進 state['errors']。
 """
 
-from config import settings
-
 VALID_ACTIONS = {"BUY", "HOLD", "SELL"}
-
-
-def validate_selection_count(selected_stocks: list) -> tuple[bool, str]:
-    count = len(selected_stocks)
-    if settings.SELECTOR_TARGET_MIN <= count <= settings.SELECTOR_TARGET_MAX:
-        return True, ""
-    return False, f"選股數量 {count} 不在 {settings.SELECTOR_TARGET_MIN}-{settings.SELECTOR_TARGET_MAX} 範圍內"
 
 
 def validate_signal_action(action: str) -> tuple[bool, str]:
@@ -29,18 +20,6 @@ def validate_confidence(confidence: float) -> tuple[bool, str]:
     return False, f"信心度 {confidence} 不在 0-1 之間"
 
 
-def validate_risk_score(risk_score: float) -> tuple[bool, str]:
-    if 0.0 <= risk_score <= 10.0:
-        return True, ""
-    return False, f"風險評分 {risk_score} 不在 0-10 之間"
-
-
-def validate_allocation_not_negative_cash(final_cash: float) -> tuple[bool, str]:
-    if final_cash >= 0:
-        return True, ""
-    return False, f"現金為負：{final_cash}"
-
-
 # ---------------------------------------------------------------------------
 # LLM 決策的 schema 驗證（給 GeminiClient.call_with_guardrail 用）
 #
@@ -49,31 +28,6 @@ def validate_allocation_not_negative_cash(final_cash: float) -> tuple[bool, str]
 # 下一個節點直接崩潰或違反硬性規則的輸出，都在這裡擋下來，逼它重寫或退回
 # 確定性規則邏輯。
 # ---------------------------------------------------------------------------
-
-
-def validate_selector_llm_output(result: dict, candidate_codes: set[str]) -> tuple[bool, str]:
-    selected_stocks = result.get("selected_stocks")
-    stock_details = result.get("stock_details")
-
-    if not isinstance(selected_stocks, list) or not selected_stocks:
-        return False, "selected_stocks 必須是非空的股票代碼陣列"
-    if not isinstance(stock_details, dict):
-        return False, "stock_details 必須是物件"
-
-    unknown_codes = [code for code in selected_stocks if code not in candidate_codes]
-    if unknown_codes:
-        return False, f"以下股票不在候選池內，不能選：{unknown_codes}"
-
-    # 給一個比硬性規則（20-30）寬鬆一點的範圍，避免候選池本身較小時卡死；
-    # 真正的 20-30 檔硬規則由 Compliance Checker 把關，這裡只擋離譜的數字。
-    if not (1 <= len(selected_stocks) <= len(candidate_codes)):
-        return False, f"selected_stocks 數量 {len(selected_stocks)} 不合理"
-
-    missing_details = [code for code in selected_stocks if code not in stock_details]
-    if missing_details:
-        return False, f"以下股票缺少 stock_details：{missing_details}"
-
-    return True, ""
 
 
 def validate_strategist_llm_output(result: dict, expected_codes: set[str]) -> tuple[bool, str]:

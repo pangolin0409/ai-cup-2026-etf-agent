@@ -86,7 +86,12 @@ def _date_from_filename(path: Path, prefix: str) -> str:
     return path.stem[len(prefix):]
 
 
-def _last_agent_output(events: list[dict], agent_name: str) -> dict:
+def last_agent_output(events: list[dict], agent_name: str) -> dict:
+    """日誌裡某個節點最後一次的輸出；Allocator 被退件重跑時，最後一次才是送出的版本。
+
+    放這裡、不放 utils/：本檔頂層只能 import 標準庫，專案模組要等 --code-root 決定版本才載入。
+    """
+
     outputs = [e["output_summary"] for e in events if e.get("agent") == agent_name]
     return outputs[-1] if outputs else {}
 
@@ -99,8 +104,8 @@ def parse_daily_log(log: dict) -> dict:
     """
 
     events = log["events"]
-    market_output = _last_agent_output(events, "load_market_data")
-    allocator_output = _last_agent_output(events, "allocator")
+    market_output = last_agent_output(events, "load_market_data")
+    allocator_output = last_agent_output(events, "allocator")
     risk_off_active = allocator_output.get("adjustment_history", {}).get("semiconductor_risk_off_applied", False)
     return {
         "market_data": market_output["market_data"],
