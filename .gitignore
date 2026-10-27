@@ -38,3 +38,8 @@ stock_selection/output/
 # Claude Code agent 的暫時 worktree（#25）
 .claude/worktrees/
 .claude/scheduled_tasks.lock
+
+# 每晚寫 D-Plan 產生的記憶庫與計畫紀錄
+data/memory_store.json
+data/memory_history/
+data/plan_records/
