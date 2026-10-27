@@ -249,7 +249,7 @@ D-Plan 驗證失敗時仍會留下計畫紀錄（委託為空），結算後持�
 
 ### 練習與實驗（不走正式繳交）
 
-- **測試**：`--mode test` 跑同一套 `settle.py` → `main.py`，對象是主辦方測試帳戶（10/21 起），資料在 `data/test`，儀表板「練習」模式查看（ADR-0008）。舊練習資料封存在 `data/test_archive_0921`、`data/test_archive_1020`。
+- **測試**：`--mode test` 跑同一套 `settle.py` → `main.py`，對象是主辦方測試帳戶（10/21 起），資料在 `data/test`，儀表板「練習」模式查看（ADR-0008）。開賽前的練習資料（9/21–10/23，10/21 帳本重設過）封存在 `data/`、`logs/`、`reports/` 的 `test_archive_1023`，回放用 `--data-set test_archive_1023`。
 - 雙軌實驗（`run_dual_track.py` 乾淨雙軌、`run_shadow_b.py` B 組只用 Layer2 排序）已於 2026-10-12 退役（ADR-0004），不再每天執行。相關腳本、`SHADOW_B_MODE` 與當場結算路徑已於 2026-10-19 刪除（#18）。
 
 ---

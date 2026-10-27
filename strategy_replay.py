@@ -744,7 +744,7 @@ def parse_args() -> argparse.Namespace:
     )
 
     run_parser.add_argument(
-        "--data-set", default=DEFAULT_DATA_SET, help="哪一輪練習期資料，例如 test_archive_1020（讀 logs/ 與 data/ 底下同名資料夾）"
+        "--data-set", default=DEFAULT_DATA_SET, help="哪一輪練習期資料，例如 test_archive_1023（讀 logs/ 與 data/ 底下同名資料夾）"
     )
     run_parser.add_argument(
         "--risk-off-disabled", action="store_true", help="每天都當作半導體防禦沒開（日誌記的開關會被蓋掉）"

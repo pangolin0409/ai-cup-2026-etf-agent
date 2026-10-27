@@ -354,7 +354,7 @@ def test_disable_risk_off_turns_every_day_off():
 def test_practice_dirs_follow_data_set_name():
     """RPL-30：--data-set 指定封存的那一輪，日誌、持股快照、記憶庫都讀同名資料夾（#35）。"""
 
-    dirs = replay.practice_dirs("test_archive_1020")
-    assert dirs["logs"] == replay.DATA_ROOT / "logs" / "test_archive_1020"
-    assert dirs["portfolio_history"] == replay.DATA_ROOT / "data" / "test_archive_1020" / "portfolio_history"
-    assert dirs["memory_history"] == replay.DATA_ROOT / "data" / "test_archive_1020" / "memory_history"
+    dirs = replay.practice_dirs("test_archive_1023")
+    assert dirs["logs"] == replay.DATA_ROOT / "logs" / "test_archive_1023"
+    assert dirs["portfolio_history"] == replay.DATA_ROOT / "data" / "test_archive_1023" / "portfolio_history"
+    assert dirs["memory_history"] == replay.DATA_ROOT / "data" / "test_archive_1023" / "memory_history"
