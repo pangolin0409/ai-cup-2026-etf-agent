@@ -19,6 +19,8 @@ import streamlit as st  # noqa: E402
 
 from config import settings  # noqa: E402
 from dashboard import data_access as da  # noqa: E402
+from dashboard.health import render_health_tab  # noqa: E402
+from dashboard.review import render_review_tab  # noqa: E402
 from utils.data.official_universe import load_official_stock_universe  # noqa: E402
 from utils.runtime.trading_calendar import previous_trading_day  # noqa: E402
 
@@ -117,6 +119,8 @@ st.info(da.next_action(paths, datetime.now(), mode), icon="🗓️")
 if not snapshot_dates:
     hint = f"正式模式只顯示正賽開始日（{settings.COMPETITION_START}）之後的結算。" if mode == da.MODE_OFFICIAL else ""
     st.warning(f"{mode}模式還沒有任何結算紀錄。{hint}")
+    st.markdown("## D-Plan 體檢")  # 開賽第一天還沒結算，也要能看剛寫好的計畫
+    render_health_tab(mode, _universe(), _theme())
     st.stop()
 
 selected_date = st.sidebar.selectbox("查閱日期（結算日）", list(reversed(snapshot_dates)))
@@ -164,8 +168,8 @@ if datapack_summary:
 else:
     st.caption("這天的結算沒有資料包（接上資料包之前的紀錄），數字是自己模擬的。")
 
-tab_holdings, tab_nav, tab_sector, tab_dplan, tab_compliance, tab_settlement = st.tabs(
-    ["持股明細", "淨值走勢", "產業分布", "交易決策", "合規追蹤", "結算對帳"]
+tab_health, tab_review, tab_holdings, tab_nav, tab_sector, tab_dplan, tab_compliance, tab_settlement = st.tabs(
+    ["D-Plan 體檢", "復盤", "持股明細", "淨值走勢", "產業分布", "交易決策", "合規追蹤", "結算對帳"]
 )
 dplan = da.load_dplan(paths, selected_date)  # 這天繳交的 D-Plan＝這天實際執行的委託與理由
 
@@ -417,3 +421,19 @@ with tab_settlement:
             st.markdown("\n".join(f"- {line}" for line in differences))
         else:
             st.success("自己模擬的結算跟主辦方資料包完全一致。")
+
+
+# ---------------------------------------------------------------------------
+# 復盤：跨天故事線、決策傳導、個股多空卡（dashboard/review.py）
+# ---------------------------------------------------------------------------
+
+with tab_review:
+    render_review_tab(mode, universe, _theme())
+
+
+# ---------------------------------------------------------------------------
+# D-Plan 體檢：寫完 D-Plan 當晚看的週轉、成本、集中度、硬規則、vs 0050（dashboard/health.py）
+# ---------------------------------------------------------------------------
+
+with tab_health:
+    render_health_tab(mode, universe, _theme())
