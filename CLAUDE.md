@@ -1,5 +1,5 @@
 # 台股主動式 ETF Agent - 開發指南
-
+維護人：Gordon Fang
 背景見 @CONTEXT.md；架構決定見 `docs/adr/`。
 
 ## 寫碼規則
