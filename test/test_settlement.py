@@ -292,7 +292,7 @@ def test_setl14_first_day_datapack_bootstraps_portfolio(tmp_path, monkeypatch):
     snapshot = settle_module.settle_official(_write_pack(tmp_path, pack))["snapshot"]
 
     assert snapshot["holdings"] == {} and snapshot["cash"] == 1e9
-    assert snapshot["date"] == "2026-10-23"  # 10/27 前一交易日（10/26 補假），main.py 的檢查才會通過
+    assert snapshot["date"] == "2026-10-22"  # 10/27 前一交易日（10/23 休市、10/26 補假），main.py 的檢查才會通過
     ensure_portfolio_settled_for_plan(snapshot, "2026-10-27")
 
 

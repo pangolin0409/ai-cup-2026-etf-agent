@@ -6,7 +6,7 @@ from utils.runtime.report_paths import find_dplan_files, reports_dir_for_plan, w
 # RPT-01：交易日 10/28 的 D-Plan 在 10/27 晚上寫，資料夾是 10/27；跨週末 10/26（一）的作業日是 10/23（五）
 def test_work_date_is_previous_trading_day():
     assert work_date_for_plan("2026-10-28") == "2026-10-27"
-    assert work_date_for_plan("2026-10-26") == "2026-10-23"
+    assert work_date_for_plan("2026-10-27") == "2026-10-22"  # 10/23 休市、10/26 補假
 
 
 # RPT-02：先找作業日資料夾，找不到再找 reports/ 根目錄的舊檔（分資料夾之前寫的）
