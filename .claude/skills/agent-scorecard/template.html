@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent 成績單</title>
+<style>
+:root {
+  --bg: #f7f7f5; --surface: #ffffff; --text: #1f1f1d; --muted: #6b6b66; --line: #e3e3de;
+  --good: #1a7f4b; --bad: #b42318; --flat: #6b6b66; --spark: #5b6bbf;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #161615; --surface: #20201e; --text: #ececea; --muted: #a3a39e; --line: #33332f;
+    --good: #4cc38a; --bad: #f97066; --flat: #a3a39e; --spark: #9aa6e8;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text);
+  font: 15px/1.6 -apple-system, "PingFang TC", "Noto Sans TC", sans-serif; }
+main { max-width: 1040px; margin: 0 auto; padding: 32px 16px 64px; }
+header h1 { margin: 0; font-size: 22px; }
+.meta { color: var(--muted); font-size: 13px; margin-top: 4px; }
+.headline { font-size: 18px; font-weight: 600; margin: 20px 0 8px; padding: 14px 16px;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+section { margin-top: 28px; }
+h2 { font-size: 16px; margin: 0 0 4px; }
+.note { color: var(--muted); margin: 0 0 12px; }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+.label { color: var(--muted); font-size: 13px; }
+.value { font-size: 26px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.trend { font-size: 14px; }
+.trend.good { color: var(--good); } .trend.bad { color: var(--bad); } .trend.flat { color: var(--flat); }
+.prev, .pair { color: var(--muted); font-size: 12px; }
+.pair { margin-top: 2px; }
+.spark { width: 100%; height: 24px; margin-top: 8px; }
+.spark polyline { fill: none; stroke: var(--spark); stroke-width: 1.5; }
+.box { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 12px 16px; }
+details { margin-top: 28px; }
+summary { cursor: pointer; font-weight: 600; }
+ul { margin: 8px 0 0; padding-left: 20px; }
+</style>
+</head>
+<body>
+<main>
+<header>
+  <h1>Agent 成績單</h1>
+  <div class="meta">本期 $window ／ 上期 $prev ／ 接受單 $closed 張 ／ session $sessions 個 ／ API 等值 US$$$cost（非實付）</div>
+</header>
+<div class="headline">$headline</div>
+$groups
+<section>
+  <h2>同類錯誤重現</h2>
+  <div class="box"><ul>$recurrence</ul></div>
+</section>
+<details>
+  <summary>細節：口徑與提醒</summary>
+  <div class="box"><ul>
+    <li>箭頭顏色代表好壞，不代表升降。</li>
+    <li>返工：關單後 7 天內又有 commit 引用同一張單；最近 7 天關的單還在觀察期。</li>
+    <li>驗收證據：關單前最後一則留言含 pytest 結果、回放、淨值或表格。</li>
+    <li>走偏：中斷加上被拒的工具請求，除以你打的訊息數。</li>
+    <li>超長函數只算本期 commit 碰過的 .py 檔現況，包含既有違規（#32）。</li>
+    $notes
+  </ul></div>
+</details>
+</main>
+</body>
+</html>
