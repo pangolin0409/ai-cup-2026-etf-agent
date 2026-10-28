@@ -483,3 +483,291 @@ def test_intg16_telecom_whitelist_gets_market_data_and_signal(monkeypatch):
     })
     signals = StrategistAgent(gemini_client=StubGeminiClient()).run(state)["signal_analysis"]
     assert set(settings.TELECOM_DEFENSIVE_WHITELIST) <= set(signals)
+
+
+class _FakeEventLog:
+    """只記 main.py 呼叫的順序，不寫檔；拿來鎖住事件的先後。"""
+
+    def __init__(self):
+        self.calls = []
+
+    def record(self, event):
+        self.calls.append(("record", event["code"]))
+
+    def record_all(self, events):
+        self.calls.append(("record_all", [e["code"] for e in events]))
+
+
+class _FakePipelineLogger:
+    def __init__(self, date):
+        self.calls = [("init", date)]
+
+    def log_pipeline_start(self, date):
+        self.calls.append(("start", date))
+
+    def log_agent_execution(self, node_name, input_size, update):
+        self.calls.append(("agent", node_name, input_size))
+
+    def log_feedback(self, from_agent, to_agent, attempt, issue):
+        self.calls.append(("feedback", from_agent, to_agent, attempt))
+
+    def log_error(self, source, error):
+        self.calls.append(("error", source, error))
+
+    def log_final_decision(self, status, report_path):
+        self.calls.append(("final", status))
+
+    def save_daily_log(self, date):
+        self.calls.append(("save", date))
+        return f"/fake/daily_log_{date}.json"
+
+
+def _stub_run_pipeline_collaborators(monkeypatch, main_module, tmp_path) -> dict:
+    """把 run_pipeline 碰到的外部（行情、記憶庫、LangGraph、D-Plan、計畫紀錄）全換成假的，
+    回傳 captured 讓測試檢查每個步驟拿到什麼。只鎖 main.py 的串接，不測各模組本身。"""
+
+    captured = {"loggers": []}
+
+    class FakeLoader:
+        def load_current_holdings(self):
+            return {"date": "2026-10-27", "account_value": 1_000_000, "cash": 400_000, "holdings": {"2330": {"shares": 1}}}
+
+        def load_candidate_pool(self):
+            return ["2330", "2317"]
+
+        def load_historical_return(self):
+            return {"2330": 0.1}
+
+        def load_active_etf_holdings(self):
+            return {"00981A": {}}
+
+    class FakeGraph:
+        def stream(self, initial_state, stream_mode):
+            captured["stream_mode"] = stream_mode
+            yield {"selector": {"selected_stocks": ["2330", "2317"]}}
+            yield {"compliance_checker": {"feedback_history": [{"from": "compliance", "to": "allocator", "iteration": 1, "issue": "超標"}]}}
+            yield {"meta_agent": {
+                "final_report": "報告本文",
+                "final_decision": {"final_decision": {"status": "ACCEPT"}},
+                "errors": ["某步驟警告"],
+                "compliance_check": {"checks": {"active_share": {"status": "FAIL"}}},
+                "current_holdings": {"2330": {"shares": 1}},
+                "allocation_plan": {"p": 1},
+                "allocation_summary": {"s": 1},
+                "market_data": {"m": 1},
+            }}
+
+    def fake_logger(date):
+        logger = _FakePipelineLogger(date)
+        captured["loggers"].append(logger)
+        return logger
+
+    def fake_create_initial_state(**kwargs):
+        captured["initial_state_kwargs"] = kwargs
+        return dict(kwargs)
+
+    def fake_build_dplan(final_state, team_id, run_started_at, narration_log):
+        narration_log["inferences"] = {"source": "template"}
+        return {"plan": "dplan"}
+
+    def fake_validate_dplan(dplan, holdings, plan, summary, market_data, account_value):
+        captured["validate_args"] = (dplan, holdings, plan, summary, market_data, account_value)
+
+    def fake_collect_dplan_events(submitted, path, error, narration_log):
+        captured["dplan_events_args"] = (submitted, path, error, dict(narration_log))
+        return [{"code": "DPLAN"}]
+
+    def fake_build_memory_proposal(final_state, risk_off_state, streak, layer3_codes):
+        captured["memory_proposal_args"] = (risk_off_state, streak, layer3_codes)
+        return {"active_share_streak": streak}
+
+    def fake_build_plan_record(final_state, portfolio_date, submitted):
+        captured["plan_record_args"] = (portfolio_date, submitted, "memory_proposal" in final_state)
+        return {"record": 1}
+
+    monkeypatch.setattr(main_module, "now_taipei_iso", lambda: "2026-10-27T20:00:00+08:00")
+    monkeypatch.setattr(main_module, "PipelineLogger", fake_logger)
+    monkeypatch.setattr(main_module, "MarketDataLoader", FakeLoader)
+    monkeypatch.setattr(main_module, "ensure_portfolio_settled_for_plan", lambda p, d: captured.setdefault("settled_check", (p["date"], d)))
+    monkeypatch.setattr(main_module, "load_memory_store", lambda: {"portfolio": {"layer3_codes": ["2330"]}})
+    monkeypatch.setattr(main_module, "memory_to_pipeline_inputs", lambda m: {
+        "risk_off_state": {"prev": 1},
+        "overage_tracker": {"o": 1},
+        "reentry_cooldown_tracker": {"r": 1},
+        "active_share_streak": {"consecutive_fail_days": 0},
+    })
+    monkeypatch.setattr(main_module, "load_layer3_final_selection", lambda: {"selected_codes": ["2330", "2317"]})
+    monkeypatch.setattr(main_module, "collect_selection_change_events", lambda prev, today: [{"code": "SEL", "message": f"{prev}->{today}"}])
+    monkeypatch.setattr(main_module, "evaluate_semiconductor_risk_off", lambda d, s: {
+        "active": False, "sox_cumulative_return_pct": -3.5, "sox_as_of_date": "2026-10-27",
+        "raw_triggered": True, "updated_state": {"next": 2},
+    })
+    monkeypatch.setattr(main_module, "attach_position_memory", lambda h, m: {**h, "_memory": True})
+    monkeypatch.setattr(main_module, "create_initial_state", fake_create_initial_state)
+    monkeypatch.setattr(main_module, "build_orchestrator", lambda: FakeGraph())
+    monkeypatch.setattr(main_module, "collect_pipeline_events", lambda fs: [{"code": "PIPE"}])
+    monkeypatch.setattr(main_module, "build_dplan", fake_build_dplan)
+    monkeypatch.setattr(main_module, "validate_dplan", fake_validate_dplan)
+    monkeypatch.setattr(main_module, "write_dplan", lambda d: tmp_path / "dplan.json")
+    monkeypatch.setattr(main_module, "collect_dplan_events", fake_collect_dplan_events)
+    monkeypatch.setattr(main_module, "update_active_share_streak", lambda s, status, d: {"status": status, "date": d})
+    monkeypatch.setattr(main_module, "build_memory_proposal", fake_build_memory_proposal)
+    monkeypatch.setattr(main_module, "build_plan_record", fake_build_plan_record)
+    monkeypatch.setattr(main_module, "save_plan_record", lambda r: captured.setdefault("saved_plan_record", r))
+    return captured
+
+
+# INTG-17: ★ run_pipeline 正常路徑的串接（#32 重構前鎖住）：每一步拿到的參數、事件與日誌的先後、回傳值
+def test_intg17_run_pipeline_wiring_locked(monkeypatch, tmp_path, capsys):
+    import main as main_module
+
+    captured = _stub_run_pipeline_collaborators(monkeypatch, main_module, tmp_path)
+    event_log = _FakeEventLog()
+
+    final_state, log_path, report_path, dplan_path = main_module.run_pipeline("2026-10-28", event_log=event_log)
+
+    assert captured["settled_check"] == ("2026-10-27", "2026-10-28")
+    assert captured["initial_state_kwargs"] == {
+        "date": "2026-10-28",
+        "account_value": 1_000_000,
+        "current_cash": 400_000,
+        "current_holdings": {"2330": {"shares": 1}, "_memory": True},
+        "candidate_pool": ["2330", "2317"],
+        "historical_return": {"2330": 0.1},
+        "active_etf_holdings": {"00981A": {}},
+        "overage_tracker": {"o": 1},
+        "reentry_cooldown_tracker": {"r": 1},
+        "semiconductor_risk_off": {
+            "active": False, "sox_cumulative_return_pct": -3.5,
+            "sox_as_of_date": "2026-10-27", "raw_triggered": True,
+        },
+        "plan_only": True,
+    }
+    assert captured["stream_mode"] == "updates"
+    assert captured["validate_args"] == (
+        {"plan": "dplan"}, {"2330": {"shares": 1}}, {"p": 1}, {"s": 1}, {"m": 1}, 1_000_000,
+    )
+    assert captured["dplan_events_args"] == (
+        {"plan": "dplan"}, str(tmp_path / "dplan.json"), None, {"inferences": {"source": "template"}},
+    )
+    assert captured["memory_proposal_args"] == (
+        {"next": 2}, {"status": "FAIL", "date": "2026-10-28"}, ["2330", "2317"],
+    )
+    assert captured["plan_record_args"] == ("2026-10-27", {"plan": "dplan"}, True)
+    assert captured["saved_plan_record"] == {
+        "record": 1, "memory_proposal": {"active_share_streak": {"status": "FAIL", "date": "2026-10-28"}},
+    }
+    assert event_log.calls == [
+        ("record_all", ["SEL"]), ("record_all", ["PIPE"]), ("record_all", ["DPLAN"]),
+    ]
+    assert captured["loggers"][0].calls == [
+        ("init", "2026-10-28"),
+        ("start", "2026-10-28"),
+        ("agent", "selector", 2),
+        ("agent", "compliance_checker", 2),
+        ("feedback", "compliance", "allocator", 1),
+        ("agent", "meta_agent", 2),
+        ("error", "pipeline", "某步驟警告"),
+        ("final", "ACCEPT"),
+        ("save", "2026-10-28"),
+    ]
+    assert capsys.readouterr().out == "⚠️ ['2330']->['2330', '2317']\n"
+    assert final_state["memory_proposal"] == {"active_share_streak": {"status": "FAIL", "date": "2026-10-28"}}
+    assert log_path == "/fake/daily_log_2026-10-28.json"
+    assert dplan_path == str(tmp_path / "dplan.json")
+    assert report_path.endswith("decision_report_2026-10-28.txt")
+    assert open(report_path, encoding="utf-8").read() == "報告本文"
+
+
+# INTG-18: ★ D-Plan 驗證沒過：不寫檔、計畫紀錄記成沒委託、錯誤進日誌，pipeline 照樣回傳（#32 重構前鎖住）
+def test_intg18_run_pipeline_dplan_validation_failure_locked(monkeypatch, tmp_path):
+    import main as main_module
+    from utils.dplan.common import DPlanValidationError
+
+    captured = _stub_run_pipeline_collaborators(monkeypatch, main_module, tmp_path)
+
+    def reject(*args, **kwargs):
+        raise DPlanValidationError("超賣 2330")
+
+    def fail_if_written(dplan):
+        raise AssertionError("驗證沒過不該寫 D-Plan")
+
+    monkeypatch.setattr(main_module, "validate_dplan", reject)
+    monkeypatch.setattr(main_module, "write_dplan", fail_if_written)
+
+    final_state, log_path, report_path, dplan_path = main_module.run_pipeline("2026-10-28", event_log=_FakeEventLog())
+
+    assert dplan_path == ""
+    assert captured["dplan_events_args"][:3] == (None, "", "超賣 2330")
+    assert captured["plan_record_args"] == ("2026-10-27", None, True)
+    assert ("error", "dplan", "超賣 2330") in captured["loggers"][0].calls
+    assert captured["loggers"][0].calls[-2:] == [("final", "ACCEPT"), ("save", "2026-10-28")]
+
+
+# INTG-19: ★ run_main 收尾（#32 重構前鎖住）：終端輸出、資料包未匯入警告、跨日追蹤寫回報告書第 9 節
+def test_intg19_run_main_summary_and_cross_day_section_locked(monkeypatch, tmp_path, capsys):
+    import argparse
+    import main as main_module
+
+    report_path = tmp_path / "report.txt"
+    report_path.write_text("報告本文", encoding="utf-8")
+    captured = {}
+
+    def stub_run_pipeline(date, **kwargs):
+        return (
+            {
+                "final_decision": {"final_decision": {"status": "ACCEPT"}},
+                "errors": ["e1", "e2"],
+                "compliance_check": {"checks": {"active_share": {"status": "PASS"}}},
+                "memory_proposal": {"active_share_streak": {"consecutive_fail_days": 1}},
+            },
+            "/fake/log.json",
+            str(report_path),
+            "/fake/dplan.json",
+        )
+
+    def fake_evaluate_daily_warning(checks, submitted, date):
+        captured["warning_eval_args"] = (checks, submitted, date)
+        return {"eval": 1}
+
+    def fake_collect_tracker_events(submission, warning, active_share):
+        captured["tracker_args"] = (submission, warning, active_share)
+        return [{"code": "TRACK"}]
+
+    monkeypatch.setattr(main_module, "run_pipeline", stub_run_pipeline)
+    _stub_out_tracker_disk_io(monkeypatch, main_module)
+    monkeypatch.setattr(main_module, "fetch_official_holdings", lambda d: None)
+    monkeypatch.setattr(main_module, "check_submission_progress", lambda d: {"summary": f"繳交進度 {d}"})
+    monkeypatch.setattr(main_module, "evaluate_daily_warning", fake_evaluate_daily_warning)
+    monkeypatch.setattr(main_module, "update_warning_log", lambda log, ev: ["w1"])
+    monkeypatch.setattr(main_module, "save_warning_log", lambda log: captured.setdefault("saved_warning_log", log))
+    monkeypatch.setattr(main_module, "check_warning_progress", lambda log: {"summary": f"警告 {len(log)} 次"})
+    monkeypatch.setattr(main_module, "check_active_share_streak_progress", lambda s: {"summary": f"AS 連續 {s['consecutive_fail_days']} 天"})
+    monkeypatch.setattr(main_module, "collect_tracker_events", fake_collect_tracker_events)
+
+    event_log = _FakeEventLog()
+    args = argparse.Namespace(date="2026-10-28", mode="formal", allow_non_trading_day=False)
+    assert main_module.run_main(args, event_log) == 0
+
+    assert event_log.calls == [("record", "DATAPACK_NOT_IMPORTED"), ("record_all", ["TRACK"])]
+    assert captured["warning_eval_args"] == ({"active_share": {"status": "PASS"}}, True, "2026-10-28")
+    assert captured["saved_warning_log"] == ["w1"]
+    assert captured["tracker_args"] == (
+        {"summary": "繳交進度 2026-10-28"}, {"summary": "警告 1 次"}, {"summary": "AS 連續 1 天"},
+    )
+    assert capsys.readouterr().out == (
+        "日期：2026-10-28\n"
+        "最終決策：ACCEPT\n"
+        "日誌：/fake/log.json\n"
+        f"報告書：{report_path}\n"
+        "D-Plan：/fake/dplan.json\n"
+        "⚠️ 還沒匯入這天的資料包，賣出股數是用自己的帳本檢查的，繳交前請下載資料包核對庫存。\n"
+        "T 日收盤後把資料包放進 reports/2026-10-28/，再執行：python settle.py --mode formal --date 2026-10-28\n"
+        "執行過程有 2 筆錯誤，詳見日誌。\n"
+        "繳交進度 2026-10-28\n"
+        "警告 1 次\n"
+        "AS 連續 1 天\n"
+    )
+    assert report_path.read_text(encoding="utf-8") == (
+        "報告本文\n\n## 9. 跨日合規追蹤狀態\n- 繳交進度 2026-10-28\n- 警告 1 次\n- AS 連續 1 天"
+    )
