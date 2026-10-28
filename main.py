@@ -19,6 +19,7 @@ if __name__ == "__main__":
 import argparse
 import sys
 from datetime import date as date_cls
+from pathlib import Path
 
 from agents.selector import load_layer3_final_selection
 from config import settings
@@ -103,20 +104,8 @@ def _run_and_log_each_step(graph, initial_state: dict, logger: PipelineLogger) -
 
     return current_state
 
-def run_pipeline(date: str, event_log: RunEventLog | None = None) -> tuple[dict, str, str, str]:
-    """執行一次完整 pipeline，回傳 (最終 state, 日誌路徑, 報告書路徑, D-Plan路徑)。
-
-    D-Plan路徑：驗證沒過（或 TEAM_ID 沒設定）時是空字串，不代表 pipeline 本身失敗。
-
-    只寫 D-Plan、留計畫紀錄給 settle.py，價格一律用前日收盤價，執行前要求
-    持倉已結算到前一個交易日。
-
-    event_log：main() 傳入時，把決策流程與 D-Plan 的異常寫進每晚的事件檔（#21）。
-    """
-
-    run_started_at = now_taipei_iso()
-    logger = PipelineLogger(date)
-    logger.log_pipeline_start(date)
+def _load_pipeline_inputs(date: str, event_log: RunEventLog | None) -> dict:
+    """讀 pipeline 要的持倉、候選池、跨天記憶、選股名單與半導體風險狀態。"""
 
     loader = MarketDataLoader()
     portfolio = loader.load_current_holdings()
@@ -133,15 +122,30 @@ def run_pipeline(date: str, event_log: RunEventLog | None = None) -> tuple[dict,
     if event_log is not None:
         event_log.record_all(selection_events)
     risk_off_evaluation = evaluate_semiconductor_risk_off(date, memory_inputs["risk_off_state"])
+    return {
+        "portfolio": portfolio,
+        "candidate_pool": candidate_pool,
+        "historical_return": historical_return,
+        "active_etf_holdings": active_etf_holdings,
+        "memory": memory,
+        "memory_inputs": memory_inputs,
+        "layer3_codes": layer3_codes,
+        "risk_off_evaluation": risk_off_evaluation,
+    }
 
-    initial_state = create_initial_state(
+
+def _build_initial_state(date: str, inputs: dict) -> dict:
+    portfolio = inputs["portfolio"]
+    memory_inputs = inputs["memory_inputs"]
+    risk_off_evaluation = inputs["risk_off_evaluation"]
+    return create_initial_state(
         date=date,
         account_value=portfolio.get("account_value", settings.INITIAL_CAPITAL),
         current_cash=portfolio.get("cash", settings.INITIAL_CAPITAL),
-        current_holdings=attach_position_memory(portfolio.get("holdings", {}), memory),
-        candidate_pool=candidate_pool,
-        historical_return=historical_return,
-        active_etf_holdings=active_etf_holdings,
+        current_holdings=attach_position_memory(portfolio.get("holdings", {}), inputs["memory"]),
+        candidate_pool=inputs["candidate_pool"],
+        historical_return=inputs["historical_return"],
+        active_etf_holdings=inputs["active_etf_holdings"],
         overage_tracker=memory_inputs["overage_tracker"],
         reentry_cooldown_tracker=memory_inputs["reentry_cooldown_tracker"],
         semiconductor_risk_off={
@@ -153,22 +157,19 @@ def run_pipeline(date: str, event_log: RunEventLog | None = None) -> tuple[dict,
         plan_only=True,
     )
 
-    graph = build_orchestrator()
-    final_state = _run_and_log_each_step(graph, initial_state, logger)
 
-    for error in final_state.get("errors", []):
-        logger.log_error("pipeline", error)
-    if event_log is not None:
-        event_log.record_all(collect_pipeline_events(final_state))
-
-    final_decision_status = final_state.get("final_decision", {}).get("final_decision", {}).get(
-        "status", "UNKNOWN"
-    )
-
+def _write_decision_report(final_state: dict, date: str) -> Path:
     reports_dir = reports_dir_for_plan(settings.REPORTS_DIR, date)
     reports_dir.mkdir(parents=True, exist_ok=True)
     report_path = reports_dir / f"decision_report_{date}.txt"
     report_path.write_text(final_state.get("final_report", ""), encoding="utf-8")
+    return report_path
+
+
+def _build_and_write_dplan(
+    final_state: dict, run_started_at: str, logger: PipelineLogger, event_log: RunEventLog | None
+) -> tuple[str, dict | None]:
+    """回傳 (D-Plan路徑, 實際繳交的 D-Plan)；驗證沒過時是 ("", None)。"""
 
     # 主辦方每個交易日要收一份 D-Plan JSON（見 official_doc/D-Plan_撰寫指南_v4.3.md）。
     # 驗證沒過就不寫檔——不能讓一份會被拒收的檔案（引用斷裂、超賣等）留在
@@ -195,21 +196,59 @@ def run_pipeline(date: str, event_log: RunEventLog | None = None) -> tuple[dict,
         logger.log_error("dplan", dplan_validation_error)
     if event_log is not None:
         event_log.record_all(collect_dplan_events(submitted_dplan, dplan_path, dplan_validation_error, narration_log))
+    return dplan_path, submitted_dplan
 
+
+def _save_plan_record(final_state: dict, inputs: dict, date: str, submitted_dplan: dict | None) -> None:
     # 跨天記憶只收 pipeline 最後一次的結果（Compliance 重試會被呼叫好幾次），存成提案；
     # 由 settle.py 依實際成交落定才寫進記憶庫（ADR-0012）。
     active_share_status = final_state.get("compliance_check", {}).get("checks", {}).get("active_share", {}).get("status", "PASS")
     memory_proposal = build_memory_proposal(
         final_state,
-        risk_off_evaluation["updated_state"],
-        update_active_share_streak(memory_inputs["active_share_streak"], active_share_status, date),
-        layer3_codes,
+        inputs["risk_off_evaluation"]["updated_state"],
+        update_active_share_streak(inputs["memory_inputs"]["active_share_streak"], active_share_status, date),
+        inputs["layer3_codes"],
     )
     final_state["memory_proposal"] = memory_proposal
 
     # settle.py 照實際繳交的委託結算；D-Plan 沒寫出來就記成沒有委託
-    plan_record = build_plan_record(final_state, portfolio.get("date", ""), submitted_dplan)
+    plan_record = build_plan_record(final_state, inputs["portfolio"].get("date", ""), submitted_dplan)
     save_plan_record({**plan_record, "memory_proposal": memory_proposal})
+
+
+def run_pipeline(date: str, event_log: RunEventLog | None = None) -> tuple[dict, str, str, str]:
+    """執行一次完整 pipeline，回傳 (最終 state, 日誌路徑, 報告書路徑, D-Plan路徑)。
+
+    D-Plan路徑：驗證沒過（或 TEAM_ID 沒設定）時是空字串，不代表 pipeline 本身失敗。
+
+    只寫 D-Plan、留計畫紀錄給 settle.py，價格一律用前日收盤價，執行前要求
+    持倉已結算到前一個交易日。
+
+    event_log：main() 傳入時，把決策流程與 D-Plan 的異常寫進每晚的事件檔（#21）。
+    """
+
+    run_started_at = now_taipei_iso()
+    logger = PipelineLogger(date)
+    logger.log_pipeline_start(date)
+
+    inputs = _load_pipeline_inputs(date, event_log)
+    initial_state = _build_initial_state(date, inputs)
+
+    graph = build_orchestrator()
+    final_state = _run_and_log_each_step(graph, initial_state, logger)
+
+    for error in final_state.get("errors", []):
+        logger.log_error("pipeline", error)
+    if event_log is not None:
+        event_log.record_all(collect_pipeline_events(final_state))
+
+    final_decision_status = final_state.get("final_decision", {}).get("final_decision", {}).get(
+        "status", "UNKNOWN"
+    )
+
+    report_path = _write_decision_report(final_state, date)
+    dplan_path, submitted_dplan = _build_and_write_dplan(final_state, run_started_at, logger, event_log)
+    _save_plan_record(final_state, inputs, date, submitted_dplan)
 
     logger.log_final_decision(final_decision_status, str(report_path))
     log_path = logger.save_daily_log(date)
@@ -233,11 +272,33 @@ def main() -> int:
 
 
 def run_main(args: argparse.Namespace, event_log: RunEventLog) -> int:
+    if not _check_trading_day(args, event_log):
+        return 1
+
+    _refresh_active_etf_holdings(event_log)
+
+    try:
+        final_state, log_path, report_path, dplan_path = run_pipeline(args.date, event_log=event_log)
+    except Exception as exc:  # noqa: BLE001 - 入口點統一攔截，避免整個程式無說明地崩潰
+        event_log.record(
+            make_event(STAGE_PREMARKET, FATAL, "PIPELINE_FAILED", f"Pipeline 執行失敗：{exc}", {"exception": type(exc).__name__})
+        )
+        print(f"[main.py] Pipeline 執行失敗：{exc}", file=sys.stderr)
+        return 1
+
+    _print_run_summary(args, final_state, log_path, report_path, dplan_path, event_log)
+    _update_cross_day_trackers(args, final_state, dplan_path, report_path, event_log)
+    return 0
+
+
+def _check_trading_day(args: argparse.Namespace, event_log: RunEventLog) -> bool:
+    """週末、休市日回傳 False 並記 FATAL；加了 --allow-non-trading-day 就放行。"""
+
     if is_weekend(args.date) and not args.allow_non_trading_day:
         event_log.record(make_event(STAGE_PREMARKET, FATAL, "NOT_TRADING_DAY", f"{args.date} 是週六或週日，不執行"))
         print(f"[main.py] {args.date} 是週六或週日，不是交易日，不執行。", file=sys.stderr)
         print("如果真的要針對這天執行（例如回放歷史情境測試），加上 --allow-non-trading-day。", file=sys.stderr)
-        return 1
+        return False
 
     if is_market_holiday(args.date) and not args.allow_non_trading_day:
         event_log.record(make_event(STAGE_PREMARKET, FATAL, "NOT_TRADING_DAY", f"{args.date} 是休市日，不執行"))
@@ -247,8 +308,12 @@ def run_main(args: argparse.Namespace, event_log: RunEventLog) -> int:
             "休市日清單見 config/settings.py 的 TWSE_MARKET_HOLIDAYS，需要手動維護。",
             file=sys.stderr,
         )
-        return 1
+        return False
 
+    return True
+
+
+def _refresh_active_etf_holdings(event_log: RunEventLog) -> None:
     # 每天執行前先自動更新主動型ETF持股資料（見update_active_etf_holdings.py
     # 的模組說明）——失敗（網路問題、網站改版）只印警告、沿用舊資料，不能讓
     # Active Share資料抓不到就連累當天的D-Plan整個繳不出去。
@@ -260,15 +325,10 @@ def run_main(args: argparse.Namespace, event_log: RunEventLog) -> int:
         )
         print(f"[main.py] 主動型ETF持股更新失敗，沿用現有資料：{exc}", file=sys.stderr)
 
-    try:
-        final_state, log_path, report_path, dplan_path = run_pipeline(args.date, event_log=event_log)
-    except Exception as exc:  # noqa: BLE001 - 入口點統一攔截，避免整個程式無說明地崩潰
-        event_log.record(
-            make_event(STAGE_PREMARKET, FATAL, "PIPELINE_FAILED", f"Pipeline 執行失敗：{exc}", {"exception": type(exc).__name__})
-        )
-        print(f"[main.py] Pipeline 執行失敗：{exc}", file=sys.stderr)
-        return 1
 
+def _print_run_summary(
+    args: argparse.Namespace, final_state: dict, log_path: str, report_path: str, dplan_path: str, event_log: RunEventLog
+) -> None:
     status = final_state.get("final_decision", {}).get("final_decision", {}).get("status", "UNKNOWN")
     print(f"日期：{args.date}")
     print(f"最終決策：{status}")
@@ -288,6 +348,10 @@ def run_main(args: argparse.Namespace, event_log: RunEventLog) -> int:
     if final_state.get("errors"):
         print(f"執行過程有 {len(final_state['errors'])} 筆錯誤，詳見日誌。")
 
+
+def _update_cross_day_trackers(
+    args: argparse.Namespace, final_state: dict, dplan_path: str, report_path: str, event_log: RunEventLog
+) -> None:
     submission_progress = check_submission_progress(args.date)
     print(submission_progress["summary"])
 
@@ -322,8 +386,6 @@ def run_main(args: argparse.Namespace, event_log: RunEventLog) -> int:
     )
     with open(report_path, "a", encoding="utf-8") as f:
         f.write(cross_day_section)
-
-    return 0
 
 
 if __name__ == "__main__":
