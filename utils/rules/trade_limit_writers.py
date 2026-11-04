@@ -41,6 +41,13 @@ def current_weights_of(current_holdings: dict, market_data: dict, account_value:
     }
 
 
+def buy_cap_of(code: str, current_weight: float) -> float:
+    """單股上限那一筆的 max_weight：加碼只到上限 × BUY_CAP_RATIO；已在這條與上限之間的維持原權重，超過上限才砍回上限。"""
+
+    limit = limit_for(code)
+    return min(limit, max(limit * settings.BUY_CAP_RATIO, current_weight))
+
+
 # HOLD、候補只是成本與雜訊考量，現金或檔數守不住時可以先讓（ADR-0013 讓步順序）
 COST_NOISE_RELAXABLE_FOR = (RULE_CASH_MAX, RULE_STOCK_COUNT_MIN)
 
@@ -65,7 +72,8 @@ def opening_limits(
     for code in universe_codes:
         weight = current_weights.get(code, 0.0)
         limits.append(make_limit(code, SINGLE_STOCK_LIMIT, BY_OPENING, TIER_OFFICIAL,
-                                 f"單股上限 {limit_for(code):.0%}", max_weight=limit_for(code)))
+                                 f"單股上限 {limit_for(code):.0%}，加碼最多到 {limit_for(code) * settings.BUY_CAP_RATIO:.1%}",
+                                 max_weight=buy_cap_of(code, weight)))
         limits.append(make_limit(code, SHIFT_CAP, BY_OPENING, TIER_COST_NOISE,
                                  f"單日配置變動不超過 {shift:.0%}",
                                  max_weight=weight + shift, min_weight=max(weight - shift, 0.0)))

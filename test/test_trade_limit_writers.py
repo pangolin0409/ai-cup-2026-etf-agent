@@ -9,6 +9,7 @@ from config import settings
 from agents.selector import SelectorAgent
 from agents.strategist import StrategistAgent
 from orchestrator import open_trade_limits_node
+from utils.rules.trade_limit_writers import opening_limits
 from utils.rules.trade_limits import RULE_CASH_MAX, append_limits, effective_bounds
 
 ACCOUNT_VALUE = 1_000_000.0
@@ -40,13 +41,24 @@ def test_opening_writes_single_stock_and_shift_limits():
     limits = open_trade_limits_node(_opening_state())["trade_limits"]
     single_stock = _by_kind(limits, "single_stock_limit")
     assert set(single_stock) == {"2330", "2317"} | set(settings.TELECOM_DEFENSIVE_WHITELIST)
-    assert single_stock["2330"]["max_weight"] == settings.TSMC_ALLOCATION_LIMIT
-    assert single_stock["2317"]["max_weight"] == settings.OTHER_STOCK_ALLOCATION_LIMIT
+    assert single_stock["2330"]["max_weight"] == pytest.approx(settings.TSMC_ALLOCATION_LIMIT * settings.BUY_CAP_RATIO)
+    assert single_stock["2317"]["max_weight"] == pytest.approx(settings.OTHER_STOCK_ALLOCATION_LIMIT * settings.BUY_CAP_RATIO)
 
     shift = _by_kind(limits, "shift_cap")["2330"]
     current_weight = 1000 * 100 / ACCOUNT_VALUE
     assert shift["max_weight"] == pytest.approx(current_weight + settings.MAX_DAILY_ALLOCATION_SHIFT_PCT)
     assert shift["min_weight"] == pytest.approx(max(current_weight - settings.MAX_DAILY_ALLOCATION_SHIFT_PCT, 0.0))
+
+
+# TLW-06：★ 加碼留緩衝：空手最多買到上限 × BUY_CAP_RATIO；已在緩衝與上限之間的不加不砍；超過官方上限才砍回上限
+def test_opening_single_stock_limit_leaves_buy_buffer():
+    weights = {"BUF": 0.095, "OVER": 0.103}
+    limits = opening_limits(["NEW", "BUF", "OVER"], weights, set(), set())
+    single_stock = _by_kind(limits, "single_stock_limit")
+
+    assert single_stock["NEW"]["max_weight"] == pytest.approx(0.09)
+    assert single_stock["BUF"]["max_weight"] == pytest.approx(0.095)
+    assert single_stock["OVER"]["max_weight"] == pytest.approx(settings.OTHER_STOCK_ALLOCATION_LIMIT)
 
 
 # TLW-02：冷卻期中的空手股票上限 0；半導體防禦時半導體不加碼

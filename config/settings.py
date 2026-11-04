@@ -289,6 +289,9 @@ TARGET_INVESTMENT_RATIO = 1 - CASH_SAFETY_TARGET_MID  # 基礎投資率，現金
 TSMC_STOCK_CODE = "2330"
 TSMC_ALLOCATION_LIMIT = 0.25  # 2330 單支配置上限
 OTHER_STOCK_ALLOCATION_LIMIT = 0.10  # 其他單支配置上限
+# 加碼目標最多到上限 × 此值。下單用前日收盤價，官方用當日價驗加碼後權重，超限整批作廢、當天就記警告
+# （2026-11-04 2603 計畫 9.9976%，官方算 10.0598%）。0.9 倍時單日要漲 11% 以上才會破線，台股漲停 10%
+BUY_CAP_RATIO = 0.9
 SELL_HALF_POSITION_RATIO = 0.5  # 「賣 50%」的比例
 # 非 SELL 股票單日配置變動上限（限制帳第 3 級）：Allocator 每天從分數重算，不限制的話信號翻轉
 # 會讓一檔單日跳十幾個百分點（台積電曾 15%→3.8%，手續費 50 萬）

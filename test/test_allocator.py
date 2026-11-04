@@ -542,3 +542,59 @@ def test_alo28_snapshot_hides_unheld_bench_stocks():
     assert set(snapshot.signal_analysis) == {"A", "C"}
 
 
+
+
+def _run_with_ledger(signal_analysis: dict, holdings: dict, market_data: dict, layer2_scores: dict, cash: float) -> dict:
+    account_value = cash + sum(h["shares"] * market_data[code]["order_sizing_close"] for code, h in holdings.items())
+    state = {
+        "signal_analysis": signal_analysis,
+        "current_holdings": holdings,
+        "market_data": market_data,
+        "account_value": account_value,
+        "current_cash": cash,
+        "stock_details": {},
+        "candidate_pool": [{"code": code, "sector": "測試"} for code in market_data],
+        "semiconductor_risk_off": {"active": False},
+    }
+    return AllocatorAgent(layer2_scores_loader=lambda: layer2_scores).run(with_trade_limits(state))
+
+
+# ALO-31: ★ 加碼留緩衝連跑 3 天：S00 偏好最高、每天 BUY，股價連漲
+#   第 1 天加碼不超過 9%，隔天漲停也不破 10%；第 2 天漲到 9%～10% 之間不加不砍；第 3 天漲破 10% 才砍回上限
+def test_alo31_buy_cap_buffer_across_rising_days():
+    codes = [f"S{i:02d}" for i in range(12)]
+    layer2_scores = {code: 10.0 for code in codes} | {"S00": 100.0}
+    signal_analysis = {code: {"action": BUY, "confidence": 0.9, "position_action": {}} for code in codes}
+    prices = {code: 100.0 for code in codes}
+    holdings = {code: {"shares": 700_000, "avg_cost": 100.0, "holding_days": 5} for code in codes}  # 每檔 7%
+    cash = 1_000_000_000.0 - 12 * 700_000 * 100.0
+
+    def run_day() -> tuple[dict, float]:
+        market_data = {code: make_indicators(close=p, ma20=p, ma60=p, k=50, d=50) for code, p in prices.items()}
+        plan = _run_with_ledger(signal_analysis, holdings, market_data, layer2_scores, cash)["allocation_plan"]
+        account_value = cash + sum(holdings[c]["shares"] * prices[c] for c in codes)
+        return plan, account_value
+
+    def settle(plan: dict) -> float:
+        new_cash = cash - sum((plan[c]["target_shares"] - holdings[c]["shares"]) * prices[c] for c in codes)
+        for c in codes:
+            holdings[c]["shares"] = plan[c]["target_shares"]
+        return new_cash
+
+    plan, account_value = run_day()
+    day1_shares = plan["S00"]["target_shares"]
+    assert day1_shares > 700_000
+    assert day1_shares * 100.0 / account_value <= 0.09 + 1e-9
+    assert day1_shares * 110.0 / (account_value + day1_shares * 10.0) <= settings.OTHER_STOCK_ALLOCATION_LIMIT
+    cash = settle(plan)
+
+    prices["S00"] = 105.0  # 9% → 約 9.4%
+    plan, account_value = run_day()
+    assert 0.09 < day1_shares * 105.0 / account_value < settings.OTHER_STOCK_ALLOCATION_LIMIT
+    assert plan["S00"]["target_shares"] == day1_shares
+    cash = settle(plan)
+
+    prices["S00"] = 115.0  # 漲破 10%
+    plan, account_value = run_day()
+    assert day1_shares * 115.0 / account_value > settings.OTHER_STOCK_ALLOCATION_LIMIT
+    assert plan["S00"]["target_shares"] * 115.0 / account_value <= settings.OTHER_STOCK_ALLOCATION_LIMIT
