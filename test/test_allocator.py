@@ -598,3 +598,15 @@ def test_alo31_buy_cap_buffer_across_rising_days():
     plan, account_value = run_day()
     assert day1_shares * 115.0 / account_value > settings.OTHER_STOCK_ALLOCATION_LIMIT
     assert plan["S00"]["target_shares"] * 115.0 / account_value <= settings.OTHER_STOCK_ALLOCATION_LIMIT
+
+
+
+# ALO-32: ★ 沒有 Layer2 分數的空手股（Stage2 候補、大跌日官方名單續補，#41）平常偏好仍是 0：
+# 只有為守 20 檔讓步時才補最低偏好（見 solver），平常日的配置不因此改變
+def test_alo32_unscored_unheld_preference_stays_zero_outside_count_fill():
+    from agents.allocator.rules import build_preference
+
+    signals = {code: {"confidence": 0.5} for code in ["A", "B", "NEW"]}
+    preference = build_preference(["A", "B", "NEW"], ["A", "B", "NEW"], signals, {"A": 80.0, "B": 40.0}, set())
+
+    assert preference["NEW"] == 0.0

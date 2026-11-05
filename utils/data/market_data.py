@@ -421,28 +421,18 @@ class MarketDataLoader:
         return portfolio
 
     def load_candidate_pool(self) -> list[dict]:
-        """讀取候選股池（含產業別），供 Selector / Risk Checker 使用。
+        """候選池＝主辦方官方 150 檔（含產業別）：抓行情、開工限制帳、查產業、半導體判斷都從這裡來。
 
-        載入時會跟主辦方公告的 150 檔名單（official_doc/stock_150_list.csv）
-        交叉比對：候選池理論上一定要是這份官方名單的子集，2026-09-21 發現
-        candidate_pool.json 混進一檔不在名單內的股票（6805）才補上這個檢查——
-        candidate_pool.json 本身沒有任何跟官方名單對帳的機制，抓到就要大聲
-        失敗，不能讓壞資料靜默流到 Selector / Compliance。
+        不用 data/candidate_pool.json（Layer3 Stage2 約 48 檔）：大跌日 Selector 會從官方名單
+        續補，下游若只認 48 檔，續補股會沒有限制帳而被 Allocator 略過、產業變「未分類」（#41）。
+        Selector 的選股排序仍讀 Layer3 輸出，不受這裡影響。
         """
 
         if self._candidate_pool_cache is None:
-            with open(settings.CANDIDATE_POOL_PATH, encoding="utf-8") as f:
-                candidate_pool = json.load(f)["stocks"]
-
-            official_universe = load_official_stock_universe()
-            out_of_universe = [c["code"] for c in candidate_pool if c["code"] not in official_universe]
-            if out_of_universe:
-                raise MarketDataError(
-                    f"candidate_pool.json 有股票不在官方 150 檔名單內：{out_of_universe}，"
-                    "請確認 data/candidate_pool.json 內容"
-                )
-
-            self._candidate_pool_cache = candidate_pool
+            self._candidate_pool_cache = [
+                {"code": code, "name": info["name"], "sector": info["sector"]}
+                for code, info in load_official_stock_universe().items()
+            ]
         return self._candidate_pool_cache
 
     def load_historical_return(self) -> dict:

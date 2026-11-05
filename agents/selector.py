@@ -207,6 +207,45 @@ def backfill_from_stage2_ranking(
     return {"selected": selected, "backfilled": backfilled}
 
 
+def _is_bullish_aligned(indicators: dict) -> bool:
+    return indicators["close"] > indicators["MA20"] > indicators["MA60"]
+
+
+def backfill_from_official_universe(
+    selected: list[str],
+    universe_codes: list[str],
+    unavailable_codes: set[str],
+    market_data: dict,
+    target_min: int,
+) -> dict:
+    """Stage2 候補用完仍不足下限時，從官方 150 檔名單續補。
+
+    Stage2 只有約 48 檔，全面大跌時會被當日安全閥整批清空；停損賣掉的部位
+    沒有股票可接，檔數就守不住官方下限。官方名單外圍的股票沒經過 Layer1-3
+    審核，所以門檻比候補更嚴：除了過安全閥，還要收盤 > 月線 > 季線，不買
+    正在走弱的股票；依 calculate_selection_score 由高到低補。
+
+    Returns:
+        {"selected": [...], "backfilled": [...]}，格式同 backfill_from_stage2_ranking。
+    """
+
+    result = list(selected)
+    if len(result) >= target_min:
+        return {"selected": result, "backfilled": []}
+
+    eligible = [
+        code for code in universe_codes
+        if code not in result and code not in unavailable_codes and code in market_data
+        and not is_excluded_by_avoidance_rules(market_data[code])[0]
+        and _is_bullish_aligned(market_data[code])
+    ]
+    eligible.sort(key=lambda code: -calculate_selection_score(
+        market_data[code]["MA20"], market_data[code]["MA60"], market_data[code]["K"], market_data[code]["D"]
+    ))
+    backfilled = eligible[: target_min - len(result)]
+    return {"selected": result + backfilled, "backfilled": backfilled}
+
+
 def build_bench_from_stage2_ranking(
     stage2_ranked_codes: list[str], layer3_codes: set[str], selected: list[str], market_data: dict, size: int
 ) -> list[str]:
@@ -229,9 +268,43 @@ def build_bench_from_stage2_ranking(
     return bench
 
 
+def _backfill_to_target(
+    passed: list[str], stage2_ranked_codes: list[str], daily_excluded: dict, market_data: dict
+) -> dict:
+    """安全閥過關的不足下限時，從 Stage2 排序補。"""
+
+    if len(passed) >= settings.SELECTOR_TARGET_MIN:
+        return {"selected": list(passed), "backfilled": []}
+    return backfill_from_stage2_ranking(
+        passed, stage2_ranked_codes, set(daily_excluded), market_data, settings.SELECTOR_TARGET_MIN
+    )
+
+
+def _backfill_from_universe_after_swap(
+    selected: list[str], daily_excluded: dict, swapped_out: list[str], state: PipelineState
+) -> dict:
+    """排在半導體換股之後：先續補的話，電信股會被當一般股補進來，換股就以為不缺電信、不換掉半導體。
+    換出的半導體不能續補，否則防禦換股白做；防禦期間半導體一律不補，補進來也不准加碼。"""
+
+    candidate_pool = state.get("candidate_pool", [])
+    unavailable = set(daily_excluded) | set(swapped_out)
+    if state.get("semiconductor_risk_off", {}).get("active", False):
+        unavailable |= {c["code"] for c in candidate_pool if c.get("sector") == settings.SEMICONDUCTOR_SECTOR_NAME}
+    return backfill_from_official_universe(
+        selected, sorted(c["code"] for c in candidate_pool), unavailable, state["market_data"],
+        settings.SELECTOR_TARGET_MIN,
+    )
+
+
 def _build_stock_reason(
-    code: str, stage1_rationale: dict, backfilled_codes: set[str], telecom_swapped_in_codes: set[str]
+    code: str,
+    stage1_rationale: dict,
+    backfilled_codes: set[str],
+    telecom_swapped_in_codes: set[str],
+    universe_backfilled_codes: set[str] = frozenset(),
 ) -> str:
+    if code in universe_backfilled_codes:
+        return "【本日官方名單遞補】過當日安全閥且多頭排列（收盤 > 月線 > 季線），Stage2 候補已用完"
     if code in telecom_swapped_in_codes:
         return (
             "【半導體risk-off防禦換股】美股費半近期累積跌幅觸發風控訊號，"
@@ -297,6 +370,10 @@ def _build_selection_summary(selected: list, daily_excluded: dict, backfill_resu
         summary += f"；今日安全閥排除 {len(daily_excluded)} 檔：{list(daily_excluded.keys())}"
     if backfill_result["backfilled"]:
         summary += f"；遞補 {len(backfill_result['backfilled'])} 檔：{backfill_result['backfilled']}"
+    if backfill_result.get("universe_backfilled"):
+        summary += (
+            f"；官方名單遞補 {len(backfill_result['universe_backfilled'])} 檔：{backfill_result['universe_backfilled']}"
+        )
     return summary
 
 
@@ -340,19 +417,9 @@ class SelectorAgent(BaseAgent):
         avoidance_result = apply_daily_avoidance_check(final_selection["selected_codes"], market_data)
         daily_excluded = avoidance_result["excluded"]
 
-        backfill_result = {"selected": avoidance_result["passed"], "backfilled": []}
-        needs_stage2_ranking = len(avoidance_result["passed"]) < settings.SELECTOR_TARGET_MIN
         risk_off_active = state.get("semiconductor_risk_off", {}).get("active", False)
         stage2_ranked_codes = load_layer3_stage2_ranking()
-
-        if needs_stage2_ranking:
-            backfill_result = backfill_from_stage2_ranking(
-                avoidance_result["passed"],
-                stage2_ranked_codes,
-                set(daily_excluded),
-                market_data,
-                settings.SELECTOR_TARGET_MIN,
-            )
+        backfill_result = _backfill_to_target(avoidance_result["passed"], stage2_ranked_codes, daily_excluded, market_data)
 
         selected = backfill_result["selected"]
         telecom_swap_result = {"selected": selected, "swapped_out": [], "swapped_in": []}
@@ -361,6 +428,11 @@ class SelectorAgent(BaseAgent):
                 selected, state["candidate_pool"], stage2_ranked_codes
             )
             selected = telecom_swap_result["selected"]
+        universe_result = _backfill_from_universe_after_swap(
+            selected, daily_excluded, telecom_swap_result["swapped_out"], state
+        )
+        selected = universe_result["selected"]
+        backfill_result["universe_backfilled"] = universe_result["backfilled"]
 
         bench = build_bench_from_stage2_ranking(
             stage2_ranked_codes, set(final_selection["selected_codes"]), selected, market_data,
@@ -368,9 +440,12 @@ class SelectorAgent(BaseAgent):
         )
 
         backfilled_set = set(backfill_result["backfilled"])
+        universe_backfilled_set = set(backfill_result["universe_backfilled"])
         telecom_swapped_in_set = set(telecom_swap_result["swapped_in"])
         stock_details = {
-            code: {"reason": _build_stock_reason(code, stage1_rationale, backfilled_set, telecom_swapped_in_set)}
+            code: {"reason": _build_stock_reason(
+                code, stage1_rationale, backfilled_set, telecom_swapped_in_set, universe_backfilled_set
+            )}
             for code in selected
         }
         for code in bench:

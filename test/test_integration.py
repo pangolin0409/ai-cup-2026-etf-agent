@@ -485,6 +485,78 @@ def test_intg16_telecom_whitelist_gets_market_data_and_signal(monkeypatch):
     assert set(settings.TELECOM_DEFENSIVE_WHITELIST) <= set(signals)
 
 
+# INTG-20：★ 候選池＝整份官方名單＋產業（#41）：抓行情、開工限制帳、查產業都從候選池來，
+# 只放 Stage2 的 48 檔時，大跌日從官方名單續補的股票會被略過或算成「未分類」
+def test_intg20_candidate_pool_is_official_universe_with_sector(monkeypatch):
+    from utils.data import market_data as market_data_module
+
+    monkeypatch.setattr(
+        market_data_module, "load_official_stock_universe",
+        lambda: {"2207": {"name": "和泰車", "market_type": "上市", "sector": "汽車工業"},
+                 "2880": {"name": "華南金", "market_type": "上市", "sector": "金融保險"}},
+    )
+
+    pool = market_data_module.MarketDataLoader().load_candidate_pool()
+
+    assert pool == [
+        {"code": "2207", "name": "和泰車", "sector": "汽車工業"},
+        {"code": "2880", "name": "華南金", "sector": "金融保險"},
+    ]
+
+
+# INTG-21：★ 大跌日跨模組（#41，11/06 只剩 17 檔）：持股 17 檔、Layer3 其餘全被安全閥擋
+# → Selector 從官方名單續補 → Strategist → 正式開工限制帳 → Allocator 配到 ≥20 檔，續補股不超過單股上限
+def test_intg21_crash_day_universe_backfill_reaches_stock_count_min(monkeypatch):
+    import orchestrator
+    from agents import selector as selector_module
+
+    account_value = 1_000_000_000.0
+    held = [f"{3001 + i}" for i in range(17)]
+    crashed = [f"{3101 + i}" for i in range(3)]
+    universe_only = [f"{3201 + i}" for i in range(6)]
+    neutral = make_indicators(close=100, ma20=100, ma60=100, k=50, d=50)
+    market_data = {code: neutral for code in held}
+    market_data.update({code: make_indicators(close=100, ma20=100, ma60=100, k=50, d=50, recent_3day_change_pct=-0.08)
+                        for code in crashed})
+    market_data.update({code: make_indicators(close=110, ma20=105, ma60=100, k=60, d=50) for code in universe_only})
+    layer3 = held + crashed
+    monkeypatch.setattr(selector_module, "load_layer3_final_selection", lambda: {"selected_codes": layer3})
+    monkeypatch.setattr(selector_module, "load_layer3_stage2_ranking", lambda: layer3)
+    monkeypatch.setattr(selector_module, "load_layer3_stage1_rationale", lambda: {})
+    state = {
+        "date": "2026-11-06",
+        "market_data": market_data,
+        "current_holdings": {code: {"shares": 450_000, "avg_cost": 100.0, "holding_days": 10} for code in held},
+        "market_condition": {"is_large_decline": False, "index_change_pct": 0.0, "volatility_level": "NORMAL"},
+        "decision_sources": {},
+        "account_value": account_value,
+        "current_cash": account_value - 17 * 450_000 * 100.0,
+        "stock_details": {},
+        "candidate_pool": [{"code": c, "sector": f"產業{i % 6}"} for i, c in enumerate(layer3 + universe_only)],
+        "semiconductor_risk_off": {"active": False},
+    }
+
+    from utils.rules.trade_limits import append_limits
+
+    def merge(update: dict) -> None:  # 照 LangGraph 的 trade_limits reducer 合併
+        ledger = append_limits(state.get("trade_limits", []), update.pop("trade_limits", []))
+        state.update(update)
+        state["trade_limits"] = ledger
+
+    merge(orchestrator.open_trade_limits_node(state))
+    merge(selector_module.SelectorAgent().run(state))
+    merge(StrategistAgent(gemini_client=StubGeminiClient()).run(state))
+    # Layer2 分數只有 Layer3 名單有（正式檔約 40 檔）；官方名單續補股沒有分數
+    result = AllocatorAgent(layer2_scores_loader=lambda: {code: 50.0 for code in layer3}).run(state)
+
+    plan = result["allocation_plan"]
+    after = {code for code, p in plan.items() if p["target_shares"] > 0}
+    assert len(after) >= settings.SELECTOR_TARGET_MIN
+    assert after.isdisjoint(crashed)
+    for code in after & set(universe_only):
+        assert plan[code]["target_shares"] * 100.0 / account_value <= settings.OTHER_STOCK_ALLOCATION_LIMIT
+
+
 class _FakeEventLog:
     """只記 main.py 呼叫的順序，不寫檔；拿來鎖住事件的先後。"""
 

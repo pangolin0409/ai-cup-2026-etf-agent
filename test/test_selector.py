@@ -17,6 +17,7 @@ from agents.selector import (
     SelectorAgent,
     apply_daily_avoidance_check,
     apply_semiconductor_risk_off_swap,
+    backfill_from_official_universe,
     backfill_from_stage2_ranking,
     calculate_credibility_weighted_return,
     is_excluded_by_avoidance_rules,
@@ -387,3 +388,106 @@ def test_sel15_bench_skips_layer3_excluded_and_applies_avoidance(tmp_path, monke
     assert "C0" not in result["selected_stocks"]
     assert result["bench_stocks"] == ["B0", "B2"]  # C0 不回來當候補、B1 超買跳過、只取 2 檔
     assert "候補" in result["stock_details"]["B0"]["reason"]
+
+
+def _bullish(**overrides) -> dict:
+    """多頭排列（close > MA20 > MA60）、沒超買、沒重挫的指標。"""
+
+    return make_indicators(**{"close": 110, "ma20": 105, "ma60": 100, "k": 60, "d": 50, **overrides})
+
+
+# SEL-16: ★ 大跌日 Stage2 用完仍不足：從官方名單挑「過安全閥＋多頭排列」的，依動能分數高到低補
+def test_sel16_universe_backfill_picks_bullish_by_score():
+    market_data = {
+        "U1": _bullish(),  # 多頭、分數高
+        "U2": make_indicators(close=103, ma20=102, ma60=100, k=50, d=50),  # 多頭、分數低
+        "U3": make_indicators(close=95, ma20=100, ma60=105, k=50, d=50),  # 空頭排列 → 不補
+        "U4": _bullish(recent_3day_change_pct=-0.06),  # 安全閥擋掉 → 不補
+        "X1": _bullish(),  # 今天已被安全閥排除的代碼 → 不補
+    }
+
+    result = backfill_from_official_universe(
+        ["S1"], ["S1", "U2", "U1", "U3", "U4", "X1", "NODATA"], {"X1"}, market_data, target_min=3
+    )
+
+    assert result["selected"] == ["S1", "U1", "U2"]
+    assert result["backfilled"] == ["U1", "U2"]
+
+
+# SEL-17: 已達下限就不補（平常日行為不變）
+def test_sel17_universe_backfill_noop_when_target_met():
+    result = backfill_from_official_universe(["S1", "S2"], ["U1"], set(), {"U1": _bullish()}, target_min=2)
+
+    assert result == {"selected": ["S1", "S2"], "backfilled": []}
+
+
+# SEL-18: 官方名單合格股不夠時，補多少算多少，不報錯
+def test_sel18_universe_backfill_partial_when_pool_short():
+    result = backfill_from_official_universe(["S1"], ["U1"], set(), {"U1": _bullish()}, target_min=5)
+
+    assert result["selected"] == ["S1", "U1"]
+
+
+# SEL-19: ★ Agent 串接：Layer3＋Stage2 全被安全閥擋，從官方名單補足 target_min，理由標「官方名單遞補」
+def test_sel19_agent_backfills_from_official_universe(tmp_path, monkeypatch):
+    target_min = settings.SELECTOR_TARGET_MIN
+    crashed = [f"C{i}" for i in range(target_min)]
+    universe = [f"U{i}" for i in range(target_min)]
+    _write_layer3_fixture(tmp_path, monkeypatch, selected_codes=crashed, stage2_codes=crashed)
+    market_data = {code: _bullish(recent_3day_change_pct=-0.08) for code in crashed}
+    market_data.update({code: _bullish() for code in universe})
+
+    result = SelectorAgent().run({
+        "market_data": market_data,
+        "decision_sources": {},
+        "candidate_pool": [{"code": code, "sector": "金融保險"} for code in crashed + universe],
+    })
+
+    assert len(result["selected_stocks"]) == target_min
+    assert not set(result["selected_stocks"]) & set(crashed)
+    assert result["stock_details"]["U0"]["reason"].startswith("【本日官方名單遞補】")
+    assert "官方名單遞補" in result["selection_summary"]
+
+
+# SEL-20: ★ 半導體防禦期間，官方名單續補排在換股之後：電信股不能先被續補進來，害半導體沒被換掉
+def test_sel20_universe_backfill_runs_after_risk_off_swap(tmp_path, monkeypatch):
+    target_min = settings.SELECTOR_TARGET_MIN
+    layer3 = ["2330"] + [f"C{i}" for i in range(target_min - 1)]
+    _write_layer3_fixture(tmp_path, monkeypatch, selected_codes=layer3, stage2_codes=layer3)
+    telecom = list(settings.TELECOM_DEFENSIVE_WHITELIST)
+    market_data = {code: _bullish(recent_3day_change_pct=-0.08) for code in layer3[1:]}
+    market_data["2330"] = _bullish()
+    market_data.update({code: _bullish(k=80) for code in telecom})  # 分數最高，續補會先挑
+    market_data.update({code: _bullish() for code in ["U0", "U1"]})
+    candidate_pool = [{"code": code, "sector": "其他"} for code in layer3[1:] + telecom + ["U0", "U1"]]
+
+    result = SelectorAgent().run({
+        "market_data": market_data,
+        "decision_sources": {},
+        "candidate_pool": candidate_pool + [{"code": "2330", "sector": settings.SEMICONDUCTOR_SECTOR_NAME}],
+        "semiconductor_risk_off": {"active": True},
+    })
+
+    assert "2330" not in result["selected_stocks"]
+    assert "半導體risk-off防禦換股" in result["selection_summary"]
+
+
+# SEL-21: ★ 半導體防禦期間，官方名單續補跳過半導體（防禦期不加碼半導體，補進來也配不到錢）
+def test_sel21_universe_backfill_skips_semiconductor_during_risk_off(tmp_path, monkeypatch):
+    target_min = settings.SELECTOR_TARGET_MIN
+    crashed = [f"C{i}" for i in range(target_min)]
+    _write_layer3_fixture(tmp_path, monkeypatch, selected_codes=crashed, stage2_codes=crashed)
+    market_data = {code: _bullish(recent_3day_change_pct=-0.08) for code in crashed}
+    market_data.update({"S0": _bullish(k=80), "F0": _bullish()})
+    candidate_pool = [{"code": code, "sector": "其他"} for code in crashed + ["F0"]]
+    candidate_pool.append({"code": "S0", "sector": settings.SEMICONDUCTOR_SECTOR_NAME})
+
+    result = SelectorAgent().run({
+        "market_data": market_data,
+        "decision_sources": {},
+        "candidate_pool": candidate_pool,
+        "semiconductor_risk_off": {"active": True},
+    })
+
+    assert "S0" not in result["selected_stocks"]
+    assert "F0" in result["selected_stocks"]

@@ -161,6 +161,12 @@ def _held_hold(context: RelaxationContext) -> list[str]:
     return [code for code in context.signal_analysis if code in context.held_codes and context.action_of(code) == HOLD]
 
 
+def _unheld_buy(context: RelaxationContext) -> list[str]:
+    """空手 BUY 沒有限制可讓；列進來是為了補檔數時給偏好 0 的（沒 Layer2 分數）最低偏好。"""
+
+    return [code for code in context.main_codes if code not in context.held_codes and context.action_of(code) == BUY]
+
+
 def _unheld_hold(context: RelaxationContext) -> list[str]:
     ordered = list(dict.fromkeys(context.main_codes + context.bench_codes))
     return [code for code in ordered if code not in context.held_codes and context.action_of(code) == HOLD]
@@ -174,6 +180,7 @@ def _held_not_selling(context: RelaxationContext) -> list[str]:
 RELAXATION_STEPS = {
     RULE_STOCK_COUNT_MIN: (
         ("bench_buy", _bench_buy, {BENCH}),
+        ("unheld_buy", _unheld_buy, set()),
         ("unheld_hold", _unheld_hold, {HOLD_NO_ADD, BENCH}),
     ),
     RULE_CASH_MAX: (
@@ -220,8 +227,27 @@ class _Solver:
                 if not is_violated(rule, self.allocation, self.targets):
                     return
                 relaxations = relaxations_for(self.ledger, code, rule, kinds)
-                if relaxations and self._opens_room(code, relaxations):
+                opens_room = bool(relaxations) and self._opens_room(code, relaxations)
+                floored = rule == RULE_STOCK_COUNT_MIN and (opens_room or not kinds) and self._give_floor_preference(code)
+                if opens_room:
                     self.append(relaxations)
+                elif floored:
+                    self.allocation = self.fill()
+
+    def _give_floor_preference(self, code: str) -> bool:
+        """為檔數讓步的股票偏好是 0（空手又沒 Layer2 分數，例：大跌日官方名單續補，#41）時，給目前最低的正偏好。
+
+        偏好 0 讓了也分不到錢，檔數照樣守不住；最低偏好則排在審核過的股票後面。
+        只在補檔數時給：平常日沒分數的空手股偏好仍是 0，配置不變。回傳有沒有改。
+        """
+
+        if self.preference.get(code, 0.0) > 0:
+            return False
+        positive = [value for value in self.preference.values() if value > 0]
+        if not positive:
+            return False
+        self.preference = {**self.preference, code: min(positive)}
+        return True
 
     def _opens_room(self, code: str, relaxations: list[dict]) -> bool:
         """讓步後上限沒有變大（例：還有不可讓的防禦期、Half_Hold 限制）就不讓，帳本不留沒作用的讓步。"""
