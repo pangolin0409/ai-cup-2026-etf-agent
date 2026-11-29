@@ -107,6 +107,8 @@ class PipelineState(TypedDict, total=False):
     risk_attempt: int
     compliance_attempt: int
     selector_attempt: int
+    # 重選時 Selector 要多補幾檔：Allocator 讓步後仍不足 20 檔的缺額（orchestrator.prepare_reselection_node）
+    stock_count_shortfall: int
 
     # MVP 擴充欄位：LangGraph 的條件邊只能看 state，所以需要一個欄位記錄
     # 「這一輪 Allocator 重新配置，是為了回應 Risk Checker 還是 Compliance Checker
@@ -172,6 +174,7 @@ def create_initial_state(
         risk_attempt=0,
         compliance_attempt=0,
         selector_attempt=0,
+        stock_count_shortfall=0,
         pending_feedback_source=None,
         decision_sources={},
         feedback_history=[],

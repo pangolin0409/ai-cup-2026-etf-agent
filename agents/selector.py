@@ -65,18 +65,30 @@ def calculate_selection_score(ma20: float, ma60: float, k: float, d: float) -> f
     return round(ma_momentum_score + kd_momentum_score, 2)
 
 
-def is_excluded_by_avoidance_rules(indicators: dict) -> tuple[bool, str]:
+def is_excluded_by_avoidance_rules(indicators: dict, is_large_decline_day: bool = False) -> tuple[bool, str]:
     """【規避條件】：超買、近期連續下跌。這是「今天」才看得出來的當日安全閥，
     Layer1-3（一週跑一次）沒辦法涵蓋，新版 Selector 每天都要對候選名單重跑
     這個檢查。
 
     「極端低價或高價」需要跨股票的分布統計，MVP 先不實作，在 risk_notes 註明。
+
+    Args:
+        indicators: 單檔當日指標。
+        is_large_decline_day: 大跌日改用較寬的跌幅門檻；大盤全面下跌時個股跌幅
+            反映的是系統性風險，固定門檻會把幾乎整個候選池擋光。
+
+    Returns:
+        (是否排除, 原因)；沒排除時原因是空字串。
     """
 
     if indicators["K"] > indicators["K_90_percentile"]:
         return True, "K 值超買（K > 90分位線）"
-    if indicators.get("recent_3day_change_pct", 0.0) <= -0.05:
-        return True, "近 3 日累計下跌超過 5%，勢頭已破"
+    drop_threshold = (
+        settings.RECENT_DROP_EXCLUSION_PCT_LARGE_DECLINE_DAY if is_large_decline_day
+        else settings.RECENT_DROP_EXCLUSION_PCT
+    )
+    if indicators.get("recent_3day_change_pct", 0.0) <= drop_threshold:
+        return True, f"近 3 日累計下跌超過 {abs(drop_threshold):.0%}，勢頭已破"
     return False, ""
 
 
@@ -143,7 +155,7 @@ def load_layer3_stage1_rationale() -> dict:
     return {result["code"]: result for result in stage1_results}
 
 
-def apply_daily_avoidance_check(codes: list[str], market_data: dict) -> dict:
+def apply_daily_avoidance_check(codes: list[str], market_data: dict, is_large_decline_day: bool = False) -> dict:
     """對名單裡每一檔套用當日安全閥（今天的超買/近3日重挫）。
 
     Returns:
@@ -158,7 +170,7 @@ def apply_daily_avoidance_check(codes: list[str], market_data: dict) -> dict:
         if not indicators:
             excluded[code] = "查無今日市場數據"
             continue
-        is_excluded, reason = is_excluded_by_avoidance_rules(indicators)
+        is_excluded, reason = is_excluded_by_avoidance_rules(indicators, is_large_decline_day)
         if is_excluded:
             excluded[code] = reason
         else:
@@ -172,6 +184,7 @@ def backfill_from_stage2_ranking(
     unavailable_codes: set[str],
     market_data: dict,
     target_min: int,
+    is_large_decline_day: bool = False,
 ) -> dict:
     """今日安全閥踢掉太多檔、跌破官方下限時，從 Layer3 Stage2 的完整排序
     遞補下一名候選。
@@ -199,7 +212,7 @@ def backfill_from_stage2_ranking(
         indicators = market_data.get(code)
         if not indicators:
             continue
-        is_excluded, _ = is_excluded_by_avoidance_rules(indicators)
+        is_excluded, _ = is_excluded_by_avoidance_rules(indicators, is_large_decline_day)
         if is_excluded:
             continue
         selected.append(code)
@@ -217,6 +230,8 @@ def backfill_from_official_universe(
     unavailable_codes: set[str],
     market_data: dict,
     target_min: int,
+    is_large_decline_day: bool = False,
+    allow_below_ma20: bool = False,
 ) -> dict:
     """Stage2 候補用完仍不足下限時，從官方 150 檔名單續補。
 
@@ -224,6 +239,10 @@ def backfill_from_official_universe(
     沒有股票可接，檔數就守不住官方下限。官方名單外圍的股票沒經過 Layer1-3
     審核，所以門檻比候補更嚴：除了過安全閥，還要收盤 > 月線 > 季線，不買
     正在走弱的股票；依 calculate_selection_score 由高到低補。
+
+    allow_below_ma20：重選補缺額時才開。大跌日幾乎全市場跌破月線（2026-11-23 大盤 -6.4%，
+    148 檔過安全閥 48 檔、多頭排列只剩 2 檔），改收「月線 > 季線」（中期趨勢仍向上）；
+    多頭排列的仍排在前面。
 
     Returns:
         {"selected": [...], "backfilled": [...]}，格式同 backfill_from_stage2_ranking。
@@ -233,21 +252,29 @@ def backfill_from_official_universe(
     if len(result) >= target_min:
         return {"selected": result, "backfilled": []}
 
+    def trend_ok(indicators: dict) -> bool:
+        return _is_bullish_aligned(indicators) or (allow_below_ma20 and indicators["MA20"] > indicators["MA60"])
+
     eligible = [
         code for code in universe_codes
         if code not in result and code not in unavailable_codes and code in market_data
-        and not is_excluded_by_avoidance_rules(market_data[code])[0]
-        and _is_bullish_aligned(market_data[code])
+        and not is_excluded_by_avoidance_rules(market_data[code], is_large_decline_day)[0]
+        and trend_ok(market_data[code])
     ]
-    eligible.sort(key=lambda code: -calculate_selection_score(
+    eligible.sort(key=lambda code: (not _is_bullish_aligned(market_data[code]), -calculate_selection_score(
         market_data[code]["MA20"], market_data[code]["MA60"], market_data[code]["K"], market_data[code]["D"]
-    ))
+    )))
     backfilled = eligible[: target_min - len(result)]
     return {"selected": result + backfilled, "backfilled": backfilled}
 
 
 def build_bench_from_stage2_ranking(
-    stage2_ranked_codes: list[str], layer3_codes: set[str], selected: list[str], market_data: dict, size: int
+    stage2_ranked_codes: list[str],
+    layer3_codes: set[str],
+    selected: list[str],
+    market_data: dict,
+    size: int,
+    is_large_decline_day: bool = False,
 ) -> list[str]:
     """候補名單：Stage2 排序裡、最終名單以外的下幾名，一樣要過當日安全閥。
 
@@ -262,21 +289,26 @@ def build_bench_from_stage2_ranking(
         if code in layer3_codes or code in selected:
             continue
         indicators = market_data.get(code)
-        if not indicators or is_excluded_by_avoidance_rules(indicators)[0]:
+        if not indicators or is_excluded_by_avoidance_rules(indicators, is_large_decline_day)[0]:
             continue
         bench.append(code)
     return bench
 
 
 def _backfill_to_target(
-    passed: list[str], stage2_ranked_codes: list[str], daily_excluded: dict, market_data: dict
+    passed: list[str],
+    stage2_ranked_codes: list[str],
+    daily_excluded: dict,
+    market_data: dict,
+    is_large_decline_day: bool = False,
 ) -> dict:
     """安全閥過關的不足下限時，從 Stage2 排序補。"""
 
     if len(passed) >= settings.SELECTOR_TARGET_MIN:
         return {"selected": list(passed), "backfilled": []}
     return backfill_from_stage2_ranking(
-        passed, stage2_ranked_codes, set(daily_excluded), market_data, settings.SELECTOR_TARGET_MIN
+        passed, stage2_ranked_codes, set(daily_excluded), market_data, settings.SELECTOR_TARGET_MIN,
+        is_large_decline_day,
     )
 
 
@@ -284,15 +316,24 @@ def _backfill_from_universe_after_swap(
     selected: list[str], daily_excluded: dict, swapped_out: list[str], state: PipelineState
 ) -> dict:
     """排在半導體換股之後：先續補的話，電信股會被當一般股補進來，換股就以為不缺電信、不換掉半導體。
-    換出的半導體不能續補，否則防禦換股白做；防禦期間半導體一律不補，補進來也不准加碼。"""
+    換出的半導體不能續補，否則防禦換股白做；防禦期間半導體一律不補，補進來也不准加碼。
+
+    重選（state 有 stock_count_shortfall）時，名單裡有些股票配不到錢（硬停損出清、防禦期半導體），
+    所以在現有名單之外再多補缺額，趨勢門檻放寬到月線 > 季線；上一輪 Strategist 判賣出的不補回來。
+    """
 
     candidate_pool = state.get("candidate_pool", [])
     unavailable = set(daily_excluded) | set(swapped_out)
     if state.get("semiconductor_risk_off", {}).get("active", False):
         unavailable |= {c["code"] for c in candidate_pool if c.get("sector") == settings.SEMICONDUCTOR_SECTOR_NAME}
+    shortfall = state.get("stock_count_shortfall", 0)
+    target = settings.SELECTOR_TARGET_MIN
+    if shortfall > 0:
+        target = max(target, len(selected)) + shortfall
+        unavailable |= {code for code, signal in state.get("signal_analysis", {}).items() if signal.get("action") == "SELL"}
     return backfill_from_official_universe(
         selected, sorted(c["code"] for c in candidate_pool), unavailable, state["market_data"],
-        settings.SELECTOR_TARGET_MIN,
+        target, state.get("market_condition", {}).get("is_large_decline", False), allow_below_ma20=shortfall > 0,
     )
 
 
@@ -414,12 +455,17 @@ class SelectorAgent(BaseAgent):
         final_selection = load_layer3_final_selection()
         stage1_rationale = load_layer3_stage1_rationale()
 
-        avoidance_result = apply_daily_avoidance_check(final_selection["selected_codes"], market_data)
+        is_large_decline_day = state.get("market_condition", {}).get("is_large_decline", False)
+        avoidance_result = apply_daily_avoidance_check(
+            final_selection["selected_codes"], market_data, is_large_decline_day
+        )
         daily_excluded = avoidance_result["excluded"]
 
         risk_off_active = state.get("semiconductor_risk_off", {}).get("active", False)
         stage2_ranked_codes = load_layer3_stage2_ranking()
-        backfill_result = _backfill_to_target(avoidance_result["passed"], stage2_ranked_codes, daily_excluded, market_data)
+        backfill_result = _backfill_to_target(
+            avoidance_result["passed"], stage2_ranked_codes, daily_excluded, market_data, is_large_decline_day
+        )
 
         selected = backfill_result["selected"]
         telecom_swap_result = {"selected": selected, "swapped_out": [], "swapped_in": []}
@@ -436,7 +482,7 @@ class SelectorAgent(BaseAgent):
 
         bench = build_bench_from_stage2_ranking(
             stage2_ranked_codes, set(final_selection["selected_codes"]), selected, market_data,
-            settings.SELECTOR_BENCH_SIZE,
+            settings.SELECTOR_BENCH_SIZE, is_large_decline_day,
         )
 
         backfilled_set = set(backfill_result["backfilled"])

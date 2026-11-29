@@ -491,3 +491,130 @@ def test_sel21_universe_backfill_skips_semiconductor_during_risk_off(tmp_path, m
 
     assert "S0" not in result["selected_stocks"]
     assert "F0" in result["selected_stocks"]
+
+
+# SEL-22: ★ 大跌日 3 日跌 8%：未達大跌日門檻，不排除
+def test_sel22_large_decline_day_keeps_eight_percent_drop():
+    indicators = _bullish(recent_3day_change_pct=-0.08)
+
+    excluded, _ = is_excluded_by_avoidance_rules(indicators, is_large_decline_day=True)
+
+    assert excluded is False
+
+
+# SEL-23: 大跌日 3 日跌剛好 10%：仍排除（<= 判斷），理由要寫出大跌日門檻
+def test_sel23_large_decline_day_excludes_exactly_ten_percent_drop():
+    indicators = _bullish(recent_3day_change_pct=-0.10)
+
+    excluded, reason = is_excluded_by_avoidance_rules(indicators, is_large_decline_day=True)
+
+    assert excluded is True
+    assert "10%" in reason
+
+
+# SEL-24: 大跌日只放寬跌幅門檻，K 值超買照樣排除
+def test_sel24_large_decline_day_still_excludes_overbought():
+    indicators = _bullish(k=95, k_90_percentile=90)
+
+    excluded, reason = is_excluded_by_avoidance_rules(indicators, is_large_decline_day=True)
+
+    assert excluded is True
+    assert "超買" in reason
+
+
+# SEL-25: ★ Agent 串接：大跌日名單與候補名單都用放寬門檻，跌超過 10% 的仍擋
+def test_sel25_agent_applies_large_decline_threshold_to_list_and_bench(tmp_path, monkeypatch):
+    layer3 = [f"C{i}" for i in range(settings.SELECTOR_TARGET_MIN)]
+    _write_layer3_fixture(tmp_path, monkeypatch, selected_codes=layer3, stage2_codes=layer3 + ["B0", "B1"])
+    market_data = {code: _bullish(recent_3day_change_pct=-0.08) for code in layer3 + ["B0"]}
+    market_data["B1"] = _bullish(recent_3day_change_pct=-0.12)
+
+    result = SelectorAgent().run({
+        "market_data": market_data,
+        "decision_sources": {},
+        "market_condition": {"is_large_decline": True},
+    })
+
+    assert result["selected_stocks"] == layer3
+    assert result["bench_stocks"] == ["B0"]
+
+
+# SEL-26: ★ Agent 串接：大跌日 Stage2 候補與官方名單續補也用放寬門檻
+def test_sel26_agent_applies_large_decline_threshold_to_backfills(tmp_path, monkeypatch):
+    target_min = settings.SELECTOR_TARGET_MIN
+    layer3 = [f"C{i}" for i in range(target_min - 2)]
+    _write_layer3_fixture(tmp_path, monkeypatch, selected_codes=layer3, stage2_codes=layer3 + ["B0"])
+    market_data = {code: _bullish() for code in layer3}
+    market_data.update({code: _bullish(recent_3day_change_pct=-0.08) for code in ["B0", "U0"]})
+
+    result = SelectorAgent().run({
+        "market_data": market_data,
+        "decision_sources": {},
+        "market_condition": {"is_large_decline": True},
+        "candidate_pool": [{"code": code, "sector": "其他"} for code in layer3 + ["B0", "U0"]],
+    })
+
+    assert result["selected_stocks"] == layer3 + ["B0", "U0"]
+
+
+# SEL-27: ★ 連續兩天：大跌日放寬，隔天不是大跌日就恢復 -5%，放寬不會延續
+def test_sel27_threshold_returns_to_normal_the_day_after_large_decline(tmp_path, monkeypatch):
+    layer3 = [f"C{i}" for i in range(settings.SELECTOR_TARGET_MIN)]
+    _write_layer3_fixture(tmp_path, monkeypatch, selected_codes=layer3, stage2_codes=layer3)
+    market_data = {code: _bullish(recent_3day_change_pct=-0.08) for code in layer3}
+
+    def selected_on(is_large_decline: bool) -> list[str]:
+        return SelectorAgent().run({
+            "market_data": market_data,
+            "decision_sources": {},
+            "market_condition": {"is_large_decline": is_large_decline},
+        })["selected_stocks"]
+
+    assert selected_on(True) == layer3
+    assert selected_on(False) == []
+
+
+# SEL-28: ★ 重選補缺額（大跌日硬停損後檔數不足）：多頭排列的先補；不夠再放寬到「月線 > 季線」（今天跌破月線、
+# 中期趨勢仍向上）；上一輪判賣出的、空頭排列的不補
+def test_sel28_reselection_relaxes_trend_gate_to_ma20_above_ma60():
+    from agents.selector import _backfill_from_universe_after_swap
+
+    selected = [f"C{i}" for i in range(settings.SELECTOR_TARGET_MIN)]
+    market_data = {
+        "B0": _bullish(),  # 多頭排列 → 先補
+        "M1": make_indicators(close=95, ma20=104, ma60=100, k=60, d=50),  # 月線 > 季線、分數高
+        "M2": make_indicators(close=95, ma20=101, ma60=100, k=50, d=50),  # 月線 > 季線、分數低
+        "SOLD": make_indicators(close=95, ma20=110, ma60=100, k=70, d=50),  # 上一輪硬停損賣出
+        "DOWN": make_indicators(close=95, ma20=98, ma60=100, k=60, d=50),  # 月線 < 季線 → 不補
+    }
+    state = {
+        "candidate_pool": [{"code": code, "sector": "其他"} for code in market_data],
+        "market_data": market_data,
+        "market_condition": {"is_large_decline": True},
+        "signal_analysis": {"SOLD": {"action": "SELL"}},
+        "stock_count_shortfall": 3,
+    }
+
+    result = _backfill_from_universe_after_swap(selected, {}, [], state)
+
+    assert result["backfilled"] == ["B0", "M1", "M2"]
+
+
+# SEL-29: 平常（沒有缺額）的官方名單續補仍只補多頭排列，行為不變
+def test_sel29_universe_backfill_without_shortfall_keeps_bullish_gate():
+    from agents.selector import _backfill_from_universe_after_swap
+
+    selected = [f"C{i}" for i in range(settings.SELECTOR_TARGET_MIN - 2)]
+    market_data = {
+        "B0": _bullish(),
+        "M1": make_indicators(close=95, ma20=104, ma60=100, k=60, d=50),
+    }
+    state = {
+        "candidate_pool": [{"code": code, "sector": "其他"} for code in market_data],
+        "market_data": market_data,
+        "market_condition": {"is_large_decline": True},
+    }
+
+    result = _backfill_from_universe_after_swap(selected, {}, [], state)
+
+    assert result["backfilled"] == ["B0"]

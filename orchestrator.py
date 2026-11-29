@@ -31,6 +31,7 @@ from agents.strategist import StrategistAgent
 from utils.data.market_data import MarketDataLoader
 from utils.rules.reentry_cooldown import is_in_reentry_cooldown
 from utils.rules.trade_limit_writers import current_weights_of, opening_limits
+from utils.rules.trade_limits import RULE_STOCK_COUNT_MIN
 from utils.runtime.state_manager import PipelineState
 
 # ---------------------------------------------------------------------------
@@ -84,21 +85,40 @@ def open_trade_limits_node(state: PipelineState) -> dict:
     return {"trade_limits": opening_limits(universe, weights, cooldown_codes, risk_off_semiconductor_codes)}
 
 
-def prepare_reselection_node(state: PipelineState) -> dict:
-    """Layer 2：合規出現 CRITICAL_FAILURE 時，重置 Layer 1 的重試預算，回到 Selector。"""
+def _is_stock_count_unresolved(state: PipelineState) -> bool:
+    return RULE_STOCK_COUNT_MIN in state.get("adjustment_history", {}).get("unresolved_rules", [])
 
+
+def _stock_count_shortfall(state: PipelineState) -> int:
+    planned = sum(1 for item in state.get("allocation_plan", {}).values() if item.get("target_shares", 0) > 0)
+    return max(settings.SELECTOR_TARGET_MIN - planned, 0)
+
+
+def prepare_reselection_node(state: PipelineState) -> dict:
+    """Layer 2：合規出現 CRITICAL_FAILURE，或 Allocator 讓步後仍不足 20 檔時，重置 Layer 1 的重試預算，回到 Selector。
+
+    檔數不足時記下缺幾檔，Selector 從官方名單多補這麼多檔。缺額是在 Strategist 之後才知道的
+    （例：大跌日硬停損出清、防禦期半導體配不到錢），Selector 第一輪看不到。
+    """
+
+    shortfall = _stock_count_shortfall(state) if _is_stock_count_unresolved(state) else 0
+    issue = (
+        f"讓步後持股檔數仍差 {shortfall} 檔，Allocator 調整無法修復" if shortfall
+        else "現金為負等關鍵違規，Allocator 調整無法修復"
+    )
     feedback_history = list(state.get("feedback_history", []))
     feedback_history.append(
         {
             "iteration": state.get("selector_attempt", 0) + 1,
             "from": "Compliance Checker",
             "to": "Selector",
-            "issue": "現金為負等關鍵違規，Allocator 調整無法修復",
+            "issue": issue,
             "adjustment": "重新選股後，重新走一輪 Risk / Compliance 檢查",
         }
     )
     return {
         "selector_attempt": state.get("selector_attempt", 0) + 1,
+        "stock_count_shortfall": shortfall,
         "risk_attempt": 0,
         "compliance_attempt": 0,
         "pending_feedback_source": None,
@@ -127,6 +147,8 @@ def decide_after_compliance(state: PipelineState) -> str:
         if state.get("selector_attempt", 0) < 1:
             return "RESELECT_STOCKS"
         return "PROCEED_TO_META"  # 已經重選過一次，不再重試，交給 Meta 降級到現金
+    if _is_stock_count_unresolved(state) and state.get("selector_attempt", 0) < 1:
+        return "RESELECT_STOCKS"  # Allocator 已讓步到底，重算也補不出股票，要回 Selector 補
     return "FEEDBACK_TO_ALLOCATOR"  # FAIL_WITH_FEEDBACK
 
 

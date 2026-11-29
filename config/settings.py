@@ -186,6 +186,11 @@ OVERSOLD_PERCENTILE = 0.1  # K 值超賣分位線
 MA_GOLDEN_CROSS_STRONG_RATIO = 1.01  # MA20 > MA60 * 此比例 視為「強勢上漲」
 MA_GOLDEN_CROSS_NORMAL_RATIO = 1.00  # MA20 > MA60 * 此比例 視為「中等訊號」
 LARGE_MARKET_DECLINE_PCT = -0.03  # 大盤跌幅超過此值視為「大跌日」
+RECENT_DROP_EXCLUSION_PCT = -0.05  # 近 3 日累計跌幅達此值，當日安全閥排除
+# 全面重挫時固定 -5% 會整批擋光，檔數守不住官方 20 檔下限。
+# 2026-11-06 實測（大盤 -4.79%，官方 148 檔 3 日跌幅中位數 -10.5%）：
+# -5% 排除 116 檔、名單加候補 12 檔；-10% 名單加候補 29 檔（#41）。
+RECENT_DROP_EXCLUSION_PCT_LARGE_DECLINE_DAY = -0.10
 
 # 停損規則（strategist.txt 類型 1 - 硬停損）
 HARD_STOP_LOSS_PARTIAL_TRIGGER_PCT = -0.05  # 跌幅超過 -5% 觸發，賣 50%

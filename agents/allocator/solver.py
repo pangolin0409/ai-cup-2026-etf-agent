@@ -179,6 +179,8 @@ def _held_not_selling(context: RelaxationContext) -> list[str]:
 # 讓步順序（ADR-0013 決策 5）：(步驟名, 挑股票, 這一步可以讓掉的限制種類)
 RELAXATION_STEPS = {
     RULE_STOCK_COUNT_MIN: (
+        # 已持有不賣的先保住：不用新買，且沒分數（例：前一天續補進來）偏好是 0 時會被賣光
+        ("held_not_selling", _held_not_selling, set()),
         ("bench_buy", _bench_buy, {BENCH}),
         ("unheld_buy", _unheld_buy, set()),
         ("unheld_hold", _unheld_hold, {HOLD_NO_ADD, BENCH}),
@@ -228,7 +230,10 @@ class _Solver:
                     return
                 relaxations = relaxations_for(self.ledger, code, rule, kinds)
                 opens_room = bool(relaxations) and self._opens_room(code, relaxations)
-                floored = rule == RULE_STOCK_COUNT_MIN and (opens_room or not kinds) and self._give_floor_preference(code)
+                # 退件重算時，前一輪的讓步筆已在帳本（區間已開），但偏好每輪從頭算，仍要重給最低偏好
+                already_open = effective_bounds(self.ledger, code).upper > POSITIVE_ALLOCATION_EPSILON
+                floored = (rule == RULE_STOCK_COUNT_MIN and (opens_room or not kinds or already_open)
+                           and self._give_floor_preference(code))
                 if opens_room:
                     self.append(relaxations)
                 elif floored:

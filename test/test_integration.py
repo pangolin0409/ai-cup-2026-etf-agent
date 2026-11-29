@@ -557,6 +557,246 @@ def test_intg21_crash_day_universe_backfill_reaches_stock_count_min(monkeypatch)
         assert plan[code]["target_shares"] * 100.0 / account_value <= settings.OTHER_STOCK_ALLOCATION_LIMIT
 
 
+# INTG-22：★ 大跌日跨模組：持股 17 檔、名單股 3 日跌 8%，放寬門檻後 Allocator 配到 ≥20 檔；跌 12% 的不配
+def test_intg22_large_decline_threshold_reaches_stock_count_min(monkeypatch):
+    import orchestrator
+    from agents import selector as selector_module
+    from utils.rules.trade_limits import append_limits
+
+    account_value = 1_000_000_000.0
+    held = [f"{3001 + i}" for i in range(17)]
+    moderate_drop = [f"{3101 + i}" for i in range(6)]
+    severe_drop = [f"{3201 + i}" for i in range(3)]
+    market_data = {code: make_indicators(close=100, ma20=100, ma60=100, k=50, d=50) for code in held}
+    market_data.update({code: make_indicators(close=100, ma20=100, ma60=100, k=50, d=50, recent_3day_change_pct=-0.08)
+                        for code in moderate_drop})
+    market_data.update({code: make_indicators(close=100, ma20=100, ma60=100, k=50, d=50, recent_3day_change_pct=-0.12)
+                        for code in severe_drop})
+    layer3 = held + moderate_drop + severe_drop
+    monkeypatch.setattr(selector_module, "load_layer3_final_selection", lambda: {"selected_codes": layer3})
+    monkeypatch.setattr(selector_module, "load_layer3_stage2_ranking", lambda: layer3)
+    monkeypatch.setattr(selector_module, "load_layer3_stage1_rationale", lambda: {})
+    state = {
+        "date": "2026-11-09",
+        "market_data": market_data,
+        "current_holdings": {code: {"shares": 450_000, "avg_cost": 100.0, "holding_days": 10} for code in held},
+        "market_condition": {"is_large_decline": True, "index_change_pct": -0.048, "volatility_level": "HIGH"},
+        "decision_sources": {},
+        "account_value": account_value,
+        "current_cash": account_value - 17 * 450_000 * 100.0,
+        "stock_details": {},
+        "candidate_pool": [{"code": c, "sector": f"產業{i % 6}"} for i, c in enumerate(layer3)],
+        "semiconductor_risk_off": {"active": False},
+    }
+
+    def merge(update: dict) -> None:  # 照 LangGraph 的 trade_limits reducer 合併
+        ledger = append_limits(state.get("trade_limits", []), update.pop("trade_limits", []))
+        state.update(update)
+        state["trade_limits"] = ledger
+
+    merge(orchestrator.open_trade_limits_node(state))
+    merge(selector_module.SelectorAgent().run(state))
+    merge(StrategistAgent(gemini_client=StubGeminiClient()).run(state))
+    result = AllocatorAgent(layer2_scores_loader=lambda: {code: 50.0 for code in layer3}).run(state)
+
+    plan = result["allocation_plan"]
+    after = {code for code, p in plan.items() if p["target_shares"] > 0}
+    assert len(after) >= settings.SELECTOR_TARGET_MIN
+    assert after.isdisjoint(severe_drop)
+
+
+# INTG-23：★ Allocator 讓步後仍守不住 20 檔 → 合規不再退回 Allocator（重算也補不出股票），改回 Selector 補缺額；
+# 已重選過一次就照舊退回 Allocator，不無限重選
+def test_intg23_unresolved_stock_count_routes_to_reselection():
+    from agents.compliance_checker import FAIL_WITH_FEEDBACK
+
+    plan = {f"c{i}": {"target_shares": 1000} for i in range(16)}
+    plan["sold"] = {"target_shares": 0}
+    state = {
+        "compliance_check": {"compliance_status": FAIL_WITH_FEEDBACK},
+        "adjustment_history": {"unresolved_rules": ["stock_count_min"]},
+        "allocation_plan": plan,
+        "selector_attempt": 0,
+        "feedback_history": [],
+    }
+
+    assert decide_after_compliance(state) == "RESELECT_STOCKS"
+    update = prepare_reselection_node(state)
+    assert update["stock_count_shortfall"] == settings.SELECTOR_TARGET_MIN - 16
+    assert update["selector_attempt"] == 1
+    assert "檔數" in update["feedback_history"][-1]["issue"]
+
+    assert decide_after_compliance({**state, "selector_attempt": 1}) == "FEEDBACK_TO_ALLOCATOR"
+    cash_only = {**state, "adjustment_history": {"unresolved_rules": ["cash_max"]}}
+    assert decide_after_compliance(cash_only) == "FEEDBACK_TO_ALLOCATOR"
+
+
+# INTG-24：★ 跨模組（11/23 只剩 16 檔）：Selector 選滿 20 檔，Strategist 硬停損出清其中 6 檔
+# → Allocator 守不住 → 重選補缺額（跳過剛被停損的股票）→ Strategist → Allocator 配到 ≥20 檔
+def test_intg24_hard_stops_after_selection_backfilled_by_reselection(monkeypatch):
+    import orchestrator
+    from agents import selector as selector_module
+    from utils.rules.trade_limits import append_limits
+
+    account_value = 1_000_000_000.0
+    held = [f"{3001 + i}" for i in range(20)]
+    stopped = held[:6]
+    universe_only = [f"{3201 + i}" for i in range(8)]
+    market_data = {code: make_indicators(close=100, ma20=100, ma60=100, k=50, d=50) for code in held}
+    # 跌 10%（> 7% 全賣），但仍多頭排列：測重選不會把剛停損的補回來
+    market_data.update({code: make_indicators(close=90, ma20=85, ma60=80, k=60, d=50) for code in stopped})
+    market_data.update({code: make_indicators(close=110, ma20=105, ma60=100, k=60, d=50) for code in universe_only})
+    monkeypatch.setattr(selector_module, "load_layer3_final_selection", lambda: {"selected_codes": held})
+    monkeypatch.setattr(selector_module, "load_layer3_stage2_ranking", lambda: held)
+    monkeypatch.setattr(selector_module, "load_layer3_stage1_rationale", lambda: {})
+    state = {
+        "date": "2026-11-23",
+        "market_data": market_data,
+        "current_holdings": {code: {"shares": 400_000, "avg_cost": 100.0, "holding_days": 10} for code in held},
+        "market_condition": {"is_large_decline": True, "index_change_pct": -0.064, "volatility_level": "HIGH"},
+        "decision_sources": {},
+        "account_value": account_value,
+        "current_cash": account_value - 20 * 400_000 * 100.0,
+        "stock_details": {},
+        "candidate_pool": [{"code": c, "sector": f"產業{i % 6}"} for i, c in enumerate(held + universe_only)],
+        "semiconductor_risk_off": {"active": False},
+        "selector_attempt": 0,
+        "feedback_history": [],
+    }
+
+    def merge(update: dict) -> None:  # 照 LangGraph 的 trade_limits reducer 合併
+        ledger = append_limits(state.get("trade_limits", []), update.pop("trade_limits", []))
+        state.update(update)
+        state["trade_limits"] = ledger
+
+    def select_signal_allocate() -> None:
+        merge(selector_module.SelectorAgent().run(state))
+        merge(StrategistAgent(gemini_client=StubGeminiClient()).run(state))
+        merge(AllocatorAgent(layer2_scores_loader=lambda: {code: 50.0 for code in held}).run(state))
+
+    merge(orchestrator.open_trade_limits_node(state))
+    select_signal_allocate()
+    assert "stock_count_min" in state["adjustment_history"]["unresolved_rules"]
+
+    merge(prepare_reselection_node(state))
+    select_signal_allocate()
+
+    after = {code for code, p in state["allocation_plan"].items() if p["target_shares"] > 0}
+    assert len(after) >= settings.SELECTOR_TARGET_MIN
+    assert after.isdisjoint(stopped)
+    assert state["adjustment_history"]["unresolved_rules"] == []
+
+
+# INTG-25：★ 跨模組（11/23 第二輪 17→16 檔）：重選補進的空手觀望股（沒 Layer2 分數）
+# 在合規退件重算那一輪不能被洗掉——讓步筆已在帳本，仍要給最低偏好
+def test_intg25_reselected_hold_stock_survives_compliance_feedback_round(monkeypatch):
+    import orchestrator
+    from agents import selector as selector_module
+    from agents.compliance_checker import FAIL_WITH_FEEDBACK
+    from utils.rules.trade_limits import append_limits
+
+    account_value = 1_000_000_000.0
+    held = [f"{3001 + i}" for i in range(20)]
+    stopped = held[:4]
+    universe_only = ["3201", "3202"]  # 跌破月線、月線仍 > 季線、K < D → Strategist 判觀望
+    market_data = {code: make_indicators(close=100, ma20=100, ma60=100, k=50, d=50) for code in held}
+    market_data.update({code: make_indicators(close=90, ma20=85, ma60=80, k=60, d=50) for code in stopped})
+    market_data.update({code: make_indicators(close=95, ma20=104, ma60=100, k=40, d=50) for code in universe_only})
+    monkeypatch.setattr(selector_module, "load_layer3_final_selection", lambda: {"selected_codes": held})
+    monkeypatch.setattr(selector_module, "load_layer3_stage2_ranking", lambda: held)
+    monkeypatch.setattr(selector_module, "load_layer3_stage1_rationale", lambda: {})
+    state = {
+        "date": "2026-11-23",
+        "market_data": market_data,
+        "current_holdings": {code: {"shares": 400_000, "avg_cost": 100.0, "holding_days": 10} for code in held},
+        "market_condition": {"is_large_decline": True, "index_change_pct": -0.064, "volatility_level": "HIGH"},
+        "decision_sources": {},
+        "account_value": account_value,
+        "current_cash": account_value - 20 * 400_000 * 100.0,
+        "stock_details": {},
+        "candidate_pool": [{"code": c, "sector": f"產業{i % 6}"} for i, c in enumerate(held + universe_only)],
+        "semiconductor_risk_off": {"active": False},
+        "selector_attempt": 0,
+        "feedback_history": [],
+    }
+
+    def merge(update: dict) -> None:  # 照 LangGraph 的 trade_limits reducer 合併
+        ledger = append_limits(state.get("trade_limits", []), update.pop("trade_limits", []))
+        state.update(update)
+        state["trade_limits"] = ledger
+
+    def allocate() -> set:
+        merge(AllocatorAgent(layer2_scores_loader=lambda: {code: 50.0 for code in held}).run(state))
+        return {code for code, p in state["allocation_plan"].items() if p["target_shares"] > 0}
+
+    merge(orchestrator.open_trade_limits_node(state))
+    merge(selector_module.SelectorAgent().run(state))
+    merge(StrategistAgent(gemini_client=StubGeminiClient()).run(state))
+    allocate()
+    merge(prepare_reselection_node(state))
+    merge(selector_module.SelectorAgent().run(state))
+    merge(StrategistAgent(gemini_client=StubGeminiClient()).run(state))
+    after_reselect = allocate()
+    assert set(universe_only) <= after_reselect
+
+    state["pending_feedback_source"] = "compliance"
+    state["compliance_check"] = {
+        "compliance_status": FAIL_WITH_FEEDBACK,
+        "feedback_to_allocator": {"stock_count_adjustment": {"current": len(after_reselect)}},
+    }
+    after_feedback = allocate()
+
+    assert set(universe_only) <= after_feedback
+    assert len(after_feedback) >= len(after_reselect)
+
+
+# INTG-26：★ 續補股第二天（11/24 只剩 17 檔）：前一天從官方名單續補買進的股票（沒 Layer2 分數），
+# 今天已持有、Strategist 判觀望 → 檔數不足時不能因偏好 0 被賣光，要保住
+def test_intg26_held_unscored_hold_stock_kept_when_short_of_count(monkeypatch):
+    import orchestrator
+    from agents import selector as selector_module
+    from utils.rules.trade_limits import append_limits
+
+    account_value = 1_000_000_000.0
+    scored = [f"{3001 + i}" for i in range(16)]
+    backfilled_yesterday = ["3201", "3202", "3203", "3204"]  # 不在 Layer3、非多頭排列 → 今天不會再被續補選進
+    held = scored + backfilled_yesterday
+    market_data = {code: make_indicators(close=100, ma20=100, ma60=100, k=50, d=50) for code in held}
+    monkeypatch.setattr(selector_module, "load_layer3_final_selection", lambda: {"selected_codes": scored})
+    monkeypatch.setattr(selector_module, "load_layer3_stage2_ranking", lambda: scored)
+    monkeypatch.setattr(selector_module, "load_layer3_stage1_rationale", lambda: {})
+    state = {
+        "date": "2026-11-24",
+        "market_data": market_data,
+        "current_holdings": {code: {"shares": 400_000, "avg_cost": 100.0, "holding_days": 1} for code in held},
+        "market_condition": {"is_large_decline": False, "index_change_pct": 0.0, "volatility_level": "NORMAL"},
+        "decision_sources": {},
+        "account_value": account_value,
+        "current_cash": account_value - 20 * 400_000 * 100.0,
+        "stock_details": {},
+        "candidate_pool": [{"code": c, "sector": f"產業{i % 6}"} for i, c in enumerate(held)],
+        "semiconductor_risk_off": {"active": False},
+        "selector_attempt": 0,
+        "feedback_history": [],
+    }
+
+    def merge(update: dict) -> None:  # 照 LangGraph 的 trade_limits reducer 合併
+        ledger = append_limits(state.get("trade_limits", []), update.pop("trade_limits", []))
+        state.update(update)
+        state["trade_limits"] = ledger
+
+    merge(orchestrator.open_trade_limits_node(state))
+    merge(selector_module.SelectorAgent().run(state))
+    merge(StrategistAgent(gemini_client=StubGeminiClient()).run(state))
+    assert all(state["signal_analysis"][code]["action"] == "HOLD" for code in backfilled_yesterday), {c: state["signal_analysis"].get(c) for c in backfilled_yesterday}
+    merge(AllocatorAgent(layer2_scores_loader=lambda: {code: 50.0 for code in scored}).run(state))
+
+    after = {code for code, p in state["allocation_plan"].items() if p["target_shares"] > 0}
+    assert set(backfilled_yesterday) <= after
+    assert len(after) >= settings.SELECTOR_TARGET_MIN
+    assert state["adjustment_history"]["unresolved_rules"] == []
+
+
 class _FakeEventLog:
     """只記 main.py 呼叫的順序，不寫檔；拿來鎖住事件的先後。"""
 
