@@ -1,6 +1,6 @@
 # 系統架構
 
-> 依 2026-10-20 的程式碼整理（跨天記憶庫 #26、資料包結算、事件檔、雙軌程式碼刪除 #18 之後）。
+> 依 2026-11-29 的程式碼整理（第 2 節補上 #41 檔數不足重選；第 1 節拆成兩張圖）。
 > 架構有變動時請一併更新本檔。
 
 系統分成兩個節奏不同的部分：
@@ -15,84 +15,51 @@
 
 ## 1. 系統架構圖
 
+> 給第一次看的人：先讀 [README](../README.md) 的總覽圖，再回來看這裡的檔案層級。
+
+### 1.1 三段程式與它們讀寫的檔案
+
 ```mermaid
-flowchart TB
-    subgraph EXT["外部資料源"]
-        YF["yfinance<br/>個股 OHLC、0050、^SOX"]
-        TWSE["TWSE<br/>上市收盤行情、成交均價、月營收"]
-        TPEX["TPEx<br/>上櫃收盤行情、成交均價、月營收"]
-        FM["Fundmeow<br/>主動型 ETF 持股"]
-        DOCS["法說會文本<br/>玉山市場展望報告"]
-        GEM["Google Gemini"]
-        PACK["主辦方資料包<br/>（後台下載，正式模式）"]
+flowchart LR
+    subgraph WEEKLY["每週選股（週五晚）"]
+        L1["Layer1<br/>基本面硬濾網"] --> L2["Layer2<br/>多因子打分"] --> L3["Layer3 🤖<br/>總經＋法說會<br/>裁切 20–30 檔"]
     end
 
-    subgraph WEEKLY["每週選股 stock_selection/（/weekly-selection，週五晚）"]
-        L1["run_layer1.py<br/>基本面硬濾網"]
-        L2["run_layer2.py<br/>動能／法人籌碼／營收加速度打分"]
-        L3["run_layer3.py<br/>Stage1 總經旗標 + Stage2 跨股排序<br/>裁切到 20–30 檔、白話總結"]
-        L1 --> L2 --> L3
+    subgraph DAILY["寫 D-Plan：main.py（T-1 晚）"]
+        PRE["前置檢查<br/>交易日、持倉已結算、<br/>SOX risk-off"] --> GRAPH["LangGraph 🤖<br/>6 個 Agent<br/>（見第 2 節）"] --> POST["D-Plan<br/>產生與驗證"]
     end
 
-    subgraph DAILY["寫 D-Plan main.py（T 開盤前）"]
-        PRE["前置作業<br/>交易日檢查、持倉已結算到 T-1、<br/>更新 ETF 持股、讀記憶庫、SOX risk-off"]
-        GRAPH["LangGraph Orchestrator<br/>（見第 2 節）<br/>委託股數用交易所 T-1 收盤價"]
-        POST["後置作業<br/>D-Plan 產生與驗證、計畫紀錄＋記憶提案、<br/>跨日合規追蹤"]
-        PRE --> GRAPH --> POST
+    subgraph SETTLE["結算：settle.py（T 收盤後）"]
+        STL["匯入主辦方資料包<br/>回寫持倉、落定記憶"]
     end
 
-    subgraph SETTLE["結算 settle.py（T 收盤後）"]
-        STL["正式：匯入主辦方資料包<br/>練習：T 日均價模擬成交 → 包成資料包<br/>兩者都走 import_datapack()"]
-    end
+    SELF[("stock_selection/output/<br/>候選名單")]
+    PLAN[("data/plan_records/<br/>計畫紀錄")]
+    PORT[("current_portfolio.json<br/>memory_store.json")]
+    DPLAN[("reports/作業日/<br/>D-Plan JSON")]
 
-    subgraph STORE["本地狀態檔"]
-        SEL[("stock_selection/output/<br/>layer2_candidates.csv<br/>layer3_final_selection.json<br/>layer3_plain_summary.json")]
-        PORT[("data/current_portfolio.json<br/>data/portfolio_history/")]
-        MEM[("跨天記憶庫（ADR-0012）<br/>data/memory_store.json<br/>data/memory_history/<br/>倉位標籤、冷卻期、超限寬限期、<br/>risk-off、Active Share 連續天數")]
-        PLAN[("data/plan_records/<br/>plan_&lt;date&gt;.json<br/>（盤前持倉、委託、記憶提案）")]
-        WARN[("data/warning_log.json<br/>警告紀錄")]
-        DPK[("reports/作業日/<br/>匯入過的資料包（與 D-Plan、報告書同資料夾）")]
-        ETF[("data/active_etf_holdings.json")]
-    end
+    L3 --> SELF --> GRAPH
+    POST --> DPLAN -->|人工繳交| SUBMIT["主辦方"]
+    POST --> PLAN --> STL
+    STL --> PORT --> PRE
 
-    subgraph OUT["產出 reports/、logs/"]
-        DPLAN["D-Plan_&lt;team&gt;_&lt;date&gt;.json<br/>（官方 schema v4.3 驗證）"]
-        RPT["decision_report_&lt;date&gt;.txt"]
-        LOG["每日執行日誌、推論撰寫紀錄"]
-        EVT["每晚異常事件檔<br/>logs/events/&lt;作業日&gt;.jsonl<br/>（ADR-0011）"]
-    end
-
-    TWSE & TPEX & YF --> L1
-    TWSE & TPEX & YF --> L2
-    DOCS --> L3
-    GEM --> L3
-    L2 --> SEL
-    L3 --> SEL
-
-    FM --> ETF
-    SEL --> GRAPH
-    PORT --> PRE
-    MEM --> PRE
-    ETF --> GRAPH
-    YF --> GRAPH
-    TWSE & TPEX --> GRAPH
-    GEM --> GRAPH
-    WARN <--> POST
-
-    POST --> DPLAN & RPT & LOG
-    POST --> PLAN
-    PLAN --> STL
-    PACK --> STL
-    TWSE & TPEX --> STL
-    STL --> PORT
-    STL -->|"記憶提案＋實際成交<br/>落定"| MEM
-    STL --> DPK
-    PRE & POST & STL --> EVT
-    EVT --> SKILL["/daily-run skill<br/>判斷能不能上傳"]
-
-    SUBMIT["人工繳交<br/>（先到後台庫存明細核對賣出股數）"]
-    DPLAN --> SUBMIT
+    classDef llm fill:#fde7c8,stroke:#d08a2b
+    class L3,GRAPH llm
 ```
+
+- 每晚 `main.py`、`settle.py` 的異常都寫進 `logs/events/<作業日>.jsonl`（ADR-0011），`/daily-run` 據此判斷能不能上傳。
+- 執行日誌、報告書寫在 `logs/`、`reports/`。
+
+### 1.2 外部資料源用在哪
+
+| 資料源 | 內容 | 用在 |
+|---|---|---|
+| TWSE／TPEx | 收盤行情、成交均價、月營收 | 選股、每晚決策（前日收盤價）、結算 |
+| yfinance | 個股 OHLC、0050、^SOX | 選股、技術指標、半導體 risk-off |
+| Fundmeow | 主動型 ETF 持股（`data/active_etf_holdings.json`） | 每晚決策（擁擠度） |
+| 法說會文本、玉山展望報告 | 質化資料 | Layer3 |
+| Google Gemini | LLM | Layer3、Strategist、Meta、D-Plan 說明文字 |
+| 主辦方資料包 | 成交、庫存、現金（帳本權威，ADR-0007） | 結算 |
 
 重點：`main.py` 只**提案**跨天記憶（存進計畫紀錄），`settle.py` 依實際成交才**落定**到記憶庫，
 所以沒成交的委託不會留下「已賣出」「已加碼」之類的記憶（ADR-0012）。
@@ -107,7 +74,7 @@ flowchart TB
 flowchart TD
     START((START)) --> LMD["load_market_data<br/>候選池 + 持股的技術指標、大盤狀態"]
     LMD --> OTL["open_trade_limits<br/>限制帳開工：單股上限、單日變動、冷卻期（ADR-0013）"]
-    OTL --> SEL["Selector<br/>讀 Layer3 名單，套當日安全閥<br/>（超買、近 3 日重挫），不足就遞補"]
+    OTL --> SEL["Selector<br/>讀 Layer3 名單，套當日安全閥<br/>（超買、近 3 日重挫；大跌日放寬）<br/>不足就從 Stage2、官方 150 檔遞補"]
     SEL --> STR["Strategist 🤖<br/>BUY / HOLD / SELL 訊號<br/>硬停損由程式直接下，不經 LLM"]
     STR --> ALC["Allocator<br/>讀限制帳，區間內依偏好求解、讓步；整張股數、手續費／證交稅"]
     ALC --> RSK["Risk Checker<br/>5 個風險維度評分"]
@@ -116,7 +83,7 @@ flowchart TD
     RSK -- PROCEED_TO_COMPLIANCE --> CMP["Compliance Checker<br/>7 項競賽規則（含 Active Share、單股超限寬限期）"]
 
     CMP -- "FAIL_WITH_FEEDBACK<br/>（最多 2 次）" --> ALC
-    CMP -- "CRITICAL_FAILURE<br/>且尚未重選過" --> RES["prepare_reselection<br/>重置 Risk／Compliance 重試預算"]
+    CMP -- "CRITICAL_FAILURE，或讓步後<br/>仍不足 20 檔；且尚未重選過" --> RES["prepare_reselection<br/>重置重試預算、記下缺幾檔"]
     RES --> SEL
     CMP -- "PASS / FAIL_BUT_PROCEED /<br/>已重選過的 CRITICAL_FAILURE" --> META["Meta Agent 🤖<br/>最終決策（程式判斷）+ 報告書敘述（LLM）<br/>關鍵缺陷時 FALLBACK_TO_CASH"]
     META --> END((END))
@@ -165,8 +132,8 @@ sequenceDiagram
             G->>A: Compliance Checker
             alt FAIL_WITH_FEEDBACK
                 A-->>G: 回 Allocator 調整
-            else CRITICAL_FAILURE（第一次）
-                A-->>G: prepare_reselection → 回 Selector
+            else CRITICAL_FAILURE 或檔數不足（第一次）
+                A-->>G: prepare_reselection → 回 Selector 補缺額
             end
         end
     end
